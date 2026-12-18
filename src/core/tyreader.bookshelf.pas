@@ -7,6 +7,10 @@ interface
 uses
   tyreader.jsonfile;
 
+{ Maps a position in a text of AOldLength to the same relative place in a text of
+  ANewLength. The result is always within 0..ANewLength. }
+function ScalePosition(APosition, AOldLength, ANewLength: Integer): Integer;
+
 type
   TBookRecord = class
   public
@@ -125,6 +129,25 @@ end;
 function TitleOf(const APath: string): string;
 begin
   Result := ChangeFileExt(ExtractFileName(APath), '');
+end;
+
+function ScalePosition(APosition, AOldLength, ANewLength: Integer): Integer;
+var
+  V: Int64;
+begin
+  if ANewLength <= 0 then
+    Exit(0);
+  if AOldLength = ANewLength then
+    V := APosition
+  else if AOldLength <= 0 then
+    V := 0
+  else
+    V := Round(Int64(APosition) / AOldLength * ANewLength);
+  if V < 0 then
+    V := 0
+  else if V > ANewLength then
+    V := ANewLength;
+  Result := Integer(V);
 end;
 
 constructor TLibrary.Create(const AFileName: string);
@@ -268,16 +291,7 @@ end;
 
 function TLibrary.RestoredPosition(ABook: TBookRecord; ANewLength: Integer): Integer;
 begin
-  if ABook.TextLength = ANewLength then
-    Result := ABook.Position
-  else if ABook.TextLength > 0 then
-    Result := Round(Int64(ABook.Position) / ABook.TextLength * ANewLength)
-  else
-    Result := 0;
-  if Result > ANewLength then
-    Result := ANewLength;
-  if Result < 0 then
-    Result := 0;
+  Result := ScalePosition(ABook.Position, ABook.TextLength, ANewLength);
 end;
 
 function TLibrary.Recent(AMax: Integer): TBookRecords;

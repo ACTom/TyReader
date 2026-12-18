@@ -28,6 +28,8 @@ type
     procedure UnreadableFileGivesNil;
     procedure PersistsAcrossInstances;
     procedure RestoredPositionScales;
+    procedure CorruptRecordDoesNotBreakRestore;
+    procedure ScalePositionClampsBeforeNarrowing;
     procedure RecentIsNewestFirst;
     procedure RemoveForgets;
     procedure CorruptLibraryStartsEmpty;
@@ -181,6 +183,29 @@ begin
   AssertEquals(900, L.RestoredPosition(B, 900));
   B.Position := 5000;  B.TextLength := 5000;
   AssertEquals(100, L.RestoredPosition(B, 100));
+end;
+
+procedure TLibraryTest.CorruptRecordDoesNotBreakRestore;
+var
+  B: TBookRecord;
+begin
+  B := L.OpenBook(FA, T1);
+  B.Position := 5000;  B.TextLength := 10;
+  AssertEquals(20000000, L.RestoredPosition(B, 20000000));
+  // 500 * 8589935 wraps to a small positive Integer when narrowed too early
+  AssertEquals(8589935, L.RestoredPosition(B, 8589935));
+end;
+
+procedure TLibraryTest.ScalePositionClampsBeforeNarrowing;
+begin
+  AssertEquals(20000000, ScalePosition(5000, 10, 20000000));
+  AssertEquals(2000000000, ScalePosition(2000000000, 1, 2000000000));
+  AssertEquals(0, ScalePosition(-5, 100, 200));
+  AssertEquals(0, ScalePosition(50, 100, 0));
+  AssertEquals(0, ScalePosition(50, 0, 300));
+  AssertEquals(1000, ScalePosition(500, 1000, 2000));
+  AssertEquals(900, ScalePosition(900, 900, 900));
+  AssertEquals(900, ScalePosition(950, 900, 900));
 end;
 
 procedure TLibraryTest.RecentIsNewestFirst;

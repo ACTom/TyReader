@@ -47,20 +47,6 @@ begin
   Result := AText;
 end;
 
-function Scaled(APos, AOldLength, ANewLength: Integer): Integer;
-begin
-  if AOldLength = ANewLength then
-    Result := APos
-  else if AOldLength > 0 then
-    Result := Round(Int64(APos) / AOldLength * ANewLength)
-  else
-    Result := 0;
-  if Result > ANewLength then
-    Result := ANewLength;
-  if Result < 0 then
-    Result := 0;
-end;
-
 constructor TReaderSession.Create(ALibrary: TLibrary);
 begin
   inherited Create;
@@ -155,7 +141,7 @@ begin
   if not LoadBook(FBook.Path, AEncoding, Content, AError) then
     Exit(False);
   NewDoc := TTextDoc.Create(Content.Text);
-  FStartPos := Scaled(FPos, FDoc.Length, NewDoc.Length);
+  FStartPos := ScalePosition(FPos, FDoc.Length, NewDoc.Length);
   FPos := FStartPos;
   FDoc.Free;
   FDoc := NewDoc;
