@@ -195,10 +195,16 @@ end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
+  // nothing may reach the session once it is gone
+  SaveTimer.Enabled := False;
+  ClockTimer.Enabled := False;
   if FSession <> nil then
     PersistState;   // a failure has nobody left to tell
   if FView <> nil then
+  begin
+    FView.OnResize := nil;
     FView.OnPositionChanged := nil;
+  end;
   FreeAndNil(FSession);
   FreeAndNil(FLibrary);
 end;
@@ -240,13 +246,12 @@ function TMainForm.OpenBookFile(const APath: string): Boolean;
 var
   Error: string;
 begin
+  // the session frees the current document: the view must not point at it meanwhile
+  FView.SetDoc(nil, 0);
   // the library keeps the path; a relative one would not be found from elsewhere
   Result := FSession.Open(ExpandFileName(APath), Now, Error);
-  // the session has let go of the previous document either way
   if Result then
-    FView.SetDoc(FSession.Doc, FSession.StartPos)
-  else
-    FView.SetDoc(nil, 0);
+    FView.SetDoc(FSession.Doc, FSession.StartPos);
   ShowReadingPage(Result);
   if Result then
   begin
@@ -358,7 +363,7 @@ end;
 
 procedure TMainForm.ProgressTrackChange(Sender: TObject);
 begin
-  if FUpdatingProgress or not FView.HasDoc then
+  if FUpdatingProgress or (FView = nil) or not FView.HasDoc then
     Exit;
   FView.GotoProgress(ProgressTrack.Position / ProgressScale);
 end;
@@ -371,7 +376,7 @@ end;
 
 procedure TMainForm.ReadScrollChange(Sender: TObject);
 begin
-  if FUpdatingProgress or not FView.HasDoc then
+  if FUpdatingProgress or (FView = nil) or not FView.HasDoc then
     Exit;
   FView.GotoProgress(ReadScroll.Position / ProgressScale);
 end;
@@ -381,7 +386,7 @@ end;
 procedure TMainForm.ReadScrollScroll(Sender: TObject; ScrollCode: TScrollCode;
   var ScrollPos: Integer);
 begin
-  if not FView.HasDoc then
+  if (FView = nil) or not FView.HasDoc then
     Exit;
   case ScrollCode of
     scLineUp: FView.PrevLine;
@@ -554,13 +559,20 @@ end;
 procedure TMainForm.EncodingClick(Sender: TObject);
 var
   Error: string;
+  Place: Integer;
 begin
   if not FSession.IsOpen then
     Exit;
+  // the session frees the current document on success: the view lets go of it first
+  Place := FView.Position;
+  FView.SetDoc(nil, 0);
   if FSession.ChangeEncoding(TBookEncoding((Sender as TMenuItem).Tag), Error) then
     FView.SetDoc(FSession.Doc, FSession.StartPos)
   else
+  begin
+    FView.SetDoc(FSession.Doc, Place);
     ShowStatus(Error);
+  end;
   RefreshEncodingMenu;
 end;
 

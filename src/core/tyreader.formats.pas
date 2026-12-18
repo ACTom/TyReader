@@ -69,6 +69,8 @@ begin
     finally
       S.Free;
     end;
+    SetCodePage(Bytes, CP_NONE, False);
+    AContent.Text := DecodeBytes(Bytes, AEncoding, AContent.Encoding);
   except
     on E: Exception do
     begin
@@ -76,8 +78,6 @@ begin
       Exit;
     end;
   end;
-  SetCodePage(Bytes, CP_NONE, False);
-  AContent.Text := DecodeBytes(Bytes, AEncoding, AContent.Encoding);
   Result := True;
 end;
 
@@ -97,7 +97,17 @@ begin
   Importer := @ImportTxt;
   I := GExts.IndexOf(LowerCase(ExtractFileExt(AFileName)));
   if I >= 0 then Importer := GImporters[I];
-  Result := Importer(AFileName, AEncoding, AContent, AError);
+  try
+    Result := Importer(AFileName, AEncoding, AContent, AError);
+  except
+    on Exception do
+    begin
+      // out of memory on a huge file, or an importer's own failure: never raised
+      AContent.Text := '';
+      AError := Msg('无法读取文件：') + AFileName;
+      Result := False;
+    end;
+  end;
 end;
 
 function BookFileFilter: string;

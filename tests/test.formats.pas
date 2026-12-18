@@ -22,6 +22,7 @@ type
     procedure MissingFileFailsQuietly;
     procedure EmptyFileLoads;
     procedure FileFilterListsTxt;
+    procedure ImporterThatRaisesFailsQuietly;
   end;
 
 implementation
@@ -87,6 +88,30 @@ var C: TBookContent; Err: string;
 begin
   AssertTrue(LoadBook(FEmptyFile, beAuto, C, Err));
   AssertTrue(C.Text = '');
+end;
+
+function RaisingImporter(const AFileName: string; AEncoding: TBookEncoding;
+  out AContent: TBookContent; out AError: string): Boolean;
+begin
+  Result := False;
+  raise EOutOfMemory.Create('out of memory');
+end;
+
+procedure TFormatsTest.ImporterThatRaisesFailsQuietly;
+var
+  C: TBookContent;
+  Err, Boom: string;
+begin
+  Boom := FDir + 'x.boom';
+  WriteBytes(Boom, 'x');
+  try
+    RegisterImporter('.boom', @RaisingImporter);
+    AssertFalse(LoadBook(Boom, beAuto, C, Err));
+    AssertTrue('a message', Err <> '');
+    AssertTrue('no text', C.Text = '');
+  finally
+    DeleteFile(Boom);
+  end;
 end;
 
 procedure TFormatsTest.FileFilterListsTxt;

@@ -5,7 +5,7 @@ unit test.mainform;
 interface
 
 uses
-  Classes, SysUtils, Types, Controls, Graphics, LCLType, FileUtil, fpcunit, testregistry,
+  Classes, SysUtils, Types, Controls, StdCtrls, Graphics, LCLType, FileUtil, fpcunit, testregistry,
   tyControls.Controller, tyControls.Panel, tyControls.TyLabel, tyControls.TrackBar,
   tyControls.ScrollBar, tyControls.ListBox, tyControls.Button, tyControls.Form,
   tyreader.paths, tyreader.settings, tyreader.strings, tyreader.mainform;
@@ -37,6 +37,9 @@ type
     procedure ScrollBarFollowsTheSetting;
     procedure EncodingMenuFollowsTheBook;
     procedure ChangingTheEncodingReloads;
+    procedure FailedEncodingChangeKeepsTheView;
+    procedure DestroyStopsTimersFirst;
+    procedure HandlersWithoutAViewDoNothing;
     procedure EmptyLibraryShowsAHint;
     procedure DeleteKeyRemovesTheOpenBook;
     procedure WritesWindowSample;
@@ -354,6 +357,49 @@ begin
   F.ViewMenu.OnPopup(F.ViewMenu);
   AssertTrue(F.EncGBK.Checked);
   AssertFalse(F.EncAuto.Checked);
+end;
+
+{ A failed re-encode leaves the view on the book, at its place. }
+procedure TMainFormTest.FailedEncodingChangeKeepsTheView;
+var
+  Before: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoProgress(0.4);
+  Before := F.View.Position;
+  DeleteFile(FBook);
+  F.EncGBK.Click;
+  AssertTrue('the view still shows the book', F.View.HasDoc);
+  AssertEquals('at its place', Before, F.View.Position);
+  AssertTrue('the reason is shown', F.StatusLabel.Caption <> '');
+end;
+
+procedure TMainFormTest.DestroyStopsTimersFirst;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.FormDestroy(F);   // what freeing the form runs first
+  AssertFalse('save timer stopped', F.SaveTimer.Enabled);
+  AssertFalse('clock stopped', F.ClockTimer.Enabled);
+  AssertFalse('the view no longer reports resizes', Assigned(F.View.OnResize));
+  AssertFalse('nor moves', Assigned(F.View.OnPositionChanged));
+end;
+
+{ An .lfm that streams a position would call these before FormCreate made the view. }
+procedure TMainFormTest.HandlersWithoutAViewDoNothing;
+var
+  G: TMainForm;
+  Pos: Integer;
+begin
+  G := TMainForm.CreateNew(nil);
+  try
+    AssertNull(G.View);
+    G.ProgressTrackChange(nil);
+    G.ReadScrollChange(nil);
+    Pos := 0;
+    G.ReadScrollScroll(nil, scLineDown, Pos);
+  finally
+    G.Free;
+  end;
 end;
 
 procedure TMainFormTest.EmptyLibraryShowsAHint;

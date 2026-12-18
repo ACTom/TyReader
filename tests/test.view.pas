@@ -5,9 +5,9 @@ unit test.view;
 interface
 
 uses
-  Classes, SysUtils, Types, Graphics, IntfGraphics, FPImage, LCLType, fpcunit, testregistry,
+  Classes, SysUtils, Types, Forms, Graphics, IntfGraphics, FPImage, LCLType, fpcunit, testregistry,
   tyControls.Controller,
-  tyreader.textdoc, tyreader.settings, tyreader.view;
+  tyreader.textdoc, tyreader.settings, tyreader.platform, tyreader.view;
 
 type
   { Exposes the protected key handler to the tests. }
@@ -34,6 +34,7 @@ type
     procedure ResizeKeepsThePlace;
     procedure ResizesKeepThePositionExactly;
     procedure RenderingAtAnotherPPIKeepsThePosition;
+    procedure ReadingFontIsFoundUnderAnyOfItsNames;
     procedure KeysPage;
     procedure ZeroSizeDoesNotHang;
     procedure ClearingTheDocumentResets;
@@ -253,6 +254,21 @@ begin
   Render(V, 600, 450, 144).Free;
   Render(V, 400, 300, 96).Free;
   AssertEquals(Before, V.Position);
+end;
+
+procedure TViewTest.ReadingFontIsFoundUnderAnyOfItsNames;
+var
+  Name, Found: string;
+  Installed: Boolean;
+begin
+  Found := PlatformReadingFont;
+  AssertTrue('"' + Found + '" is listed', (Found = '') or (Screen.Fonts.IndexOf(Found) >= 0));
+  Installed := False;
+  for Name in PlatformReadingFontNames do
+    if Screen.Fonts.IndexOf(Name) >= 0 then
+      Installed := True;
+  if Installed then
+    AssertTrue('installed under one of its names, so found', Found <> '');
 end;
 
 procedure TViewTest.KeysPage;
