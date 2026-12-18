@@ -100,6 +100,27 @@ begin
   Result := -1;
 end;
 
+{ ABase with every field the dialog edits taken from AEdited: the same fields Current
+  reads from the controls. }
+function WithEditedFields(const ABase, AEdited: TReaderSettings): TReaderSettings;
+begin
+  Result := ABase;
+  Result.FontName := AEdited.FontName;
+  Result.FontSize := AEdited.FontSize;
+  Result.LineSpacingPct := AEdited.LineSpacingPct;
+  Result.ParaSpacing := AEdited.ParaSpacing;
+  Result.IndentChars := AEdited.IndentChars;
+  Result.MarginLeft := AEdited.MarginLeft;
+  Result.MarginRight := AEdited.MarginRight;
+  Result.MarginTop := AEdited.MarginTop;
+  Result.MarginBottom := AEdited.MarginBottom;
+  Result.ShowScrollBar := AEdited.ShowScrollBar;
+  Result.ThemeName := AEdited.ThemeName;
+  Result.ThemeMode := AEdited.ThemeMode;
+  Result.WheelLines := AEdited.WheelLines;
+  Result.RestoreLastBook := AEdited.RestoreLastBook;
+end;
+
 { TSettingsForm }
 
 procedure TSettingsForm.FormCreate(Sender: TObject);
@@ -148,6 +169,7 @@ begin
   end;
 end;
 
+{ The controls laid over the loaded record; the fields are those WithEditedFields names. }
 function TSettingsForm.Current: TReaderSettings;
 begin
   Result := FBase;
@@ -219,18 +241,11 @@ begin
   Changed;
 end;
 
-{ Every preference back to its default; where the window was is not a preference. }
+{ The fields the dialog has a control for back to their defaults; the rest (letter spacing,
+  where the window was) the user cannot see here, so they are kept. }
 procedure TSettingsForm.DefaultsButtonClick(Sender: TObject);
-var
-  S: TReaderSettings;
 begin
-  S := DefaultSettings;
-  S.WindowLeft := FBase.WindowLeft;
-  S.WindowTop := FBase.WindowTop;
-  S.WindowWidth := FBase.WindowWidth;
-  S.WindowHeight := FBase.WindowHeight;
-  S.WindowMaximized := FBase.WindowMaximized;
-  LoadFrom(S);
+  LoadFrom(WithEditedFields(FBase, DefaultSettings));
   Changed;
 end;
 

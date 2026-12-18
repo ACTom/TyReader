@@ -97,7 +97,7 @@ procedure TSettingsFormTest.ChangeFiresWithTheNewValues;
 begin
   F.LoadFrom(DefaultSettings);
   F.FontSizeEdit.Value := 22;
-  AssertTrue(FEvents >= 1);
+  AssertEquals('one event', 1, FEvents);
   AssertEquals(22, FLast.FontSize);
   AssertEquals(150, FLast.LineSpacingPct);          // untouched fields survive
 end;
@@ -151,7 +151,7 @@ begin
   AssertEquals(1234, FLast.WindowWidth);            // window geometry is not a preference to reset
   AssertEquals('light', FLast.ThemeMode);
   AssertEquals('', FLast.FontName);
-  AssertEquals(0, FLast.LetterSpacing);
+  AssertEquals('a field without a control is kept', 3, FLast.LetterSpacing);
   AssertEquals('the controls show it', 14, F.FontSizeEdit.Value);
   AssertEquals(0, F.ModeCombo.ItemIndex);
   AssertEquals(rsDefaultFont, F.FontButton.Caption);
