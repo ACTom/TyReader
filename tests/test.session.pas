@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, LConvEncoding,
-  tyreader.encoding, tyreader.&library, tyreader.session;
+  tyreader.encoding, tyreader.bookshelf, tyreader.session;
 
 type
   TSessionTest = class(TTestCase)

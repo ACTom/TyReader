@@ -1,4 +1,4 @@
-unit tyreader.&library;
+unit tyreader.bookshelf;
 
 {$mode objfpc}{$H+}
 

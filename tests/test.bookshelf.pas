@@ -1,4 +1,4 @@
-unit test.&library;
+unit test.bookshelf;
 
 {$mode objfpc}{$H+}
 {$codepage utf8}
@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry,
-  tyreader.jsonfile, tyreader.&library;
+  tyreader.jsonfile, tyreader.bookshelf;
 
 type
   TLibraryTest = class(TTestCase)

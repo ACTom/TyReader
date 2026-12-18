@@ -5,7 +5,7 @@ unit tyreader.session;
 interface
 
 uses
-  tyreader.encoding, tyreader.textdoc, tyreader.&library;
+  tyreader.encoding, tyreader.textdoc, tyreader.bookshelf;
 
 type
   { The book that is open right now. Owns its document; does not own the library. }
