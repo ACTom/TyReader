@@ -5,7 +5,7 @@ program tyreadertests;
 uses
   Interfaces, Forms, consoletestrunner,
   tyControls.BuiltinThemes,
-  test.smoke, test.encoding, test.formats, test.textdoc, test.layout, test.pager;
+  test.smoke, test.encoding, test.formats, test.textdoc, test.layout, test.pager, test.settings;
 
 type
   TTyTestRunner = class(consoletestrunner.TTestRunner)
