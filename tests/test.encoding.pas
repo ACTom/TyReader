@@ -26,6 +26,9 @@ type
     procedure MixedAsciiAndGbkDecodes;
     procedure TruncatedLeadByteAtTheEndDoesNotRaise;
     procedure LargeGbkDecodesFast;
+    procedure StrayLeadByteKeepsTheLineBreak;
+    procedure StrayLeadByteKeepsFollowingAscii;
+    procedure UnmappedPairBecomesOneReplacementChar;
   end;
 
 implementation
@@ -138,10 +141,11 @@ var
   Pair: RawByteString;
   Mine, Old: UnicodeString;
   Used: TBookEncoding;
-  Mismatches: Integer;
+  Mismatches, Mapped: Integer;
   Msg: string;
 begin
   Mismatches := 0;
+  Mapped := 0;
   Msg := '';
   for L := $81 to $FE do
     for T := $40 to $FE do
@@ -152,6 +156,7 @@ begin
       Mine := DecodeBytes(Pair, AEncoding, Used);
       if AGbk then Old := UTF8Decode(CP936ToUTF8(Pair))
       else Old := UTF8Decode(CP950ToUTF8(Pair));
+      if Old = '' then Old := #$FFFD else Inc(Mapped);
       if Mine <> Old then
       begin
         Inc(Mismatches);
@@ -161,10 +166,14 @@ begin
     end;
   if Mismatches > 0 then
     raise EAssertionFailedError.Create(IntToStr(Mismatches) + ' mismatches: ' + Msg);
+  if AGbk then TAssert.AssertTrue('mapped pairs: ' + IntToStr(Mapped), Mapped > 20000)
+  else TAssert.AssertTrue('mapped pairs: ' + IntToStr(Mapped), Mapped > 13000);
 end;
 
 procedure TEncodingTest.GbkDecoderMatchesLazUtils;
+var Used: TBookEncoding;
 begin
+  AssertTrue(DecodeBytes(Raw([$D6, $D0]), beGBK, Used) = #$4E2D);
   CheckAgainstLazUtils(beGBK, True);
 end;
 
@@ -178,7 +187,7 @@ const
   cMixed: UTF8String = 'Chapter 12 第十二章'#13#10'He said: 你好 world, 2024年！'#13#10;
 var Used: TBookEncoding;
 begin
-  AssertTrue(DecodeBytes(UTF8ToCP936(cMixed), beGBK, Used) = UTF8Decode(cMixed));
+  AssertEquals(string(cMixed), string(UTF8Encode(DecodeBytes(UTF8ToCP936(cMixed), beGBK, Used))));
 end;
 
 procedure TEncodingTest.TruncatedLeadByteAtTheEndDoesNotRaise;
@@ -190,6 +199,40 @@ begin
   AssertEquals(2, Length(R));
   AssertTrue(R[1] = UnicodeString('中')[1]);
   AssertTrue(R[2] = #$FFFD);
+end;
+
+procedure TEncodingTest.StrayLeadByteKeepsTheLineBreak;
+var Used: TBookEncoding;
+begin
+  AssertTrue(DecodeBytes(Raw([$D6, 13, 10, Ord('A')]), beGBK, Used) = #$FFFD#13#10'A');
+  AssertTrue(DecodeBytes(Raw([$D6, 13, 10, Ord('A')]), beBig5, Used) = #$FFFD#13#10'A');
+end;
+
+procedure TEncodingTest.StrayLeadByteKeepsFollowingAscii;
+var Used: TBookEncoding;
+begin
+  AssertTrue(DecodeBytes(Raw([$81, Ord('1'), Ord('2')]), beGBK, Used) = #$FFFD'12');
+end;
+
+procedure TEncodingTest.UnmappedPairBecomesOneReplacementChar;
+var
+  L, T: Integer;
+  Pair: RawByteString;
+  Used: TBookEncoding;
+begin
+  for L := $80 to $FF do
+    for T := $40 to $FE do
+    begin
+      if T = $7F then Continue;
+      Pair := Raw([L, T]);
+      if CP936ToUTF8(Pair) = '' then
+      begin
+        AssertTrue(Format('%.2x%.2x', [L, T]),
+          DecodeBytes(Pair + Raw([$D6, $D0]), beGBK, Used) = #$FFFD#$4E2D);
+        Exit;
+      end;
+    end;
+  Fail('no unmapped GBK pair found');
 end;
 
 procedure TEncodingTest.LargeGbkDecodesFast;

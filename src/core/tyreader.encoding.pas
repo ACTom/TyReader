@@ -247,12 +247,15 @@ begin
   if AGbk then FillGbkFallbacks(Result) else FillBig5Fallbacks(Result);
 end;
 
-{ Decodes double-byte text. Unmapped pairs are skipped like LazUtils does; a lead
-  byte with no trail byte at the end of the input becomes U+FFFD. }
+{ Decodes double-byte text. Damaged input stays visible and never eats its
+  neighbours: a lead byte followed by a byte below $40 (no GBK/Big5 trail is that
+  low) or by nothing becomes U+FFFD on its own, and an unmapped pair becomes one
+  U+FFFD. Every case emits at most one unit per byte consumed, so the buffer
+  sized to the input length is always large enough. }
 function DecodeDbcs(const B: RawByteString; ATable: PDbcsTable): UnicodeString;
 var
   I, N, O, Len: Integer;
-  C: Byte;
+  C, T: Byte;
   U: Word;
 begin
   Len := Length(B);
@@ -262,27 +265,31 @@ begin
   while I <= Len do
   begin
     C := Byte(B[I]);
+    Inc(O);
     if C < $80 then
     begin
-      Inc(O);
       Result[O] := WideChar(C);
       Inc(I);
     end
     else if I = Len then
     begin
-      Inc(O);
       Result[O] := #$FFFD;
       Inc(I);
     end
     else
     begin
-      U := ATable^[(C shl 8) or Byte(B[I + 1])];
-      if U <> 0 then
+      T := Byte(B[I + 1]);
+      if T < $40 then
       begin
-        Inc(O);
-        Result[O] := WideChar(U);
+        Result[O] := #$FFFD;
+        Inc(I);
+      end
+      else
+      begin
+        U := ATable^[(C shl 8) or T];
+        if U <> 0 then Result[O] := WideChar(U) else Result[O] := #$FFFD;
+        Inc(I, 2);
       end;
-      Inc(I, 2);
     end;
   end;
   N := O;
