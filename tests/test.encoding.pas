@@ -21,6 +21,11 @@ type
     procedure DecodeRoundTrips;
     procedure ForcedEncodingIsHonoured;
     procedure Names;
+    procedure GbkDecoderMatchesLazUtils;
+    procedure Big5DecoderMatchesLazUtils;
+    procedure MixedAsciiAndGbkDecodes;
+    procedure TruncatedLeadByteAtTheEndDoesNotRaise;
+    procedure LargeGbkDecodesFast;
   end;
 
 implementation
@@ -30,7 +35,7 @@ const
   cHant: UTF8String = '這是一段繁體中文的測試，沒有簽名。我們的時間不多了。';
   cZhong: UTF8String = '中';
 
-function Raw(const ABytes: array of Byte): RawByteString;
+function Raw(const ABytes: array of Integer): RawByteString;
 var I: Integer;
 begin
   SetLength(Result, Length(ABytes));
@@ -117,6 +122,96 @@ var Used: TBookEncoding;
 begin
   DecodeBytes(cHans, beGBK, Used);          // wrong on purpose: must not raise
   AssertTrue(Used = beGBK);
+end;
+
+function HexOf(const U: UnicodeString): string;
+var I: Integer;
+begin
+  Result := '';
+  for I := 1 to Length(U) do Result := Result + IntToHex(Ord(U[I]), 4) + ' ';
+  if Result = '' then Result := '(empty)';
+end;
+
+procedure CheckAgainstLazUtils(AEncoding: TBookEncoding; AGbk: Boolean);
+var
+  L, T: Integer;
+  Pair: RawByteString;
+  Mine, Old: UnicodeString;
+  Used: TBookEncoding;
+  Mismatches: Integer;
+  Msg: string;
+begin
+  Mismatches := 0;
+  Msg := '';
+  for L := $81 to $FE do
+    for T := $40 to $FE do
+    begin
+      if T = $7F then Continue;
+      if (not AGbk) and (T > $7E) and (T < $A1) then Continue;
+      Pair := Raw([L, T]);
+      Mine := DecodeBytes(Pair, AEncoding, Used);
+      if AGbk then Old := UTF8Decode(CP936ToUTF8(Pair))
+      else Old := UTF8Decode(CP950ToUTF8(Pair));
+      if Mine <> Old then
+      begin
+        Inc(Mismatches);
+        if Mismatches <= 10 then
+          Msg := Msg + Format('%.2x%.2x mine=%s old=%s; ', [L, T, HexOf(Mine), HexOf(Old)]);
+      end;
+    end;
+  if Mismatches > 0 then
+    raise EAssertionFailedError.Create(IntToStr(Mismatches) + ' mismatches: ' + Msg);
+end;
+
+procedure TEncodingTest.GbkDecoderMatchesLazUtils;
+begin
+  CheckAgainstLazUtils(beGBK, True);
+end;
+
+procedure TEncodingTest.Big5DecoderMatchesLazUtils;
+begin
+  CheckAgainstLazUtils(beBig5, False);
+end;
+
+procedure TEncodingTest.MixedAsciiAndGbkDecodes;
+const
+  cMixed: UTF8String = 'Chapter 12 第十二章'#13#10'He said: 你好 world, 2024年！'#13#10;
+var Used: TBookEncoding;
+begin
+  AssertTrue(DecodeBytes(UTF8ToCP936(cMixed), beGBK, Used) = UTF8Decode(cMixed));
+end;
+
+procedure TEncodingTest.TruncatedLeadByteAtTheEndDoesNotRaise;
+var
+  R: UnicodeString;
+  Used: TBookEncoding;
+begin
+  R := DecodeBytes(Raw([$D6, $D0, $D6]), beGBK, Used);   // GBK of the character, then a lone lead byte
+  AssertEquals(2, Length(R));
+  AssertTrue(R[1] = UnicodeString('中')[1]);
+  AssertTrue(R[2] = #$FFFD);
+end;
+
+procedure TEncodingTest.LargeGbkDecodesFast;
+var
+  Unit8: RawByteString;
+  Big: RawByteString;
+  Reps, I: Integer;
+  R: UnicodeString;
+  Used: TBookEncoding;
+  T0: QWord;
+begin
+  Unit8 := UTF8ToCP936(cHans + #13#10);
+  Reps := (4 * 1024 * 1024) div Length(Unit8);
+  SetLength(Big, Reps * Length(Unit8));
+  for I := 0 to Reps - 1 do
+    Move(Unit8[1], Big[I * Length(Unit8) + 1], Length(Unit8));
+  SetCodePage(Big, CP_NONE, False);
+  T0 := GetTickCount64;
+  R := DecodeBytes(Big, beGBK, Used);
+  T0 := GetTickCount64 - T0;
+  AssertEquals(Reps * Length(UTF8Decode(cHans + #13#10)), Length(R));
+  AssertTrue('took ' + IntToStr(T0) + ' ms', T0 < 400);
 end;
 
 procedure TEncodingTest.Names;
