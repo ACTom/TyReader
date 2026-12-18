@@ -6,7 +6,7 @@ uses
   Interfaces, Forms, consoletestrunner,
   tyControls.BuiltinThemes,
   test.smoke, test.encoding, test.formats, test.textdoc, test.layout, test.pager, test.settings,
-  test.bookshelf, test.session;
+  test.bookshelf, test.session, test.view;
 
 type
   TTyTestRunner = class(consoletestrunner.TTestRunner)

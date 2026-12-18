@@ -6,6 +6,7 @@ interface
 
 resourcestring
   rsAppTitle = 'TyReader';
+  rsEndOfBook = '— 全书完 —';
 
 implementation
 
