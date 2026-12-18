@@ -14,7 +14,7 @@ function ScalePosition(APosition, AOldLength, ANewLength: Integer): Integer;
 type
   TBookRecord = class
   private
-    Touched: Boolean;      // changed by this run: this run's copy wins over the file's
+    Touched: Boolean;      // changed by this run since its last save: wins over the file's
     OnDisk: Boolean;       // found in the file at the last read
   public
     Fingerprint: string;   // '<size>-<md5 of the first 65536 bytes, 32 lower-case hex>'
@@ -31,7 +31,9 @@ type
     the content changed (an edited file), by its path. Owns its records. Other running
     copies may share the file: every read of it brings the records this run has not
     changed up to date, and a save writes the file as it is now with this run's changes
-    and removals laid over it. Records are never freed except by Remove. }
+    and removals laid over it; after a read the records in memory are the file's plus
+    this run's unsaved changes. A record dropped by a read stays allocated until Destroy
+    (callers may still hold it); only Remove frees one at once. }
   TLibrary = class
   private
     FFileName: string;
@@ -39,6 +41,9 @@ type
     FRemoved: array of string;   // fingerprints removed by this run, until saved
     FDirty: Boolean;
     FLoadResult: TJsonLoadResult;
+    FReading: TBookRecord;
+    FRetired: array of TBookRecord;   // dropped because another copy removed them; freed at Destroy
+    procedure Retire(AIndex: Integer);
     function GetCount: Integer;
     function Find(const AFingerprint: string): TBookRecord;
     function FindPath(const APath: string): TBookRecord;
@@ -68,6 +73,9 @@ type
     property Count: Integer read GetCount;
     property Dirty: Boolean read FDirty;
     property LoadResult: TJsonLoadResult read FLoadResult;   // of the read at Create
+    { The record of the book being read now, set by the session: a read of the file never
+      drops it, even when another copy removed it; it is then written back. }
+    property Reading: TBookRecord read FReading write FReading;
   end;
 
 implementation
@@ -179,7 +187,20 @@ var
 begin
   for I := 0 to High(FBooks) do
     FBooks[I].Free;
+  for I := 0 to High(FRetired) do
+    FRetired[I].Free;
   inherited Destroy;
+end;
+
+procedure TLibrary.Retire(AIndex: Integer);
+var
+  J: Integer;
+begin
+  SetLength(FRetired, Length(FRetired) + 1);
+  FRetired[High(FRetired)] := FBooks[AIndex];
+  for J := AIndex to High(FBooks) - 1 do
+    FBooks[J] := FBooks[J + 1];
+  SetLength(FBooks, Length(FBooks) - 1);
 end;
 
 function TLibrary.GetCount: Integer;
@@ -244,16 +265,18 @@ begin
 end;
 
 { Reads the file and merges it into memory: a record this run has not changed takes the
-  file's values, a record only the file has is added (unless this run removed it), and
-  every record found in the file is marked OnDisk. The first of two records with the
-  same fingerprint wins. Memory is left alone unless the result is jlOk. }
+  file's values, a record only the file has is added (unless this run removed it), and a
+  record this run has not changed that the file no longer has (another copy removed it)
+  is dropped, unless it is the book being read: that one is marked changed, so the next
+  save writes it back. The first of two records with the same fingerprint wins. Memory
+  is left alone unless the result is jlOk. }
 function TLibrary.ReadFile: TJsonLoadResult;
 var
   Root, Item: TJSONObject;
   Books: TJSONArray;
   Data: TJSONData;
   Rec: TBookRecord;
-  I: Integer;
+  I, N: Integer;
   Fp: string;
 begin
   Result := LoadJsonObject(FFileName, Root);
@@ -263,10 +286,14 @@ begin
     for I := 0 to High(FBooks) do
       FBooks[I].OnDisk := False;
     Data := Root.Find('books');
-    if not (Data is TJSONArray) then
-      Exit;
-    Books := TJSONArray(Data);
-    for I := 0 to Books.Count - 1 do
+    N := 0;
+    Books := nil;
+    if Data is TJSONArray then
+    begin
+      Books := TJSONArray(Data);
+      N := Books.Count;
+    end;
+    for I := 0 to N - 1 do
     begin
       if not (Books[I] is TJSONObject) then
         Continue;
@@ -296,6 +323,15 @@ begin
   finally
     Root.Free;
   end;
+  for I := High(FBooks) downto 0 do
+    if not FBooks[I].OnDisk and not FBooks[I].Touched then
+      if FBooks[I] = FReading then
+      begin
+        FReading.Touched := True;   // open in this copy: kept and written back
+        FDirty := True;
+      end
+      else
+        Retire(I);
 end;
 
 class function TLibrary.FingerprintOf(const APath: string): string;
@@ -352,6 +388,7 @@ begin
     begin
       MarkRemoved(Result.Fingerprint);   // the file's record under the old fingerprint goes
       Result.Fingerprint := Fp;
+      Result.Touched := True;
     end;
   end;
   if Result = nil then
@@ -361,13 +398,27 @@ begin
     Result.Encoding := 'auto';
     Add(Result);
     ACreated := True;
+    Result.Touched := True;
   end;
   Unremove(Fp);
-  Result.Path := APath;
-  Result.Title := TitleOf(APath);
-  Result.LastRead := ANow;
-  Result.Touched := True;
-  FDirty := True;
+  // only a real change marks the record: an unchanged one keeps following the file
+  if Result.Path <> APath then
+  begin
+    Result.Path := APath;
+    Result.Touched := True;
+  end;
+  if Result.Title <> TitleOf(APath) then
+  begin
+    Result.Title := TitleOf(APath);
+    Result.Touched := True;
+  end;
+  if Result.LastRead <> ANow then
+  begin
+    Result.LastRead := ANow;
+    Result.Touched := True;
+  end;
+  if Result.Touched then
+    FDirty := True;
 end;
 
 procedure TLibrary.SetPosition(ABook: TBookRecord; APos, ATextLength: Integer);
@@ -435,7 +486,8 @@ begin
         FBooks[J] := FBooks[J + 1];
       SetLength(FBooks, Length(FBooks) - 1);
       MarkRemoved(ABook.Fingerprint);
-
+      if ABook = FReading then
+        FReading := nil;
       ABook.Free;
       FDirty := True;
       Exit;
@@ -462,10 +514,7 @@ begin
     Root.Add('books', Books);
     for I := 0 to High(FBooks) do
     begin
-      Rec := FBooks[I];
-      // a record this run did not change and the file no longer has was removed by another copy
-      if (FileState = jlOk) and not Rec.Touched and not Rec.OnDisk then
-        Continue;
+      Rec := FBooks[I];   // the read above dropped what another copy removed
       Item := TJSONObject.Create;
       Item.Add('fingerprint', Rec.Fingerprint);
       Item.Add('path', Rec.Path);
@@ -480,6 +529,9 @@ begin
   finally
     Root.Free;
   end;
+  // written: the file's values win again until this run changes a record
+  for I := 0 to High(FBooks) do
+    FBooks[I].Touched := False;
   FRemoved := nil;
   FDirty := False;
 end;

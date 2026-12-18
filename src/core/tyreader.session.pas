@@ -78,6 +78,7 @@ end;
 procedure TReaderSession.CloseBook;
 begin
   StorePosition;
+  FLibrary.Reading := nil;
   FreeAndNil(FDoc);
   FBook := nil;
   FStartPos := 0;
@@ -120,6 +121,7 @@ begin
   end;
   FDoc := TTextDoc.Create(Content.Text);
   FBook := Rec;
+  FLibrary.Reading := Rec;   // never dropped by a read of the library file while open
   FStartPos := FLibrary.RestoredPosition(Rec, FDoc.Length);
   FPos := FStartPos;
   Result := True;

@@ -34,6 +34,8 @@ type
     procedure FlushWritesTheLibrary;
     procedure ChangedFileScalesThePosition;
     procedure EditedFileKeepsItsPlace;
+    procedure OtherCopysLaterPlaceWinsOnReopen;
+    procedure IdleCopyDoesNotOverwriteTheReadingOne;
     procedure ChangeEncodingReloadsAndRemembers;
     procedure ChangeEncodingNeedsAnOpenBook;
     procedure CloseRaisesWhenSavingFailsAndKeepsDirty;
@@ -228,6 +230,61 @@ begin
   L2 := TLibrary.Create(FLibFile);
   AssertEquals('one record in the file', 1, L2.Count);
   AssertEquals(TLibrary.FingerprintOf(F200), L2.Recent(1)[0].Fingerprint);
+end;
+
+{ S1 with two running copies: copy 1 reads the book, moves on to another; copy 2 reads it
+  further and closes; copy 1 reopening it starts where copy 2 left it. }
+procedure TSessionTest.OtherCopysLaterPlaceWinsOnReopen;
+var
+  S2: TReaderSession;
+begin
+  AssertTrue(S.Open(F200, T1, Err));
+  S.NotePosition(50);
+  AssertTrue(S.Open(FB, T2, Err));
+  L2 := TLibrary.Create(FLibFile);
+  S2 := TReaderSession.Create(L2);
+  try
+    AssertTrue(S2.Open(F200, T2, Err));
+    AssertEquals(50, S2.StartPos);
+    S2.NotePosition(90);
+    S2.Close;
+  finally
+    S2.Free;
+  end;
+  S.NotePosition(5);
+  S.Flush;               // copy 1's periodic save while it reads the other book
+  AssertTrue(S.Open(F200, T2 + 1, Err));
+  AssertEquals('where the other copy left it', 90, S.StartPos);
+end;
+
+{ A book open in two copies, read in one: the other's periodic flush stores nothing. }
+procedure TSessionTest.IdleCopyDoesNotOverwriteTheReadingOne;
+var
+  S2: TReaderSession;
+  L3: TLibrary;
+begin
+  AssertTrue(S.Open(F200, T1, Err));
+  S.NotePosition(50);
+  S.Flush;
+  L2 := TLibrary.Create(FLibFile);
+  S2 := TReaderSession.Create(L2);
+  try
+    AssertTrue(S2.Open(F200, T2, Err));
+    S2.NotePosition(90);
+    S2.Flush;
+    S.Flush;             // copy 1 has not moved: nothing to store
+    S2.Flush;
+    S.NotePosition(50);  // still not moved
+    S.Flush;
+    L3 := TLibrary.Create(FLibFile);
+    try
+      AssertEquals(90, L3.Recent(1)[0].Position);
+    finally
+      L3.Free;
+    end;
+  finally
+    S2.Free;
+  end;
 end;
 
 procedure TSessionTest.ChangeEncodingReloadsAndRemembers;

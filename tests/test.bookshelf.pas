@@ -19,6 +19,7 @@ type
     procedure RemoveAll;
     function Reload: TLibrary;
     function PositionIn(ALib: TLibrary; const ATitle: string): Integer;
+    function Titled(ALib: TLibrary; const ATitle: string): TBookRecord;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -44,6 +45,10 @@ type
     procedure TwoCopiesKeepBothBooks;
     procedure UntouchedBookIsNotRevertedByTheOtherCopy;
     procedure RemovedBookStaysRemoved;
+    procedure OtherCopysLaterPositionWins;
+    procedure BookRemovedElsewhereStaysRemoved;
+    procedure SamePositionDoesNotTouch;
+    procedure BookBeingReadSurvivesRemovalElsewhere;
   end;
 
 implementation
@@ -450,6 +455,116 @@ begin
     AssertEquals('one removed, one kept, one added', 2, L3.Count);
     AssertEquals(L.Recent(1)[0].Title, L3.Recent(2)[1].Title);
     AssertEquals('c', L3.Recent(2)[0].Title);
+  finally
+    L3.Free;
+  end;
+end;
+
+function TLibraryTest.Titled(ALib: TLibrary; const ATitle: string): TBookRecord;
+var
+  R: TBookRecords;
+  I: Integer;
+begin
+  R := ALib.Recent(100);
+  for I := 0 to High(R) do
+    if R[I].Title = ATitle then
+      Exit(R[I]);
+  Result := nil;
+end;
+
+{ S1: copy 1 read a, moved on to b; copy 2 then read a further. Copy 1's next save must
+  not put a back, and copy 1 reopening a starts where copy 2 left it. }
+procedure TLibraryTest.OtherCopysLaterPositionWins;
+var
+  B: TBookRecord;
+  L3: TLibrary;
+begin
+  L.SetPosition(L.OpenBook(FA, T1), 5000, 20000);
+  B := L.OpenBook(FB, T2);
+  L.Save;
+  L2 := Reload;
+  AssertEquals('copy 2 sees copy 1''s place', 5000, L2.OpenBook(FA, T3).Position);
+  L2.SetPosition(Titled(L2, 'a'), 9000, 20000);
+  L2.Save;
+  L.SetPosition(B, 700, 20000);
+  L.Save;
+  L3 := Reload;
+  try
+    AssertEquals('a as copy 2 left it', 9000, PositionIn(L3, 'a'));
+    AssertEquals('b as copy 1 left it', 700, PositionIn(L3, 'b'));
+  finally
+    L3.Free;
+  end;
+  AssertEquals('copy 1''s own record of a follows the file', 9000, Titled(L, 'a').Position);
+  AssertEquals('and reopening it starts there', 9000, L.OpenBook(FA, T3 + 1).Position);
+end;
+
+{ S2: a book copy 1 opened earlier is removed in copy 2. }
+procedure TLibraryTest.BookRemovedElsewhereStaysRemoved;
+var
+  L3: TLibrary;
+begin
+  L.SetPosition(L.OpenBook(FA, T1), 300, 20000);
+  L.Save;
+  L2 := Reload;
+  L2.Remove(Titled(L2, 'a'));
+  L2.Save;
+  L.SetPosition(L.OpenBook(FB, T2), 5, 20000);
+  L.Save;
+  L3 := Reload;
+  try
+    AssertNull('not written back', Titled(L3, 'a'));
+    AssertEquals(1, L3.Count);
+  finally
+    L3.Free;
+  end;
+  AssertNull('gone from copy 1''s list too', Titled(L, 'a'));
+  AssertEquals(1, L.Count);
+end;
+
+{ The periodic flush of a book that is open but not being read stores the same place
+  again: that is no change and must not overwrite another copy's newer place. }
+procedure TLibraryTest.SamePositionDoesNotTouch;
+var
+  A: TBookRecord;
+  L3: TLibrary;
+begin
+  A := L.OpenBook(FA, T1);
+  L.SetPosition(A, 5000, 20000);
+  L.Save;
+  L2 := Reload;
+  L2.SetPosition(Titled(L2, 'a'), 9000, 20000);
+  L2.Save;
+  L.SetPosition(A, 5000, 20000);
+  L.Save;
+  L3 := Reload;
+  try
+    AssertEquals(9000, PositionIn(L3, 'a'));
+  finally
+    L3.Free;
+  end;
+end;
+
+{ The book being read is kept, and written back, even when another copy removed it. }
+procedure TLibraryTest.BookBeingReadSurvivesRemovalElsewhere;
+var
+  A: TBookRecord;
+  L3: TLibrary;
+begin
+  A := L.OpenBook(FA, T1);
+  L.Reading := A;
+  L.Save;
+  L2 := Reload;
+  L2.Remove(Titled(L2, 'a'));
+  L2.SetPosition(L2.OpenBook(FB, T2), 5, 20000);
+  L2.Save;
+  L.SetPosition(L.OpenBook(FC, T3), 1, 30);   // a read of the file while a is open
+  L.Save;
+  AssertSame('still in memory', A, Titled(L, 'a'));
+  L3 := Reload;
+  try
+    AssertTrue('written back', Titled(L3, 'a') <> nil);
+    AssertEquals('b, c and a', 3, L3.Count);
   finally
     L3.Free;
   end;
