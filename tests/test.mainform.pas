@@ -274,11 +274,15 @@ begin
   AssertEquals(rsLibraryReset, F.StatusLabel.Caption);
 end;
 
+{ Never written while it cannot be read; merged into once it can. }
 procedure TMainFormTest.UnreadableLibraryIsReported;
+const
+  Original = '{"books": [{"fingerprint": "1-abc", "path": "orig", "title": "orig"}]}';
 var
   Lock: TFileStream;
+  Text: string;
 begin
-  WriteFile(FDir + 'library.json', '{"books": []}');
+  WriteFile(FDir + 'library.json', Original);
   Lock := TFileStream.Create(FDir + 'library.json', fmOpenReadWrite or fmShareExclusive);
   try
     if not LockIsEnforced(FDir + 'library.json') then
@@ -286,12 +290,17 @@ begin
     F := TMainForm.Create(nil);
     AssertEquals(rsLibraryUnreadable, F.StatusLabel.Caption);
     AssertTrue('a book still opens', F.OpenBookFile(FBook));
-    FreeAndNil(F);
+    F.View.NextPage;
+    F.SaveTimerTimer(F.SaveTimer);   // a periodic save while the file is locked
   finally
     Lock.Free;
   end;
-  AssertEquals('the file is left alone', '{"books": []}',
+  AssertEquals('the file is left alone while unreadable', Original,
     Trim(ReadFileToString(FDir + 'library.json')));
+  FreeAndNil(F);   // closing saves, now that the file can be read
+  Text := ReadFileToString(FDir + 'library.json');
+  AssertTrue('the record on disk is kept', Pos('"orig"', Text) > 0);
+  AssertTrue('this run''s book is merged in', Pos('book.txt', Text) > 0);
 end;
 
 procedure TMainFormTest.DraggingTheTrackMovesTheView;

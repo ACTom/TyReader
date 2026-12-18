@@ -17,6 +17,8 @@ type
     L, L2: TLibrary;
     procedure WriteFile(const AFileName, AContent: string);
     procedure RemoveAll;
+    function Reload: TLibrary;
+    function PositionIn(ALib: TLibrary; const ATitle: string): Integer;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -38,6 +40,9 @@ type
     procedure LastReadRoundTrips;
     procedure BadRecordsAreSkippedOnLoad;
     procedure UnreadableLibraryIsNeverOverwritten;
+    procedure TwoCopiesKeepBothBooks;
+    procedure UntouchedBookIsNotRevertedByTheOtherCopy;
+    procedure RemovedBookStaysRemoved;
   end;
 
 implementation
@@ -327,9 +332,99 @@ begin
       L2 := TLibrary.Create(FLibFile);
       AssertEquals(1, L2.Count);
       AssertEquals('orig', L2.Recent(1)[0].Title);
+      FreeAndNil(L2);
+      // readable again: the next save merges instead of skipping for the whole run
+      L.Save;
+      AssertFalse('saved', L.Dirty);
+      L2 := TLibrary.Create(FLibFile);
+      AssertEquals('the record on disk and this run''s book', 2, L2.Count);
+      AssertEquals('a', L2.Recent(2)[0].Title);
+      AssertEquals(5, L2.Recent(2)[0].Position);
+      AssertEquals('orig', L2.Recent(2)[1].Title);
     end;
   finally
     Lock.Free;
+  end;
+end;
+
+function TLibraryTest.Reload: TLibrary;
+begin
+  Result := TLibrary.Create(FLibFile);
+end;
+
+function TLibraryTest.PositionIn(ALib: TLibrary; const ATitle: string): Integer;
+var
+  R: TBookRecords;
+  I: Integer;
+begin
+  R := ALib.Recent(100);
+  for I := 0 to High(R) do
+    if R[I].Title = ATitle then
+      Exit(R[I].Position);
+  Result := -1;
+end;
+
+{ The reviewer's two-copies sequence: each copy reads its own book, both flush, both close. }
+procedure TLibraryTest.TwoCopiesKeepBothBooks;
+var
+  A, B: TBookRecord;
+  L3: TLibrary;
+begin
+  L2 := Reload;                        // the second copy starts with the same file
+  A := L.OpenBook(FA, T1);  L.SetPosition(A, 5000, 20000);  L.Save;
+  B := L2.OpenBook(FB, T2); L2.SetPosition(B, 700, 20000);  L2.Save;
+  L.SetPosition(A, 9000, 20000);  L.Save;
+  L2.SetPosition(B, 1200, 20000); L2.Save;
+  L3 := Reload;
+  try
+    AssertEquals('both books', 2, L3.Count);
+    AssertEquals('a at its last place', 9000, PositionIn(L3, 'a'));
+    AssertEquals('b at its last place', 1200, PositionIn(L3, 'b'));
+  finally
+    L3.Free;
+  end;
+end;
+
+{ A book both copies know: the copy that did not move it must not put it back. }
+procedure TLibraryTest.UntouchedBookIsNotRevertedByTheOtherCopy;
+var
+  A: TBookRecord;
+  L3: TLibrary;
+begin
+  L.SetPosition(L.OpenBook(FA, T1), 100, 20000);
+  L.Save;
+  L2 := Reload;
+  A := L.Recent(1)[0];
+  L.SetPosition(A, 9000, 20000);  L.Save;
+  L2.SetPosition(L2.OpenBook(FB, T2), 700, 20000);  L2.Save;
+  L3 := Reload;
+  try
+    AssertEquals(9000, PositionIn(L3, 'a'));
+    AssertEquals(700, PositionIn(L3, 'b'));
+  finally
+    L3.Free;
+  end;
+  // and opening it in the copy that did not move it starts where the other left it
+  AssertEquals(9000, L2.OpenBook(FA, T3).Position);
+end;
+
+procedure TLibraryTest.RemovedBookStaysRemoved;
+var
+  L3: TLibrary;
+begin
+  L.OpenBook(FA, T1);  L.OpenBook(FB, T1);  L.Save;
+  L2 := Reload;
+  L.Remove(L.Recent(2)[1]);   // a or b, both T1; whichever it is must stay gone
+  L.Save;
+  L2.SetPosition(L2.OpenBook(FC, T2), 3, 30);
+  L2.Save;
+  L3 := Reload;
+  try
+    AssertEquals('one removed, one kept, one added', 2, L3.Count);
+    AssertEquals(L.Recent(1)[0].Title, L3.Recent(2)[1].Title);
+    AssertEquals('c', L3.Recent(2)[0].Title);
+  finally
+    L3.Free;
   end;
 end;
 

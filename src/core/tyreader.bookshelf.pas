@@ -13,6 +13,9 @@ function ScalePosition(APosition, AOldLength, ANewLength: Integer): Integer;
 
 type
   TBookRecord = class
+  private
+    Touched: Boolean;      // changed by this run: this run's copy wins over the file's
+    OnDisk: Boolean;       // found in the file at the last read
   public
     Fingerprint: string;   // '<size>-<md5 of the first 65536 bytes, 32 lower-case hex>'
     Path: string;
@@ -25,33 +28,44 @@ type
   TBookRecords = array of TBookRecord;
 
   { Every book the user has opened, recognised by a fingerprint of its content.
-    Owns its records. }
+    Owns its records. Other running copies may share the file: every read of it brings
+    the records this run has not changed up to date, and a save writes the file as it is
+    now with this run's changes and removals laid over it. Records are never freed except
+    by Remove. }
   TLibrary = class
   private
     FFileName: string;
     FBooks: array of TBookRecord;
+    FRemoved: array of string;   // fingerprints removed by this run, until saved
     FDirty: Boolean;
     FLoadResult: TJsonLoadResult;
     function GetCount: Integer;
     function Find(const AFingerprint: string): TBookRecord;
-    procedure Load;
+    function IsRemoved(const AFingerprint: string): Boolean;
+    procedure Unremove(const AFingerprint: string);
+    procedure Add(ABook: TBookRecord);
+    function ReadFile: TJsonLoadResult;
   public
     constructor Create(const AFileName: string);
     destructor Destroy; override;
     class function FingerprintOf(const APath: string): string;
-    function OpenBook(const APath: string; ANow: TDateTime): TBookRecord;
+    function OpenBook(const APath: string; ANow: TDateTime): TBookRecord; overload;
+    { ACreated: no record existed for the book, in memory or in the file. }
+    function OpenBook(const APath: string; ANow: TDateTime;
+      out ACreated: Boolean): TBookRecord; overload;
     procedure SetPosition(ABook: TBookRecord; APos, ATextLength: Integer);
     procedure SetEncoding(ABook: TBookRecord; const AEncoding: string);
     function RestoredPosition(ABook: TBookRecord; ANewLength: Integer): Integer;
     function Recent(AMax: Integer): TBookRecords;
     procedure Remove(ABook: TBookRecord);
-    { No-op when nothing changed, and when library.json was unreadable at load
-      (it may still be intact on disk). Raises when writing fails; Dirty then
-      stays True. }
+    { Reads the file again and writes it merged with this run's changes. No-op when
+      nothing changed, and when the file cannot be read now (it may be intact on disk;
+      Dirty stays True and the next save tries again). Raises when writing fails; Dirty
+      then stays True. }
     procedure Save;
     property Count: Integer read GetCount;
     property Dirty: Boolean read FDirty;
-    property LoadResult: TJsonLoadResult read FLoadResult;
+    property LoadResult: TJsonLoadResult read FLoadResult;   // of the read at Create
   end;
 
 implementation
@@ -154,7 +168,7 @@ constructor TLibrary.Create(const AFileName: string);
 begin
   inherited Create;
   FFileName := AFileName;
-  Load;
+  FLoadResult := ReadFile;
 end;
 
 destructor TLibrary.Destroy;
@@ -181,7 +195,39 @@ begin
   Result := nil;
 end;
 
-procedure TLibrary.Load;
+function TLibrary.IsRemoved(const AFingerprint: string): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FRemoved) do
+    if FRemoved[I] = AFingerprint then
+      Exit(True);
+  Result := False;
+end;
+
+procedure TLibrary.Unremove(const AFingerprint: string);
+var
+  I: Integer;
+begin
+  for I := High(FRemoved) downto 0 do
+    if FRemoved[I] = AFingerprint then
+    begin
+      FRemoved[I] := FRemoved[High(FRemoved)];
+      SetLength(FRemoved, Length(FRemoved) - 1);
+    end;
+end;
+
+procedure TLibrary.Add(ABook: TBookRecord);
+begin
+  SetLength(FBooks, Length(FBooks) + 1);
+  FBooks[High(FBooks)] := ABook;
+end;
+
+{ Reads the file and merges it into memory: a record this run has not changed takes the
+  file's values, a record only the file has is added (unless this run removed it), and
+  every record found in the file is marked OnDisk. The first of two records with the
+  same fingerprint wins. Memory is left alone unless the result is jlOk. }
+function TLibrary.ReadFile: TJsonLoadResult;
 var
   Root, Item: TJSONObject;
   Books: TJSONArray;
@@ -190,10 +236,12 @@ var
   I: Integer;
   Fp: string;
 begin
-  FLoadResult := LoadJsonObject(FFileName, Root);
+  Result := LoadJsonObject(FFileName, Root);
   if Root = nil then
     Exit;
   try
+    for I := 0 to High(FBooks) do
+      FBooks[I].OnDisk := False;
     Data := Root.Find('books');
     if not (Data is TJSONArray) then
       Exit;
@@ -204,18 +252,26 @@ begin
         Continue;
       Item := TJSONObject(Books[I]);
       Fp := ReadStr(Item, 'fingerprint', '');
-      if (Fp = '') or (Find(Fp) <> nil) then
+      if (Fp = '') or IsRemoved(Fp) then
         Continue;
-      Rec := TBookRecord.Create;
-      Rec.Fingerprint := Fp;
+      Rec := Find(Fp);
+      if Rec = nil then
+      begin
+        Rec := TBookRecord.Create;
+        Rec.Fingerprint := Fp;
+        Add(Rec);
+      end
+      else if Rec.OnDisk then
+        Continue;   // a duplicate in the file
+      Rec.OnDisk := True;
+      if Rec.Touched then
+        Continue;
       Rec.Path := ReadStr(Item, 'path', '');
       Rec.Title := ReadStr(Item, 'title', '');
       Rec.Position := ReadInt(Item, 'position');
       Rec.TextLength := ReadInt(Item, 'textLength');
       Rec.Encoding := ReadStr(Item, 'encoding', 'auto');
       Rec.LastRead := ParseStamp(ReadStr(Item, 'lastRead', ''));
-      SetLength(FBooks, Length(FBooks) + 1);
-      FBooks[High(FBooks)] := Rec;
     end;
   finally
     Root.Free;
@@ -252,23 +308,35 @@ end;
 
 function TLibrary.OpenBook(const APath: string; ANow: TDateTime): TBookRecord;
 var
+  Created: Boolean;
+begin
+  Result := OpenBook(APath, ANow, Created);
+end;
+
+function TLibrary.OpenBook(const APath: string; ANow: TDateTime;
+  out ACreated: Boolean): TBookRecord;
+var
   Fp: string;
 begin
+  ACreated := False;
   Fp := FingerprintOf(APath);
   if Fp = '' then
     Exit(nil);
+  ReadFile;   // another copy may have read this book since; unreadable: memory as it is
   Result := Find(Fp);
   if Result = nil then
   begin
     Result := TBookRecord.Create;
     Result.Fingerprint := Fp;
     Result.Encoding := 'auto';
-    SetLength(FBooks, Length(FBooks) + 1);
-    FBooks[High(FBooks)] := Result;
+    Add(Result);
+    ACreated := True;
   end;
+  Unremove(Fp);
   Result.Path := APath;
   Result.Title := TitleOf(APath);
   Result.LastRead := ANow;
+  Result.Touched := True;
   FDirty := True;
 end;
 
@@ -278,6 +346,7 @@ begin
     Exit;
   ABook.Position := APos;
   ABook.TextLength := ATextLength;
+  ABook.Touched := True;
   FDirty := True;
 end;
 
@@ -286,6 +355,7 @@ begin
   if ABook.Encoding = AEncoding then
     Exit;
   ABook.Encoding := AEncoding;
+  ABook.Touched := True;
   FDirty := True;
 end;
 
@@ -334,6 +404,11 @@ begin
       for J := I to High(FBooks) - 1 do
         FBooks[J] := FBooks[J + 1];
       SetLength(FBooks, Length(FBooks) - 1);
+      if not IsRemoved(ABook.Fingerprint) then
+      begin
+        SetLength(FRemoved, Length(FRemoved) + 1);
+        FRemoved[High(FRemoved)] := ABook.Fingerprint;
+      end;
       ABook.Free;
       FDirty := True;
       Exit;
@@ -345,9 +420,14 @@ var
   Root, Item: TJSONObject;
   Books: TJSONArray;
   I: Integer;
+  FileState: TJsonLoadResult;
+  Rec: TBookRecord;
 begin
-  if (not FDirty) or (FLoadResult = jlUnreadable) then
+  if not FDirty then
     Exit;
+  FileState := ReadFile;
+  if FileState = jlUnreadable then
+    Exit;   // never write over what cannot be read; a later save tries again
   Root := TJSONObject.Create;
   try
     Root.Add('version', 1);
@@ -355,20 +435,25 @@ begin
     Root.Add('books', Books);
     for I := 0 to High(FBooks) do
     begin
+      Rec := FBooks[I];
+      // a record this run did not change and the file no longer has was removed by another copy
+      if (FileState = jlOk) and not Rec.Touched and not Rec.OnDisk then
+        Continue;
       Item := TJSONObject.Create;
-      Item.Add('fingerprint', FBooks[I].Fingerprint);
-      Item.Add('path', FBooks[I].Path);
-      Item.Add('title', FBooks[I].Title);
-      Item.Add('position', FBooks[I].Position);
-      Item.Add('textLength', FBooks[I].TextLength);
-      Item.Add('encoding', FBooks[I].Encoding);
-      Item.Add('lastRead', FormatStamp(FBooks[I].LastRead));
+      Item.Add('fingerprint', Rec.Fingerprint);
+      Item.Add('path', Rec.Path);
+      Item.Add('title', Rec.Title);
+      Item.Add('position', Rec.Position);
+      Item.Add('textLength', Rec.TextLength);
+      Item.Add('encoding', Rec.Encoding);
+      Item.Add('lastRead', FormatStamp(Rec.LastRead));
       Books.Add(Item);
     end;
     SaveJsonObjectAtomic(FFileName, Root);
   finally
     Root.Free;
   end;
+  FRemoved := nil;
   FDirty := False;
 end;
 

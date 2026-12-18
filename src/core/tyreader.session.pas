@@ -95,7 +95,7 @@ function TReaderSession.Open(const APath: string; ANow: TDateTime;
 var
   Rec: TBookRecord;
   Content: TBookContent;
-  CountBefore: Integer;
+  Created: Boolean;
 begin
   Result := False;
   AError := '';
@@ -106,8 +106,7 @@ begin
     on Exception do
       ;  // stays dirty; a later save retries
   end;
-  CountBefore := FLibrary.Count;
-  Rec := FLibrary.OpenBook(APath, ANow);
+  Rec := FLibrary.OpenBook(APath, ANow, Created);
   if Rec = nil then
   begin
     AError := Msg('无法读取文件。');
@@ -115,7 +114,7 @@ begin
   end;
   if not LoadBook(APath, NameToEncoding(Rec.Encoding), Content, AError) then
   begin
-    if FLibrary.Count > CountBefore then
+    if Created then
       FLibrary.Remove(Rec);  // do not keep a record of a book that cannot be read
     Exit;
   end;
