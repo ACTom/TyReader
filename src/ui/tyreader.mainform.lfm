@@ -1,0 +1,23 @@
+object MainForm: TMainForm
+  Left = 0
+  Top = 0
+  Width = 960
+  Height = 640
+  Caption = 'TyReader'
+  ClientWidth = 960
+  ClientHeight = 640
+  Constraints.MinWidth = 480
+  Constraints.MinHeight = 320
+  Position = poWorkAreaCenter
+  TitleBar = TitleBar
+  LCLVersion = '4.4.0.0'
+  object TitleBar: TTyTitleBar
+    Left = 0
+    Top = 0
+    Width = 960
+    Height = 36
+    Caption = 'TyReader'
+    Align = alTop
+    TabOrder = 0
+  end
+end
