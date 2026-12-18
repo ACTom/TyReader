@@ -16,7 +16,6 @@ type
     F: TMainForm;
     FDir: string;
     FBook: string;
-    FThemeMode: string;
     procedure WriteFile(const AName: string; const ABytes: RawByteString);
   protected
     procedure SetUp; override;
@@ -40,7 +39,15 @@ type
     procedure EmptyLibraryShowsAHint;
     procedure DeleteKeyRemovesTheOpenBook;
     procedure WritesWindowSample;
+    procedure UnreadableSettingsAreNotOverwritten;
+    procedure StartupBookPathIsOpened;
+    procedure RelativePathIsStoredAbsolute;
+    procedure LeavesTheGlobalThemeAsTheRunnerSetIt;
   end;
+
+{ The global theme the test runner sets up for the whole run; every test that lets a form
+  touch it puts it back. }
+procedure RestoreGlobalTheme;
 
 implementation
 
@@ -62,6 +69,26 @@ begin
   Result := UTF8Encode(Text);
 end;
 
+procedure RestoreGlobalTheme;
+begin
+  TyDefaultController.Mode := 'light';
+end;
+
+{ False when the platform lets another handle read a file this process holds exclusively. }
+function LockIsEnforced(const AFileName: string): Boolean;
+var
+  S: TFileStream;
+begin
+  try
+    S := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+    S.Free;
+    Result := False;
+  except
+    on Exception do
+      Result := True;
+  end;
+end;
+
 procedure TMainFormTest.WriteFile(const AName: string; const ABytes: RawByteString);
 var
   S: TFileStream;
@@ -77,7 +104,7 @@ end;
 
 procedure TMainFormTest.SetUp;
 begin
-  FThemeMode := TyDefaultController.Mode;
+  StartupBookPath := '';
   FDir := IncludeTrailingPathDelimiter(GetTempDir(False)) +
     Format('tyreader-mainform-%d-%d', [GetProcessID, GetTickCount64]);
   ForceDirectories(FDir);
@@ -89,7 +116,9 @@ begin
     WriteFile(FDir + 'settings.json', '{{{');
   if TestName = 'CorruptLibraryIsReported' then
     WriteFile(FDir + 'library.json', '{{{');
-  if TestName <> 'UnreadableLibraryIsReported' then
+  if (TestName <> 'UnreadableLibraryIsReported') and
+    (TestName <> 'UnreadableSettingsAreNotOverwritten') and
+    (TestName <> 'StartupBookPathIsOpened') then
     F := TMainForm.Create(nil);
 end;
 
@@ -117,12 +146,11 @@ procedure TMainFormTest.TearDown;
 
 begin
   FreeAndNil(F);
+  StartupBookPath := '';
   OverrideDataDir('');
   RemoveTree(FDir);
-  // the form drives the global controller; leave it as the next test expects it
-  if FThemeMode = '' then
-    FThemeMode := 'light';
-  TyDefaultController.Mode := FThemeMode;
+  // the form drives the global controller; leave it as the runner set it
+  RestoreGlobalTheme;
 end;
 
 procedure TMainFormTest.StartsOnTheRecentPage;
@@ -223,6 +251,8 @@ begin
   WriteFile(FDir + 'library.json', '{"books": []}');
   Lock := TFileStream.Create(FDir + 'library.json', fmOpenReadWrite or fmShareExclusive);
   try
+    if not LockIsEnforced(FDir + 'library.json') then
+      Exit;   // nothing to test where the platform does not enforce the lock
     F := TMainForm.Create(nil);
     AssertEquals(rsLibraryUnreadable, F.StatusLabel.Caption);
     AssertTrue('a book still opens', F.OpenBookFile(FBook));
@@ -382,6 +412,63 @@ begin
   F.actToggleMode.Execute;
   Save('window-book-dark.png');
   AssertTrue(FileExists('tests/out/window-book-dark.png'));
+end;
+
+procedure TMainFormTest.UnreadableSettingsAreNotOverwritten;
+var
+  S: TReaderSettings;
+  Before: string;
+  Lock: TFileStream;
+begin
+  S := DefaultSettings;
+  S.FontSize := 20;
+  S.ThemeMode := 'dark';
+  SaveSettings(FDir + 'settings.json', S);
+  Before := ReadFileToString(FDir + 'settings.json');
+  Lock := TFileStream.Create(FDir + 'settings.json', fmOpenReadWrite or fmShareExclusive);
+  try
+    if not LockIsEnforced(FDir + 'settings.json') then
+      Exit;   // nothing to test where the platform does not enforce the lock
+    F := TMainForm.Create(nil);
+    AssertEquals(rsSettingsUnreadable, F.StatusLabel.Caption);
+    F.actToggleMode.Execute;
+    FreeAndNil(F);
+  finally
+    Lock.Free;
+  end;
+  AssertEquals('the file is left alone', Before, ReadFileToString(FDir + 'settings.json'));
+end;
+
+procedure TMainFormTest.StartupBookPathIsOpened;
+begin
+  StartupBookPath := FBook;
+  try
+    F := TMainForm.Create(nil);
+    AssertTrue(F.View.HasDoc);
+    AssertEquals('book · TyReader', F.Caption);
+  finally
+    StartupBookPath := '';
+  end;
+end;
+
+procedure TMainFormTest.RelativePathIsStoredAbsolute;
+var
+  Roundabout: string;
+begin
+  Roundabout := FDir + 'sub' + PathDelim + '..' + PathDelim + '.' + PathDelim + 'book.txt';
+  AssertTrue(F.OpenBookFile(Roundabout));
+  AssertEquals(ExpandFileName(Roundabout), F.Session.Book.Path);
+  AssertEquals(FBook, F.Session.Book.Path);
+end;
+
+procedure TMainFormTest.LeavesTheGlobalThemeAsTheRunnerSetIt;
+begin
+  F.actToggleMode.Execute;
+  AssertEquals('dark', TyDefaultController.Mode);
+  FreeAndNil(F);
+  RestoreGlobalTheme;
+  AssertEquals('default', TyDefaultController.ThemeName);
+  AssertEquals('light', TyDefaultController.Mode);
 end;
 
 initialization

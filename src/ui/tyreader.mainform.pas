@@ -81,6 +81,7 @@ type
     FView: TTyReaderView;
     FRecent: TBookRecords;     // the books behind RecentList's rows; empty for the hint row
     FUpdatingProgress: Boolean;
+    FSettingsReadOnly: Boolean;   // settings.json could not be read: never write it this run
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure SyncProgress;
@@ -96,8 +97,9 @@ type
     procedure RemoveRecent(AIndex: Integer);
     procedure RestoreWindowPlacement;
     procedure StoreWindowPlacement;
-    procedure PersistState;
-    function StartupBook: string;
+    function PersistState: string;
+    procedure ApplyLook(const ASettings: TReaderSettings);
+    function WriteSettings: string;
     function LoadWarning(ASettingsResult, ALibraryResult: TJsonLoadResult): string;
   public
     function OpenBookFile(const APath: string): Boolean;   // False + status text on failure; never a dialog
@@ -110,6 +112,9 @@ type
 
 var
   MainForm: TMainForm;
+  { The book to open at start-up, absolute; set by the program from its command line.
+    Empty: the last book read, when the settings say so. }
+  StartupBookPath: string = '';
 
 implementation
 
@@ -122,18 +127,6 @@ uses
 const
   ProgressScale = 10000;
   MaxRecent = 50;
-  DataDirSwitch = '--data-dir=';
-
-{ The program's arguments may name the data directory; it must be in force before
-  anything is loaded. }
-procedure ApplyDataDirArgument;
-var
-  I: Integer;
-begin
-  for I := 1 to ParamCount do
-    if Pos(DataDirSwitch, ParamStr(I)) = 1 then
-      OverrideDataDir(Copy(ParamStr(I), Length(DataDirSwitch) + 1, MaxInt));
-end;
 
 function PercentText(AProgress: Double): string;
 var
@@ -149,11 +142,12 @@ end;
 procedure TMainForm.FormCreate(Sender: TObject);
 var
   SettingsResult: TJsonLoadResult;
-  Warning, Book: string;
-  OpenFailed: Boolean;
+  Notice, Book: string;
+  Last: TBookRecords;
 begin
-  ApplyDataDirArgument;
   SettingsResult := LoadSettings(SettingsFileName, FSettings);
+  // an intact file that could not be read now must not be replaced by defaults
+  FSettingsReadOnly := SettingsResult = jlUnreadable;
   FLibrary := TLibrary.Create(LibraryFileName);
   FSession := TReaderSession.Create(FLibrary);
 
@@ -173,32 +167,31 @@ begin
   actSettings.Hint := rsHintSettings;
 
   RestoreWindowPlacement;
-  ApplySettings(FSettings);
+  ApplyLook(FSettings);
   AllowDropFiles := True;
   UpdateClock;
   ShowReadingPage(False);
   ShowIdleStatus;
 
-  Book := StartupBook;
-  OpenFailed := (Book <> '') and not OpenBookFile(Book);
-
-  // said once, here; the reason a start-up book did not open stays after it
-  Warning := LoadWarning(SettingsResult, FLibrary.LoadResult);
-  if Warning <> '' then
-    if OpenFailed then
-      ShowStatus(Warning + ' ' + StatusLabel.Caption)
-    else
-      ShowStatus(Warning);
+  // said once, here: what went wrong loading or saving, then why a start-up book did not open
+  Notice := Trim(LoadWarning(SettingsResult, FLibrary.LoadResult) + ' ' + WriteSettings);
+  Book := StartupBookPath;
+  if (Book = '') and FSettings.RestoreLastBook then
+  begin
+    Last := FLibrary.Recent(1);
+    if Length(Last) > 0 then
+      Book := Last[0].Path;
+  end;
+  if (Book <> '') and not OpenBookFile(Book) then
+    Notice := Trim(Notice + ' ' + StatusLabel.Caption);
+  if Notice <> '' then
+    ShowStatus(Notice);
 end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
-  try
-    PersistState;
-  except
-    on Exception do
-      ;  // nobody is left to tell
-  end;
+  if FSession <> nil then
+    PersistState;   // a failure has nobody left to tell
   if FView <> nil then
     FView.OnPositionChanged := nil;
   FreeAndNil(FSession);
@@ -206,13 +199,12 @@ begin
 end;
 
 procedure TMainForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
+var
+  Failure: string;
 begin
-  try
-    PersistState;
-  except
-    on E: Exception do
-      ShowStatus(Format(rsSaveFailed, [E.Message]));
-  end;
+  Failure := PersistState;
+  if Failure <> '' then
+    ShowStatus(Failure);
 end;
 
 procedure TMainForm.FormResize(Sender: TObject);
@@ -226,28 +218,13 @@ begin
     OpenBookFile(FileNames[0]);
 end;
 
-function TMainForm.StartupBook: string;
-var
-  I: Integer;
-  Last: TBookRecords;
-begin
-  for I := 1 to ParamCount do
-    if (ParamStr(I) <> '') and (ParamStr(I)[1] <> '-') then
-      Exit(ParamStr(I));
-  Result := '';
-  if FSettings.RestoreLastBook then
-  begin
-    Last := FLibrary.Recent(1);
-    if Length(Last) > 0 then
-      Result := Last[0].Path;
-  end;
-end;
-
 function TMainForm.LoadWarning(ASettingsResult, ALibraryResult: TJsonLoadResult): string;
 begin
   Result := '';
-  if ASettingsResult = jlCorrupt then
-    Result := rsSettingsReset;
+  case ASettingsResult of
+    jlCorrupt: Result := rsSettingsReset;
+    jlUnreadable: Result := rsSettingsUnreadable;
+  end;
   case ALibraryResult of
     jlCorrupt: Result := Trim(Result + ' ' + rsLibraryReset);
     jlUnreadable: Result := Trim(Result + ' ' + rsLibraryUnreadable);
@@ -258,7 +235,8 @@ function TMainForm.OpenBookFile(const APath: string): Boolean;
 var
   Error: string;
 begin
-  Result := FSession.Open(APath, Now, Error);
+  // the library keeps the path; a relative one would not be found from elsewhere
+  Result := FSession.Open(ExpandFileName(APath), Now, Error);
   // the session has let go of the previous document either way
   if Result then
     FView.SetDoc(FSession.Doc, FSession.StartPos)
@@ -299,6 +277,17 @@ begin
 end;
 
 procedure TMainForm.ApplySettings(const ASettings: TReaderSettings);
+var
+  Failure: string;
+begin
+  ApplyLook(ASettings);
+  Failure := WriteSettings;
+  if Failure <> '' then
+    ShowStatus(Failure);
+end;
+
+{ Everything ApplySettings does but the save. }
+procedure TMainForm.ApplyLook(const ASettings: TReaderSettings);
 begin
   FSettings := ASettings;
   TyDefaultController.ThemeName := FSettings.ThemeName;
@@ -307,11 +296,20 @@ begin
   ReadScroll.Visible := FSettings.ShowScrollBar and FView.HasDoc;
   UpdateModeButton;
   SyncProgress;
+end;
+
+{ The only place settings are written. Nothing is written in a run whose settings file
+  could not be read. The failure as status text, '' when saved (or skipped). }
+function TMainForm.WriteSettings: string;
+begin
+  Result := '';
+  if FSettingsReadOnly then
+    Exit;
   try
     SaveSettings(SettingsFileName, FSettings);
   except
     on E: Exception do
-      ShowStatus(Format(rsSaveFailed, [E.Message]));
+      Result := Format(rsSaveFailed, [E.Message]);
   end;
 end;
 
@@ -654,19 +652,11 @@ begin
 end;
 
 { Saves everything a later run needs; FormClose and FormDestroy each do it, so either
-  alone is enough. Raises when saving failed. }
-procedure TMainForm.PersistState;
-var
-  Failure: string;
+  alone is enough. The failure as status text, '' when everything was saved. }
+function TMainForm.PersistState: string;
 begin
-  Failure := '';
   StoreWindowPlacement;
-  try
-    SaveSettings(SettingsFileName, FSettings);
-  except
-    on E: Exception do
-      Failure := E.Message;
-  end;
+  Result := WriteSettings;
   if FSession.IsOpen then
   begin
     FView.SetDoc(nil, 0);
@@ -674,11 +664,9 @@ begin
       FSession.Close;
     except
       on E: Exception do
-        Failure := E.Message;
+        Result := Format(rsSaveFailed, [E.Message]);
     end;
   end;
-  if Failure <> '' then
-    raise EInOutError.Create(Failure);
 end;
 
 end.

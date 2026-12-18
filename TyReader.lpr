@@ -5,9 +5,15 @@ program TyReader;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Interfaces, Forms,
+  Interfaces, SysUtils, Forms,
   tyControls.BuiltinThemes,
+  tyreader.cmdline, tyreader.paths,
   tyreader.mainform;
+
+var
+  Args: array of string;
+  DataDir, Book: string;
+  I: Integer;
 
 begin
   RequireDerivedFormResource := True;
@@ -18,6 +24,14 @@ begin
   Application.Title := 'TyReader';
   Application.Initialize;
   TyRegisterBuiltinThemes;
+  SetLength(Args, ParamCount);
+  for I := 1 to ParamCount do
+    Args[I - 1] := ParamStr(I);
+  ParseCommandLine(Args, DataDir, Book);
+  if DataDir <> '' then
+    OverrideDataDir(ExpandFileName(DataDir));
+  if Book <> '' then
+    StartupBookPath := ExpandFileName(Book);
   Application.CreateForm(TMainForm, MainForm);
   Application.Run;
 end.

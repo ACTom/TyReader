@@ -6,6 +6,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry,
+  tyControls.Controller,
   tyreader.paths, tyreader.mainform;
 
 type
@@ -35,6 +36,7 @@ var
   Dir: string;
 begin
   OverrideDataDir('');
+  TyDefaultController.Mode := 'light';   // the form drives the global controller
   Dir := IncludeTrailingPathDelimiter(FDir);
   if FindFirst(Dir + '*', faAnyFile and not faDirectory, Info) = 0 then
   try
