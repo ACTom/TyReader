@@ -361,7 +361,10 @@ begin
   if AtEnd then
     Exit(False);
   if (FTopOffset = 0) and FNextLinks.Find(FTopPos, Idx) and LineAt(FNextLinks.Data[Idx], R) then
+  begin
+    RememberPages(FTopPos, StartOf(R));
     Exit(MoveTo(R, 0));
+  end;
   // the new top is the first line that does not fit on the current page
   R := FTop;
   Y := -FTopOffset;
@@ -387,7 +390,10 @@ begin
   if not FHasTop then
     Exit(False);
   if (FTopOffset = 0) and FPrevLinks.Find(FTopPos, Idx) and LineAt(FPrevLinks.Data[Idx], R) then
+  begin
+    RememberPages(StartOf(R), FTopPos);
     Exit(MoveTo(R, 0));
+  end;
   R := FTop;
   if FTopOffset > 0 then
     R := PageEndingAt(R)      // show the partly hidden top line in full
@@ -428,7 +434,20 @@ begin
   if ADelta > 0 then
   begin
     if AtEnd then
-      Exit(False);
+    begin
+      // scrolled up from a last page that lies past the GotoEnd top:
+      // allow scrolling back down, at most to the next line
+      if FTopOffset = 0 then
+        Exit(False);
+      if Off >= HeightOf(R) then
+      begin
+        if NextRef(R) then
+          Off := 0
+        else
+          Off := FTopOffset;  // no next line: stay put
+      end;
+      Exit(MoveTo(R, Off));
+    end;
     while Off >= HeightOf(R) do
     begin
       Dec(Off, HeightOf(R));

@@ -39,6 +39,8 @@ type
     procedure EmptyDocument;
     procedure OnlyLaysOutWhatItNeeds;
     procedure DegenerateMetrics;
+    procedure MemoIsRefreshedByMemoDrivenMoves;
+    procedure ScrollsBackDownAfterScrollingUpOnTheLastPage;
   end;
 
 implementation
@@ -274,6 +276,31 @@ begin
   AssertEquals(30, P.TopPos);
   AssertTrue(P.PrevPage);
   AssertEquals(28, P.TopPos);          // one glyph per line: the last line of paragraph 4
+end;
+
+// Lines start at 0 (20 px), 5 (30 px), 11, 17, 23, 29; pages from 0 and from 5 both end before 23.
+procedure TPagerTest.MemoIsRefreshedByMemoDrivenMoves;
+begin
+  Build(Cjk(10) + #10 + Cjk(5) + #10 + Cjk(5) + #10 + Cjk(5) + #10 + Cjk(5));
+  AssertTrue(P.NextPage);   AssertEquals('1. next page', 23, P.TopPos);
+  AssertTrue(P.PrevPage);   AssertEquals('2. prev page', 0, P.TopPos);
+  AssertTrue(P.NextLine);   AssertEquals('3. next line', 5, P.TopPos);
+  AssertTrue(P.NextPage);   AssertEquals('4. next page', 23, P.TopPos);
+  AssertTrue(P.PrevLine(4));  AssertEquals('5. prev line x4', 0, P.TopPos);   // 23 -> 17 -> 11 -> 5 -> 0
+  AssertTrue(P.NextPage);   AssertEquals('6. next page', 23, P.TopPos);
+  AssertTrue(P.PrevPage);   AssertEquals('7. prev page', 0, P.TopPos);
+end;
+
+procedure TPagerTest.ScrollsBackDownAfterScrollingUpOnTheLastPage;
+begin
+  Build(MakeDoc(20));
+  while P.NextPage do ;
+  AssertEquals('last page top', 108, P.TopPos);
+  AssertTrue('scroll up', P.ScrollPixels(-5));
+  AssertEquals(102, P.TopPos);  AssertEquals(25, P.TopOffset);
+  AssertTrue('scroll back down', P.ScrollPixels(5));
+  AssertEquals(108, P.TopPos);  AssertEquals(0, P.TopOffset);
+  AssertFalse('no further', P.ScrollPixels(5));
 end;
 
 initialization
