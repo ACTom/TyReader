@@ -38,6 +38,8 @@ type
     procedure TwentyWidthsAndBackKeepThePlace;
     procedure PixelScrolling;
     procedure EmptyDocument;
+    procedure AllBlankBook;
+    procedure BlankParagraphsAtBothEnds;
     procedure OnlyLaysOutWhatItNeeds;
     procedure DegenerateMetrics;
     procedure MemoIsRefreshedByMemoDrivenMoves;
@@ -275,6 +277,39 @@ begin
   AssertEquals(0, Length(P.VisibleLines));
   AssertFalse(P.NextPage);  AssertFalse(P.PrevPage);  AssertFalse(P.NextLine);
   AssertEquals(1.0, P.Progress, 0.0001);
+end;
+
+procedure TPagerTest.AllBlankBook;
+begin
+  Build(#10#10#$3000#10'  '#10);
+  AssertEquals('no lines', 0, Length(P.VisibleLines));
+  AssertTrue(P.AtEnd);
+  AssertFalse(P.NextPage);  AssertFalse(P.PrevPage);
+  AssertFalse(P.NextLine);  AssertFalse(P.PrevLine);
+  AssertFalse(P.NextParagraph);
+  AssertFalse(P.ScrollPixels(10));  AssertFalse(P.ScrollPixels(-10));
+  P.GotoEnd;  P.GotoStart;  P.GotoPos(3);
+  AssertEquals(0, P.TopPos);
+  AssertEquals(1.0, P.Progress, 0.0001);
+end;
+
+{ Paragraph starts: blanks at 0 and 1, text at 2, 8, 14, 20, 26, 32, blanks at 38..40. }
+procedure TPagerTest.BlankParagraphsAtBothEnds;
+begin
+  Build(#10#10 + MakeDoc(6) + #10#10#10);
+  AssertEquals('the first line after the leading blanks', 2, P.TopPos);
+  AssertFalse(P.PrevPage);  AssertFalse(P.PrevLine);
+  AssertTrue(P.NextPage);   AssertEquals(20, P.TopPos);
+  AssertTrue('the trailing blanks hold no line', P.AtEnd);
+  AssertEquals(1.0, P.Progress, 0.0001);
+  AssertFalse(P.NextPage);  AssertFalse(P.NextLine);  AssertFalse(P.NextParagraph);
+  AssertTrue(P.PrevPage);   AssertEquals(2, P.TopPos);
+  P.GotoEnd;                AssertEquals(20, P.TopPos);
+  P.GotoPos(39);
+  AssertEquals('a place in the trailing blanks shows the last line', 32, P.TopPos);
+  AssertEquals(39, P.AnchorPos);
+  P.GotoPos(1);
+  AssertEquals(2, P.TopPos);
 end;
 
 procedure TPagerTest.OnlyLaysOutWhatItNeeds;

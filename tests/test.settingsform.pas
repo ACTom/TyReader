@@ -10,7 +10,7 @@ uses
   tyControls.Button, tyControls.SpinEdit, tyControls.Edit, tyControls.ComboBox,
   tyControls.CheckBox, tyControls.TabStrip, tyControls.TabSheet, tyControls.PageControl,
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.strings, tyreader.mainform,
-  tyreader.settingsform;
+  tyreader.settingsform, test.view;
 
 type
   TSettingsFormTest = class(TTestCase)
@@ -315,7 +315,7 @@ procedure TSettingsFormTest.WritesDialogSample;
       for I := 0 to F.ControlCount - 1 do
         RenderTree(Bmp.Canvas, F.Controls[I], 0, 0);
       Png.Assign(Bmp);
-      Png.SaveToFile('tests/out/' + AName);
+      Png.SaveToFile(LookSampleDir + AName);
     finally
       Png.Free;
       Bmp.Free;
@@ -327,7 +327,6 @@ var
   S: TReaderSettings;
   Mode: string;
 begin
-  ForceDirectories('tests/out');
   S := DefaultSettings;
   S.FontName := 'Microsoft YaHei UI';
   Ctrl := TTyStyleController.Create(nil);
@@ -349,7 +348,7 @@ begin
     Ctrl.Free;
   end;
   AssertEquals('the global mode is untouched', 'light', TyDefaultController.Mode);
-  AssertTrue(FileExists('tests/out/settings-general-dark.png'));
+  AssertTrue(FileExists(LookSampleDir + 'settings-general-dark.png'));
 end;
 
 initialization

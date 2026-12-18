@@ -8,7 +8,7 @@ uses
   Classes, SysUtils, Types, Controls, StdCtrls, Graphics, LCLType, FileUtil, fpcunit, testregistry,
   tyControls.Controller, tyControls.Panel, tyControls.TyLabel, tyControls.TrackBar,
   tyControls.ScrollBar, tyControls.ListBox, tyControls.Button, tyControls.Form,
-  tyreader.paths, tyreader.settings, tyreader.strings, tyreader.mainform;
+  tyreader.paths, tyreader.settings, tyreader.strings, tyreader.mainform, test.view;
 
 type
   TMainFormTest = class(TTestCase)
@@ -481,7 +481,7 @@ procedure TMainFormTest.WritesWindowSample;
       for I := 0 to F.ControlCount - 1 do
         RenderTree(Bmp.Canvas, F.Controls[I], 0, 0);
       Png.Assign(Bmp);
-      Png.SaveToFile('tests/out/' + AName);
+      Png.SaveToFile(LookSampleDir + AName);
     finally
       Png.Free;
       Bmp.Free;
@@ -489,14 +489,13 @@ procedure TMainFormTest.WritesWindowSample;
   end;
 
 begin
-  ForceDirectories('tests/out');
   Save('window-recent-light.png');
   AssertTrue(F.OpenBookFile(FBook));
   F.View.GotoProgress(0.234);
   Save('window-book-light.png');
   F.actToggleMode.Execute;
   Save('window-book-dark.png');
-  AssertTrue(FileExists('tests/out/window-book-dark.png'));
+  AssertTrue(FileExists(LookSampleDir + 'window-book-dark.png'));
 end;
 
 procedure TMainFormTest.UnreadableSettingsAreNotOverwritten;

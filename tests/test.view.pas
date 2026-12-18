@@ -42,7 +42,17 @@ type
     procedure LocalControllerDoesNotLeak;
   end;
 
+{ Where the look-sample tests write their pictures: out/ next to the test program,
+  wherever it is started from. Created when missing. }
+function LookSampleDir: string;
+
 implementation
+
+function LookSampleDir: string;
+begin
+  Result := ExtractFilePath(ParamStr(0)) + 'out' + PathDelim;
+  ForceDirectories(Result);
+end;
 
 const
   SampleText =
@@ -313,7 +323,7 @@ var
     Png := TPortableNetworkGraphic.Create;
     try
       Png.Assign(Bmp);
-      Png.SaveToFile(Format('tests/out/view-%s-%d.png', [AMode, APPI]));
+      Png.SaveToFile(LookSampleDir + Format('view-%s-%d.png', [AMode, APPI]));
     finally
       Png.Free;
       Bmp.Free;
@@ -323,7 +333,6 @@ var
 begin
   GlobalTheme := TyDefaultController.ThemeName;
   GlobalMode := TyDefaultController.Mode;
-  ForceDirectories('tests/out');
   Sample := TTextDoc.Create(UTF8Decode(SampleText));
   S := TTyReaderView.Create(nil);
   Ctrl := TTyStyleController.Create(nil);
@@ -342,7 +351,7 @@ begin
     S.Free;
     Sample.Free;
   end;
-  AssertTrue(FileExists('tests/out/view-light-96.png'));
+  AssertTrue(FileExists(LookSampleDir + 'view-light-96.png'));
   AssertEquals('global ThemeName untouched', GlobalTheme, TyDefaultController.ThemeName);
   AssertEquals('global Mode untouched', GlobalMode, TyDefaultController.Mode);
 end;
