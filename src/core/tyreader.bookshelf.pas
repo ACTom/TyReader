@@ -27,11 +27,11 @@ type
   end;
   TBookRecords = array of TBookRecord;
 
-  { Every book the user has opened, recognised by a fingerprint of its content.
-    Owns its records. Other running copies may share the file: every read of it brings
-    the records this run has not changed up to date, and a save writes the file as it is
-    now with this run's changes and removals laid over it. Records are never freed except
-    by Remove. }
+  { Every book the user has opened, recognised by a fingerprint of its content, or, when
+    the content changed (an edited file), by its path. Owns its records. Other running
+    copies may share the file: every read of it brings the records this run has not
+    changed up to date, and a save writes the file as it is now with this run's changes
+    and removals laid over it. Records are never freed except by Remove. }
   TLibrary = class
   private
     FFileName: string;
@@ -41,7 +41,9 @@ type
     FLoadResult: TJsonLoadResult;
     function GetCount: Integer;
     function Find(const AFingerprint: string): TBookRecord;
+    function FindPath(const APath: string): TBookRecord;
     function IsRemoved(const AFingerprint: string): Boolean;
+    procedure MarkRemoved(const AFingerprint: string);
     procedure Unremove(const AFingerprint: string);
     procedure Add(ABook: TBookRecord);
     function ReadFile: TJsonLoadResult;
@@ -195,6 +197,16 @@ begin
   Result := nil;
 end;
 
+function TLibrary.FindPath(const APath: string): TBookRecord;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FBooks) do
+    if SameFileName(FBooks[I].Path, APath) then
+      Exit(FBooks[I]);
+  Result := nil;
+end;
+
 function TLibrary.IsRemoved(const AFingerprint: string): Boolean;
 var
   I: Integer;
@@ -203,6 +215,14 @@ begin
     if FRemoved[I] = AFingerprint then
       Exit(True);
   Result := False;
+end;
+
+procedure TLibrary.MarkRemoved(const AFingerprint: string);
+begin
+  if IsRemoved(AFingerprint) then
+    Exit;
+  SetLength(FRemoved, Length(FRemoved) + 1);
+  FRemoved[High(FRemoved)] := AFingerprint;
 end;
 
 procedure TLibrary.Unremove(const AFingerprint: string);
@@ -326,6 +346,16 @@ begin
   Result := Find(Fp);
   if Result = nil then
   begin
+    // the file at a known path was edited: the same book, its place to be scaled
+    Result := FindPath(APath);
+    if Result <> nil then
+    begin
+      MarkRemoved(Result.Fingerprint);   // the file's record under the old fingerprint goes
+      Result.Fingerprint := Fp;
+    end;
+  end;
+  if Result = nil then
+  begin
     Result := TBookRecord.Create;
     Result.Fingerprint := Fp;
     Result.Encoding := 'auto';
@@ -404,11 +434,8 @@ begin
       for J := I to High(FBooks) - 1 do
         FBooks[J] := FBooks[J + 1];
       SetLength(FBooks, Length(FBooks) - 1);
-      if not IsRemoved(ABook.Fingerprint) then
-      begin
-        SetLength(FRemoved, Length(FRemoved) + 1);
-        FRemoved[High(FRemoved)] := ABook.Fingerprint;
-      end;
+      MarkRemoved(ABook.Fingerprint);
+
       ABook.Free;
       FDirty := True;
       Exit;

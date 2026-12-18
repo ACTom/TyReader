@@ -27,6 +27,7 @@ type
     procedure FingerprintFormat;
     procedure OpenCreatesThenFinds;
     procedure MovedFileKeepsItsRecord;
+    procedure EditedFileIsAdoptedByPath;
     procedure UnreadableFileGivesNil;
     procedure PersistsAcrossInstances;
     procedure RestoredPositionScales;
@@ -153,6 +154,32 @@ begin
   AssertEquals(FMoved, B2.Path);
   AssertEquals('moved', B2.Title);
   AssertEquals(123, B2.Position);
+end;
+
+procedure TLibraryTest.EditedFileIsAdoptedByPath;
+var
+  B, B2: TBookRecord;
+  OldFp: string;
+  Created: Boolean;
+begin
+  B := L.OpenBook(FA, T1);
+  L.SetPosition(B, 10, 17);
+  OldFp := B.Fingerprint;
+  L.Save;
+  WriteFile(FA, 'alpha alpha alpha alpha alpha alpha');   // edited: twice as long
+  B2 := L.OpenBook(FA, T2, Created);
+  AssertSame('the same record', B, B2);
+  AssertFalse('not a new book', Created);
+  AssertEquals(1, L.Count);
+  AssertEquals(TLibrary.FingerprintOf(FA), B2.Fingerprint);
+  AssertTrue(B2.Fingerprint <> OldFp);
+  AssertEquals('position kept for scaling', 10, B2.Position);
+  AssertEquals(17, B2.TextLength);
+  AssertEquals(20, L.RestoredPosition(B2, 34));
+  L.Save;
+  L2 := Reload;
+  AssertEquals('the old fingerprint is gone from the file', 1, L2.Count);
+  AssertEquals(B2.Fingerprint, L2.Recent(1)[0].Fingerprint);
 end;
 
 procedure TLibraryTest.UnreadableFileGivesNil;

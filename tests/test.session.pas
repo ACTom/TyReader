@@ -33,6 +33,7 @@ type
     procedure OpeningAnotherBookSavesTheFirst;
     procedure FlushWritesTheLibrary;
     procedure ChangedFileScalesThePosition;
+    procedure EditedFileKeepsItsPlace;
     procedure ChangeEncodingReloadsAndRemembers;
     procedure ChangeEncodingNeedsAnOpenBook;
     procedure CloseRaisesWhenSavingFailsAndKeepsDirty;
@@ -201,6 +202,32 @@ begin
   B.TextLength := 100;
   AssertTrue(S.Open(F200, T2, Err));
   AssertEquals(100, S.StartPos);
+end;
+
+{ New chapters appended to the file: the same book, its place scaled to the new length. }
+procedure TSessionTest.EditedFileKeepsItsPlace;
+var
+  Stream: TFileStream;
+  More: RawByteString;
+begin
+  AssertTrue(S.Open(F200, T1, Err));
+  S.NotePosition(100);
+  S.Close;
+  More := StringOfChar('y', 200);
+  Stream := TFileStream.Create(F200, fmOpenReadWrite);
+  try
+    Stream.Seek(0, soEnd);
+    Stream.WriteBuffer(More[1], Length(More));
+  finally
+    Stream.Free;
+  end;
+  AssertTrue(S.Open(F200, T2, Err));
+  AssertEquals('one record', 1, Lib.Count);
+  AssertEquals('the place scaled from 100 of 200 to 400', 200, S.StartPos);
+  S.Close;
+  L2 := TLibrary.Create(FLibFile);
+  AssertEquals('one record in the file', 1, L2.Count);
+  AssertEquals(TLibrary.FingerprintOf(F200), L2.Recent(1)[0].Fingerprint);
 end;
 
 procedure TSessionTest.ChangeEncodingReloadsAndRemembers;
