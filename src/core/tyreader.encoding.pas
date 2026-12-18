@@ -117,7 +117,8 @@ end;
 
 function DetectEncoding(const ABytes: RawByteString): TBookEncoding;
 var
-  Len, I, EvenZeros, OddZeros: Integer;
+  Len, I, EvenZeros, OddZeros, EvenCount, OddCount: Integer;
+  EvenOk, OddOk: Boolean;
 begin
   if HasBom(ABytes, [$EF, $BB, $BF]) then Exit(beUTF8);
   if HasBom(ABytes, [$FF, $FE]) then Exit(beUTF16LE);
@@ -130,9 +131,18 @@ begin
   for I := 0 to Len - 1 do
     if Byte(ABytes[I + 1]) = 0 then
       if Odd(I) then Inc(OddZeros) else Inc(EvenZeros);
-  // Each of the two positions covers half of the bytes; 30% of the sample = 60% of a half.
-  if EvenZeros * 10 >= Len * 3 then Exit(beUTF16BE);
-  if OddZeros * 10 >= Len * 3 then Exit(beUTF16LE);
+  // The 30% threshold applies per byte parity; if both qualify the higher fraction wins.
+  EvenCount := (Len + 1) div 2;
+  OddCount := Len div 2;
+  EvenOk := EvenZeros * 10 >= EvenCount * 3;
+  OddOk := (OddCount > 0) and (OddZeros * 10 >= OddCount * 3);
+  if EvenOk and OddOk then
+  begin
+    if EvenZeros * OddCount >= OddZeros * EvenCount then Exit(beUTF16BE);
+    Exit(beUTF16LE);
+  end;
+  if EvenOk then Exit(beUTF16BE);
+  if OddOk then Exit(beUTF16LE);
   if IsValidUtf8(ABytes, Len, Length(ABytes) > Len) then Exit(beUTF8);
   Result := GuessGbkOrBig5(ABytes, Len);
 end;

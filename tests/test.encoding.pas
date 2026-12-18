@@ -16,6 +16,7 @@ type
     procedure Utf8WithoutBom;
     procedure GbkAndBig5;
     procedure Utf16WithoutBom;
+    procedure Utf16WithoutBomMostlyCjk;
     procedure SampleCutMidCharacterStaysUtf8;
     procedure DecodeRoundTrips;
     procedure ForcedEncodingIsHonoured;
@@ -65,6 +66,29 @@ procedure TEncodingTest.Utf16WithoutBom;
 begin
   AssertTrue(DetectEncoding(Raw([$43,0,$68,0,$61,0,$70,0,$74,0,$65,0,$72,0,$20,0,$31,0])) = beUTF16LE);
   AssertTrue(DetectEncoding(Raw([0,$43,0,$68,0,$61,0,$70,0,$74,0,$65,0,$72,0,$20,0,$31])) = beUTF16BE);
+end;
+
+procedure TEncodingTest.Utf16WithoutBomMostlyCjk;
+var
+  U: UnicodeString;
+  LE, BE: RawByteString;
+  I: Integer;
+begin
+  U := '';
+  for I := 1 to 20 do U := U + 'ab中文cd国语测试';
+  SetLength(LE, Length(U) * 2);
+  SetLength(BE, Length(U) * 2);
+  for I := 1 to Length(U) do
+  begin
+    LE[I * 2 - 1] := Chr(Ord(U[I]) and $FF);
+    LE[I * 2] := Chr(Ord(U[I]) shr 8);
+    BE[I * 2 - 1] := Chr(Ord(U[I]) shr 8);
+    BE[I * 2] := Chr(Ord(U[I]) and $FF);
+  end;
+  SetCodePage(LE, CP_NONE, False);
+  SetCodePage(BE, CP_NONE, False);
+  AssertTrue(DetectEncoding(LE) = beUTF16LE);
+  AssertTrue(DetectEncoding(BE) = beUTF16BE);
 end;
 
 procedure TEncodingTest.SampleCutMidCharacterStaysUtf8;
