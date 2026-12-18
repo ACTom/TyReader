@@ -9,9 +9,9 @@ object MainForm: TMainForm
   Constraints.MinWidth = 480
   Constraints.MinHeight = 320
   Position = poWorkAreaCenter
-  TitleBar = TitleBar
+  TitleBar = WindowBar
   LCLVersion = '4.4.0.0'
-  object TitleBar: TTyTitleBar
+  object WindowBar: TTyTitleBar
     Left = 0
     Top = 0
     Width = 960

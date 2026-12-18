@@ -9,10 +9,8 @@ uses
   tyControls.Form;
 
 type
-  { The title bar component is named TitleBar in the .lfm; it is reached
-    through the inherited TTyForm.TitleBar property, so no field is declared
-    here (a field of that name would clash with the property). }
   TMainForm = class(TTyForm)
+    WindowBar: TTyTitleBar;
   end;
 
 var
@@ -21,8 +19,5 @@ var
 implementation
 
 {$R *.lfm}
-
-initialization
-  RegisterClass(TTyTitleBar);
 
 end.

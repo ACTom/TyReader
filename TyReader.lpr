@@ -7,7 +7,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms,
   tyControls.BuiltinThemes,
-  tyreader.mainform, tyreader.strings;
+  tyreader.mainform;
 
 begin
   RequireDerivedFormResource := True;
