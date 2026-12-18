@@ -10,14 +10,319 @@ object MainForm: TMainForm
   Constraints.MinHeight = 320
   Position = poWorkAreaCenter
   TitleBar = WindowBar
+  OnClose = FormClose
+  OnCreate = FormCreate
+  OnDestroy = FormDestroy
+  OnDropFiles = FormDropFiles
+  OnResize = FormResize
   LCLVersion = '4.4.0.0'
   object WindowBar: TTyTitleBar
     Left = 0
     Top = 0
     Width = 960
     Height = 36
-    Caption = 'TyReader'
     Align = alTop
+    ShowIcon = True
     TabOrder = 0
+    object SettingsButton: TTyGlyphButton
+      Left = 786
+      Top = 4
+      Width = 34
+      Height = 28
+      Action = actSettings
+      Align = alRight
+      BorderSpacing.Top = 4
+      BorderSpacing.Right = 2
+      BorderSpacing.Bottom = 4
+      ShowHint = True
+      TabStop = False
+      TabOrder = 0
+      StyleClass = 'ghost'
+      StyleOverride = 'border-width: 0; padding: 0;'
+      IconFont = LucideIcons
+      GlyphName = 'settings'
+      GlyphSize = 16
+      ShowCaption = False
+    end
+    object ModeButton: TTyGlyphButton
+      Left = 750
+      Top = 4
+      Width = 34
+      Height = 28
+      Action = actToggleMode
+      Align = alRight
+      BorderSpacing.Top = 4
+      BorderSpacing.Right = 2
+      BorderSpacing.Bottom = 4
+      ShowHint = True
+      TabStop = False
+      TabOrder = 1
+      StyleClass = 'ghost'
+      StyleOverride = 'border-width: 0; padding: 0;'
+      IconFont = LucideIcons
+      GlyphName = 'moon'
+      GlyphSize = 16
+      ShowCaption = False
+    end
+    object OpenButton: TTyGlyphButton
+      Left = 714
+      Top = 4
+      Width = 34
+      Height = 28
+      Action = actOpen
+      Align = alRight
+      BorderSpacing.Top = 4
+      BorderSpacing.Right = 2
+      BorderSpacing.Bottom = 4
+      ShowHint = True
+      TabStop = False
+      TabOrder = 2
+      StyleClass = 'ghost'
+      StyleOverride = 'border-width: 0; padding: 0;'
+      IconFont = LucideIcons
+      GlyphName = 'folder-open'
+      GlyphSize = 16
+      ShowCaption = False
+    end
+  end
+  object BottomBar: TTyPanel
+    Left = 0
+    Top = 612
+    Width = 960
+    Height = 28
+    Align = alBottom
+    TabOrder = 1
+    StyleOverride = 'background: var(--titlebar-bg); border-width: 0; border-radius: 0; padding: 0;'
+    object BottomRule: TTyPanel
+      Left = 0
+      Top = 0
+      Width = 960
+      Height = 1
+      Align = alTop
+      TabOrder = 0
+      StyleOverride = 'background: var(--border); border-width: 0; border-radius: 0; padding: 0;'
+    end
+    object StatusLabel: TTyLabel
+      Left = 14
+      Top = 1
+      Width = 300
+      Height = 27
+      Align = alLeft
+      AutoSize = False
+      BorderSpacing.Left = 14
+      ShowHint = True
+      StyleOverride = 'color: var(--muted);'
+      EllipsisPosition = tepEndEllipsis
+      ShowAccelChar = False
+    end
+    object ClockLabel: TTyLabel
+      Left = 902
+      Top = 1
+      Width = 44
+      Height = 27
+      Align = alRight
+      AutoSize = False
+      BorderSpacing.Right = 14
+      StyleOverride = 'color: var(--muted);'
+      Alignment = taRightJustify
+      ShowAccelChar = False
+    end
+    object PercentLabel: TTyLabel
+      Left = 830
+      Top = 1
+      Width = 64
+      Height = 27
+      Align = alRight
+      AutoSize = False
+      BorderSpacing.Right = 8
+      StyleOverride = 'color: var(--muted);'
+      Alignment = taRightJustify
+      ShowAccelChar = False
+    end
+    object ProgressTrack: TTyTrackBar
+      Left = 330
+      Top = 1
+      Width = 484
+      Height = 27
+      Align = alClient
+      BorderSpacing.Left = 16
+      BorderSpacing.Right = 16
+      TabStop = False
+      TabOrder = 1
+      StyleOverride = '--track-thickness: 3px; --track-thumb-length: 10px; --track-thumb-thickness: 10px; outline: 0px transparent;'
+      Max = 10000
+      Frequency = 0
+      OnChange = ProgressTrackChange
+      OnMouseUp = ProgressTrackMouseUp
+    end
+  end
+  object ReadScroll: TTyScrollBar
+    Left = 948
+    Top = 36
+    Width = 12
+    Height = 576
+    Align = alRight
+    Visible = False
+    StyleOverride = 'background: var(--input-bg); border-radius: 0;'
+    Max = 10000
+    PageSize = 400
+    OnChange = ReadScrollChange
+    OnScroll = ReadScrollScroll
+  end
+  object ReadHost: TTyPanel
+    Left = 0
+    Top = 36
+    Width = 948
+    Height = 576
+    Align = alClient
+    PopupMenu = ViewMenu
+    TabOrder = 2
+    StyleOverride = 'background: var(--input-bg); border-width: 0; border-radius: 0; padding: 0;'
+    object RecentTitle: TTyLabel
+      Left = 28
+      Top = 22
+      Width = 892
+      Height = 30
+      Align = alTop
+      AutoSize = False
+      BorderSpacing.Left = 28
+      BorderSpacing.Top = 22
+      BorderSpacing.Right = 28
+      Caption = '最近阅读'
+      StyleOverride = 'font-size: 15px; font-weight: 600;'
+      ShowAccelChar = False
+    end
+    object RecentList: TTyListBox
+      Left = 22
+      Top = 60
+      Width = 904
+      Height = 500
+      Align = alClient
+      BorderSpacing.Left = 22
+      BorderSpacing.Top = 8
+      BorderSpacing.Right = 22
+      BorderSpacing.Bottom = 16
+      PopupMenu = ViewMenu
+      TabOrder = 0
+      OnDblClick = RecentListDblClick
+      OnKeyDown = RecentListKeyDown
+      StyleOverride = 'background: var(--input-bg); border-width: 0; border-radius: 0; outline: 0px transparent;'
+      ItemHeight = 34
+    end
+  end
+  object LucideIcons: TTyLucideIconFont
+    Left = 40
+    Top = 120
+  end
+  object ThemedHints: TTyHint
+    Left = 120
+    Top = 120
+  end
+  object Actions: TActionList
+    Left = 200
+    Top = 120
+    object actOpen: TAction
+      Caption = '打开…'
+      ShortCut = 16463
+      OnExecute = actOpenExecute
+    end
+    object actCloseBook: TAction
+      Caption = '关闭本书'
+      ShortCut = 16471
+      OnExecute = actCloseBookExecute
+    end
+    object actToggleMode: TAction
+      Caption = '切换明暗'
+      OnExecute = actToggleModeExecute
+    end
+    object actSettings: TAction
+      Caption = '设置…'
+      OnExecute = actSettingsExecute
+    end
+    object actExit: TAction
+      Caption = '退出'
+      OnExecute = actExitExecute
+    end
+  end
+  object ViewMenu: TTyPopupMenu
+    OnPopup = ViewMenuPopup
+    Left = 280
+    Top = 120
+    object MenuOpen: TMenuItem
+      Action = actOpen
+    end
+    object MenuCloseBook: TMenuItem
+      Action = actCloseBook
+    end
+    object EncodingMenu: TMenuItem
+      Caption = '编码'
+      object EncAuto: TMenuItem
+        Tag = 0
+        Caption = '自动'
+        GroupIndex = 1
+        RadioItem = True
+        OnClick = EncodingClick
+      end
+      object EncUTF8: TMenuItem
+        Tag = 1
+        Caption = 'UTF-8'
+        GroupIndex = 1
+        RadioItem = True
+        OnClick = EncodingClick
+      end
+      object EncGBK: TMenuItem
+        Tag = 4
+        Caption = 'GBK'
+        GroupIndex = 1
+        RadioItem = True
+        OnClick = EncodingClick
+      end
+      object EncBig5: TMenuItem
+        Tag = 5
+        Caption = 'Big5'
+        GroupIndex = 1
+        RadioItem = True
+        OnClick = EncodingClick
+      end
+      object EncUTF16LE: TMenuItem
+        Tag = 2
+        Caption = 'UTF-16 LE'
+        GroupIndex = 1
+        RadioItem = True
+        OnClick = EncodingClick
+      end
+      object EncUTF16BE: TMenuItem
+        Tag = 3
+        Caption = 'UTF-16 BE'
+        GroupIndex = 1
+        RadioItem = True
+        OnClick = EncodingClick
+      end
+    end
+    object MenuSeparator: TMenuItem
+      Caption = '-'
+    end
+    object MenuSettings: TMenuItem
+      Action = actSettings
+    end
+    object MenuExit: TMenuItem
+      Action = actExit
+    end
+  end
+  object OpenDlg: TTyOpenDialog
+    Options = [ofFileMustExist, ofEnableSizing]
+    Left = 360
+    Top = 120
+  end
+  object SaveTimer: TTimer
+    Interval = 10000
+    OnTimer = SaveTimerTimer
+    Left = 440
+    Top = 120
+  end
+  object ClockTimer: TTimer
+    OnTimer = ClockTimerTimer
+    Left = 520
+    Top = 120
   end
 end

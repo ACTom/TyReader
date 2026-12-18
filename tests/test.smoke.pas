@@ -6,15 +6,46 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry,
-  tyreader.mainform;
+  tyreader.paths, tyreader.mainform;
 
 type
   TSmokeTest = class(TTestCase)
+  private
+    FDir: string;
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
   published
     procedure MainFormStreams;
   end;
 
 implementation
+
+procedure TSmokeTest.SetUp;
+begin
+  FDir := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    Format('tyreader-smoke-%d-%d', [GetProcessID, GetTickCount64]);
+  ForceDirectories(FDir);
+  OverrideDataDir(FDir);
+end;
+
+procedure TSmokeTest.TearDown;
+var
+  Info: TSearchRec;
+  Dir: string;
+begin
+  OverrideDataDir('');
+  Dir := IncludeTrailingPathDelimiter(FDir);
+  if FindFirst(Dir + '*', faAnyFile and not faDirectory, Info) = 0 then
+  try
+    repeat
+      DeleteFile(Dir + Info.Name);
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
+  RemoveDir(FDir);
+end;
 
 procedure TSmokeTest.MainFormStreams;
 var F: TMainForm;
