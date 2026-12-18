@@ -35,6 +35,7 @@ type
     procedure GotoPosInsideBlankParagraph;
     procedure ViewShorterThanALine;
     procedure ReconfigureKeepsThePlace;
+    procedure TwentyWidthsAndBackKeepThePlace;
     procedure PixelScrolling;
     procedure EmptyDocument;
     procedure OnlyLaysOutWhatItNeeds;
@@ -217,13 +218,43 @@ begin
   AssertTrue(P.NextPage);  AssertEquals(6, P.TopPos);
 end;
 
+{ A re-layout shows the line containing the place asked for, not the line containing the
+  previous layout's line start, and does not move the place itself. }
 procedure TPagerTest.ReconfigureKeepsThePlace;
 begin
   Build(Cjk(40));
   P.GotoPos(22);
   AssertEquals(20, P.TopPos);
+  AssertEquals('the place asked for', 22, P.AnchorPos);
   Params.Width := 60;  P.Configure(Params, Metrics, @WidthOf);   // 3 per line
-  AssertEquals(18, P.TopPos);          // the line 18..20 contains 20
+  AssertEquals('the line 21..23 contains 22', 21, P.TopPos);
+  AssertEquals('the place is unchanged', 22, P.AnchorPos);
+  Params.Width := 100;  P.Configure(Params, Metrics, @WidthOf);
+  AssertEquals('back at the first width', 20, P.TopPos);
+  AssertEquals(22, P.AnchorPos);
+end;
+
+procedure TPagerTest.TwentyWidthsAndBackKeepThePlace;
+var
+  I, Start, Anchor: Integer;
+begin
+  Build(MixedDoc + #10 + Cjk(400), 200);
+  P.GotoPos(Doc.ParaStart(50) + 137);
+  AssertTrue(P.NextLine(2));
+  Start := P.TopPos;
+  Anchor := P.AnchorPos;
+  AssertEquals('a line move anchors on the new top', Start, Anchor);
+  for I := 1 to 20 do
+  begin
+    Params.Width := 40 + I * 13;
+    P.Configure(Params, Metrics, @WidthOf);
+    AssertEquals('anchor kept at width ' + IntToStr(Params.Width), Anchor, P.AnchorPos);
+    AssertTrue('the top line holds the anchor at width ' + IntToStr(Params.Width),
+      (P.TopPos <= Anchor) and (Anchor - P.TopPos < Params.Width div 20 + 1));
+  end;
+  Params.Width := 100;
+  P.Configure(Params, Metrics, @WidthOf);
+  AssertEquals('the original top', Start, P.TopPos);
 end;
 
 procedure TPagerTest.PixelScrolling;

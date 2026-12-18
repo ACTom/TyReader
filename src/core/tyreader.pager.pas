@@ -49,6 +49,7 @@ type
     FTop: TLineRef;
     FTopPos: Integer;
     FTopOffset: Integer;
+    FAnchorPos: Integer;
     function Spans(APara: Integer): TLineSpans;
     function LineCount(APara: Integer): Integer;
     function StartOf(const R: TLineRef): Integer;
@@ -80,6 +81,9 @@ type
     function Progress: Double;
     property TopPos: Integer read FTopPos;
     property TopOffset: Integer read FTopOffset;
+    { The reading place: the position last asked for with GotoPos, or the top line's start
+      after any other move. A re-layout shows the line containing it and never changes it. }
+    property AnchorPos: Integer read FAnchorPos;
   end;
 
 implementation
@@ -254,6 +258,7 @@ begin
   FTop := R;
   FTopPos := NewPos;
   FTopOffset := AOffset;
+  FAnchorPos := NewPos;
 end;
 
 procedure TReaderPager.RememberPages(AFrom, ATo: Integer);
@@ -286,23 +291,30 @@ begin
   end;
   FNextLinks.Clear;
   FPrevLinks.Clear;
-  GotoPos(FTopPos);
+  GotoPos(FAnchorPos);   // the anchor, not the old layout's line start
 end;
 
+{ Puts the line containing APos at the top and makes APos the anchor. }
 procedure TReaderPager.GotoPos(APos: Integer);
 var
   R: TLineRef;
 begin
-  if not Assigned(FWidthOf) then
-    Exit;
-  FHasTop := LineAt(APos, R);
-  if FHasTop then
-    MoveTo(R, 0)
-  else
+  if APos < 0 then
+    APos := 0
+  else if APos > FDoc.Length then
+    APos := FDoc.Length;
+  if Assigned(FWidthOf) then
   begin
-    FTopPos := 0;
-    FTopOffset := 0;
+    FHasTop := LineAt(APos, R);
+    if FHasTop then
+      MoveTo(R, 0)
+    else
+    begin
+      FTopPos := 0;
+      FTopOffset := 0;
+    end;
   end;
+  FAnchorPos := APos;   // after MoveTo, which anchors on the line start
 end;
 
 procedure TReaderPager.GotoStart;

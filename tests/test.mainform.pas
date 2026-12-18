@@ -25,6 +25,7 @@ type
     procedure OpensABook;
     procedure MissingBookStaysOnTheRecentPage;
     procedure RemembersThePlaceAcrossRuns;
+    procedure PlaceSurvivesLaunchesAtAnotherSize;
     procedure DeletedLastBookDoesNotBlockStartup;
     procedure ProgressControlsFollowTheView;
     procedure ToggleModePersists;
@@ -189,6 +190,35 @@ begin
   F := TMainForm.Create(nil);          // RestoreLastBook is on by default
   AssertTrue(F.View.HasDoc);
   AssertEquals(Pos, F.View.Position);
+end;
+
+{ A window shown at another size than the designed one lays the book out twice per launch:
+  once at the designed size while the form is created, once at the real size. }
+procedure TMainFormTest.PlaceSurvivesLaunchesAtAnotherSize;
+var
+  First, Launch: Integer;
+  Long: UnicodeString;
+  I: Integer;
+begin
+  // paragraphs of several lines, so a line start at one width is inside a line at another
+  Long := '';
+  for I := 1 to 200 do
+    Long := Long + UnicodeString(Paragraph + Paragraph + Paragraph + Paragraph + Paragraph) + #10;
+  WriteFile(FDir + 'long.txt', UTF8Encode(Long));
+  AssertTrue(F.OpenBookFile(FDir + 'long.txt'));
+  F.View.SetBounds(0, 0, 1800, 900);
+  F.View.GotoProgress(0.37);
+  F.View.NextPage;  F.View.NextPage;
+  First := F.View.Position;
+  FreeAndNil(F);
+  for Launch := 1 to 5 do
+  begin
+    F := TMainForm.Create(nil);
+    F.View.SetBounds(0, 0, 1800, 900);
+    F.FormResize(F);
+    AssertEquals('position after launch ' + IntToStr(Launch), First, F.View.Position);
+    FreeAndNil(F);
+  end;
 end;
 
 procedure TMainFormTest.DeletedLastBookDoesNotBlockStartup;

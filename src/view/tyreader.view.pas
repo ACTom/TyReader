@@ -186,7 +186,7 @@ end;
 function TTyReaderView.GetPosition: Integer;
 begin
   if CheckGeometry then
-    Result := FPager.TopPos
+    Result := FPager.AnchorPos
   else
     Result := 0;
 end;
@@ -301,7 +301,7 @@ end;
 
 function TTyReaderView.CheckGeometry: Boolean;
 begin
-  Result := EnsureGeometry(Width, Height, CurrentPPI);
+  Result := EnsureGeometry(ClientWidth, ClientHeight, CurrentPPI);   // the size Paint renders
 end;
 
 procedure TTyReaderView.RequestRepaint;
@@ -312,12 +312,13 @@ end;
 
 procedure TTyReaderView.Move(AMove: TPagerMove; AArg: Integer);
 var
-  OldPos, OldOffset: Integer;
+  OldPos, OldOffset, OldAnchor: Integer;
 begin
   if not CheckGeometry then
     Exit;
   OldPos := FPager.TopPos;
   OldOffset := FPager.TopOffset;
+  OldAnchor := FPager.AnchorPos;
   case AMove of
     pmGotoPos: FPager.GotoPos(AArg);
     pmGotoStart: FPager.GotoStart;
@@ -328,7 +329,8 @@ begin
     pmPrevPage: FPager.PrevPage;
     pmNextParagraph: FPager.NextParagraph;
   end;
-  if (FPager.TopPos = OldPos) and (FPager.TopOffset = OldOffset) then
+  if (FPager.TopPos = OldPos) and (FPager.TopOffset = OldOffset)
+    and (FPager.AnchorPos = OldAnchor) then
     Exit;
   RequestRepaint;
   if Assigned(FOnPositionChanged) then

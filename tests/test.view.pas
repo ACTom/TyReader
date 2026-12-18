@@ -32,6 +32,8 @@ type
     procedure ProgressReachesOne;
     procedure BiggerFontKeepsThePlace;
     procedure ResizeKeepsThePlace;
+    procedure ResizesKeepThePositionExactly;
+    procedure RenderingAtAnotherPPIKeepsThePosition;
     procedure KeysPage;
     procedure ZeroSizeDoesNotHang;
     procedure ClearingTheDocumentResets;
@@ -222,6 +224,35 @@ begin
   V.GotoPos(3000);  Before := V.Position;
   V.SetBounds(0, 0, 250, 500);
   AssertTrue(Abs(V.Position - Before) <= 60);
+end;
+
+procedure TViewTest.ResizesKeepThePositionExactly;
+var
+  I, Before: Integer;
+begin
+  V.NextPage;  V.NextLine;
+  Before := V.Position;
+  AssertTrue(Before > 0);
+  for I := 1 to 10 do
+  begin
+    V.SetBounds(0, 0, 400 - I * 17, 300 + I * 9);
+    AssertEquals('position at step ' + IntToStr(I), Before, V.Position);
+  end;
+  V.SetBounds(0, 0, 400, 300);
+  AssertEquals(Before, V.Position);
+  AssertEquals('only the two moves were reported', 2, FChanges);
+end;
+
+procedure TViewTest.RenderingAtAnotherPPIKeepsThePosition;
+var
+  Before: Integer;
+begin
+  V.GotoPos(3001);
+  Before := V.Position;
+  AssertEquals(3001, Before);
+  Render(V, 600, 450, 144).Free;
+  Render(V, 400, 300, 96).Free;
+  AssertEquals(Before, V.Position);
 end;
 
 procedure TViewTest.KeysPage;
