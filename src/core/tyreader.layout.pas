@@ -73,10 +73,12 @@ end;
 
 function BreakParagraph(const AText: UnicodeString; AStart, AEnd: Integer;
   const AParams: TLayoutParams; AWidthOf: TCharWidthFunc): TLineSpans;
+const
+  MaxPunctRun = 4;
 var
   Count: Integer;
-  LineStart, LineEnd, NextStart, BreakAt, P, N, Q, Indent, CurW, LastBreak: Integer;
-  Cp, PrevCp: Cardinal;
+  LineStart, LineEnd, NextStart, BreakAt, P, N, Q, R, Run, Indent, CurW, LastBreak: Integer;
+  Cp: Cardinal;
   GlyphW: Integer;
   CanBreak, PrevWord, IsFirstLine, Overflowed: Boolean;
 
@@ -88,6 +90,23 @@ var
     Result[Count].Len := ALen;
     Result[Count].Indent := AIndent;
     Inc(Count);
+  end;
+
+  // start of the glyph that ends at AEndAt; a surrogate pair is one glyph
+  function GlyphBefore(AEndAt: Integer): Integer;
+  begin
+    Result := AEndAt - 1;
+    if (Result > LineStart) and (Ord(AText[Result + 1]) >= $DC00) and (Ord(AText[Result + 1]) <= $DFFF)
+      and (Ord(AText[Result]) >= $D800) and (Ord(AText[Result]) <= $DBFF) then
+      Dec(Result);
+  end;
+
+  // AEndAt without the spaces before it
+  function TrimmedEnd(AEndAt: Integer): Integer;
+  begin
+    Result := AEndAt;
+    while (Result > LineStart) and (AText[Result] = ' ') do
+      Dec(Result);
   end;
 
 begin
@@ -120,7 +139,7 @@ begin
       CanBreak := (P > LineStart) and not (PrevWord and IsWordChar(Cp));
       if (P > LineStart) and (CurW + GlyphW > AParams.Width) then
       begin
-        if CanBreak or (Cp = $20) then
+        if CanBreak then
           BreakAt := P
         else if LastBreak > LineStart then
           BreakAt := LastBreak
@@ -152,24 +171,37 @@ begin
     while (NextStart < AEnd) and (AText[NextStart + 1] = ' ') do
       Inc(NextStart);
 
-    // kinsoku: a no-line-start glyph pulls one glyph down with it
-    if (NextStart = BreakAt) and (NextStart < AEnd) and (LineEnd = BreakAt) then
+    // kinsoku: when the next line would start with a no-line-start glyph, the run of such
+    // glyphs at the end of this line (at most MaxPunctRun) and the glyph before it (a whole
+    // Latin word, unless that is the line) move down with it; at least one glyph stays
+    if (NextStart < AEnd) and IsNoLineStart(CodePointAt(AText, NextStart, AEnd, N)) then
     begin
-      Cp := CodePointAt(AText, NextStart, AEnd, N);
-      if IsNoLineStart(Cp) then
+      Q := LineEnd;
+      Run := 0;
+      while (Q > LineStart) and (Run <= MaxPunctRun) do
       begin
-        Q := BreakAt - 1;
-        if (Q > LineStart) and (Ord(AText[Q + 1]) >= $DC00) and (Ord(AText[Q + 1]) <= $DFFF)
-          and (Ord(AText[Q]) >= $D800) and (Ord(AText[Q]) <= $DBFF) then
-          Dec(Q);
-        if Q > LineStart then
+        R := GlyphBefore(Q);
+        if not IsNoLineStart(CodePointAt(AText, R, AEnd, N)) then
+          Break;
+        Q := R;
+        Inc(Run);
+      end;
+      Q := TrimmedEnd(Q);
+      if (Run <= MaxPunctRun) and (Q > LineStart) then
+      begin
+        Q := GlyphBefore(Q);
+        if IsWordChar(Ord(AText[Q + 1])) then
         begin
-          PrevCp := CodePointAt(AText, Q, AEnd, N);
-          if not IsNoLineStart(PrevCp) and (PrevCp <> $20) then
-          begin
-            LineEnd := Q;
-            NextStart := Q;
-          end;
+          R := Q;
+          while (R > LineStart) and IsWordChar(Ord(AText[R])) do
+            Dec(R);
+          if TrimmedEnd(R) > LineStart then
+            Q := R;
+        end;
+        if TrimmedEnd(Q) > LineStart then
+        begin
+          LineEnd := TrimmedEnd(Q);
+          NextStart := Q;
         end;
       end;
     end;
