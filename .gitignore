@@ -1,0 +1,29 @@
+# Lazarus / FPC build output
+lib/
+backup/
+*.ppu
+*.o
+*.a
+*.compiled
+*.dbg
+*.or
+*.res
+*.rsj
+*.lps
+*.bak
+
+# Binaries
+*.exe
+/TyReader
+/tests/tyreadertests
+/tests/out/
+/tests/out.txt
+/tests/fixtures/*.txt
+
+# Private development docs (specs, plans)
+docs/superpowers/
+.superpowers/
+
+# OS
+Thumbs.db
+.DS_Store
