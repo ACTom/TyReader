@@ -34,7 +34,7 @@ procedure SaveSettings(const AFileName: string; const ASettings: TReaderSettings
 implementation
 
 uses
-  fpjson;
+  SysUtils, fpjson;
 
 function DefaultSettings: TReaderSettings;
 begin
@@ -69,7 +69,12 @@ begin
   Item := AObj.Find(AKey);
   if (Item <> nil) and (Item.JSONType = jtNumber) then
   begin
-    V := Item.AsInt64;
+    try
+      V := Item.AsInt64;
+    except
+      on Exception do
+        Exit;  // does not fit an integer: keep the default
+    end;
     if V < AMin then
       V := AMin
     else if V > AMax then

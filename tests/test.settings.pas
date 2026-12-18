@@ -14,7 +14,8 @@ type
   private
     FDir, FFile: string;
     S, T: TReaderSettings;
-    procedure WriteFixture(const AContent: string);
+    procedure WriteFixture(const AContent: string); overload;
+    procedure WriteFixture(const AFileName, AContent: string); overload;
     function CountFiles(const ADir, AMask: string): Integer;
   protected
     procedure SetUp; override;
@@ -25,6 +26,7 @@ type
     procedure MissingFileGivesDefaults;
     procedure CorruptFileIsSetAside;
     procedure TwoCorruptLoadsKeepBothBackups;
+    procedure CorruptNameCollisionKeepsEarlierBackup;
     procedure NonObjectRootIsCorrupt;
     procedure PartialFileKeepsOtherDefaults;
     procedure OutOfRangeIsClamped;
@@ -32,6 +34,13 @@ type
     procedure SaveReplacesExistingFile;
     procedure SaveCreatesTheDirectory;
     procedure DataDirOverride;
+    procedure FileIsIndentedRawUtf8;
+    procedure HugeNumberFallsBack;
+    procedure SaveKeepsOldFileWhenReplaceFails;
+    procedure RecoversFromBakWhenTargetMissing;
+    procedure RecoversFromCompleteTmpWhenTargetMissing;
+    procedure IgnoresBrokenTmpWhenTargetMissing;
+    procedure UnreadableFileIsLeftAlone;
   end;
 
 implementation
@@ -73,10 +82,15 @@ begin
 end;
 
 procedure TSettingsTest.WriteFixture(const AContent: string);
+begin
+  WriteFixture(FFile, AContent);
+end;
+
+procedure TSettingsTest.WriteFixture(const AFileName, AContent: string);
 var
   F: TFileStream;
 begin
-  F := TFileStream.Create(FFile, fmCreate);
+  F := TFileStream.Create(AFileName, fmCreate);
   try
     if AContent <> '' then
       F.WriteBuffer(AContent[1], Length(AContent));
@@ -147,6 +161,19 @@ begin
   AssertEquals(2, CountFiles(FDir, 'settings.json.corrupt-*'));
 end;
 
+procedure TSettingsTest.CorruptNameCollisionKeepsEarlierBackup;
+var
+  Now0: TDateTime;
+begin
+  Now0 := Now;
+  WriteFixture(FFile + '.corrupt-' + FormatDateTime('yyyymmdd-hhnnss', Now0), 'old1');
+  WriteFixture(FFile + '.corrupt-' + FormatDateTime('yyyymmdd-hhnnss', Now0 + 1 / 86400), 'old2');
+  WriteFixture('{"fontSize": 1');
+  AssertTrue(LoadSettings(FFile, S) = jlCorrupt);
+  AssertFalse(FileExists(FFile));
+  AssertEquals(3, CountFiles(FDir, 'settings.json.corrupt-*'));
+end;
+
 procedure TSettingsTest.NonObjectRootIsCorrupt;
 begin
   WriteFixture('[1,2]');
@@ -200,6 +227,99 @@ begin
   AssertEquals(FDir + 'settings.json', SettingsFileName);
   AssertEquals(FDir + 'library.json', LibraryFileName);
   OverrideDataDir('');
+end;
+
+procedure TSettingsTest.FileIsIndentedRawUtf8;
+var
+  F: TFileStream;
+  Raw: RawByteString;
+begin
+  S := DefaultSettings;  S.FontName := '宋体';
+  Raw := '';
+  SaveSettings(FFile, S);
+  F := TFileStream.Create(FFile, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Raw, F.Size);
+    F.ReadBuffer(Raw[1], Length(Raw));
+  finally
+    F.Free;
+  end;
+  AssertTrue('raw UTF-8 bytes', Pos(#$E5#$AE#$8B#$E4#$BD#$93, Raw) > 0);
+  AssertEquals('no \u escapes', 0, Pos('\u', Raw));
+  AssertTrue('indented', (Pos(#10'  ', Raw) > 0) or (Pos(#13#10'  ', Raw) > 0));
+end;
+
+procedure TSettingsTest.HugeNumberFallsBack;
+begin
+  WriteFixture('{"fontSize": 1e30, "lineSpacingPct": 200}');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals(14, S.FontSize);
+  AssertEquals(200, S.LineSpacingPct);
+end;
+
+procedure TSettingsTest.SaveKeepsOldFileWhenReplaceFails;
+var
+  Raised: Boolean;
+begin
+  S := DefaultSettings;  S.FontSize := 18;
+  SaveSettings(FFile, S);
+  ForceDirectories(FFile + '.bak');
+  WriteFixture(FFile + '.bak' + PathDelim + 'x.txt', 'x');
+  S.FontSize := 30;
+  Raised := False;
+  try
+    SaveSettings(FFile, S);
+  except
+    on Exception do
+      Raised := True;
+  end;
+  AssertTrue('save raised', Raised);
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertTrue('data kept', (T.FontSize = 18) or (T.FontSize = 30));
+end;
+
+procedure TSettingsTest.RecoversFromBakWhenTargetMissing;
+begin
+  WriteFixture(FFile + '.bak', '{"fontSize": 21}');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals(21, S.FontSize);
+  AssertTrue(FileExists(FFile));
+  AssertFalse(FileExists(FFile + '.bak'));
+end;
+
+procedure TSettingsTest.RecoversFromCompleteTmpWhenTargetMissing;
+begin
+  WriteFixture(FFile + '.tmp', '{"fontSize": 22}');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals(22, S.FontSize);
+  AssertTrue(FileExists(FFile));
+  AssertFalse(FileExists(FFile + '.tmp'));
+end;
+
+procedure TSettingsTest.IgnoresBrokenTmpWhenTargetMissing;
+begin
+  WriteFixture(FFile + '.tmp', '{"fontSize": 2');
+  AssertTrue(LoadSettings(FFile, S) = jlMissing);
+  AssertEquals(14, S.FontSize);
+  AssertFalse(FileExists(FFile + '.tmp'));
+end;
+
+procedure TSettingsTest.UnreadableFileIsLeftAlone;
+var
+  Lock: TFileStream;
+  R: TJsonLoadResult;
+begin
+  WriteFixture('{"fontSize": 20}');
+  Lock := TFileStream.Create(FFile, fmOpenReadWrite or fmShareExclusive);
+  try
+    R := LoadSettings(FFile, S);
+    AssertTrue('never corrupt', R <> jlCorrupt);
+    AssertTrue('unreadable or ok', R in [jlUnreadable, jlOk]);
+    AssertEquals(0, CountFiles(FDir, 'settings.json.corrupt-*'));
+  finally
+    Lock.Free;
+  end;
+  AssertTrue(FileExists(FFile));
 end;
 
 initialization
