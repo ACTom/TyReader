@@ -10,9 +10,10 @@ uses
 type
   TJsonLoadResult = (jlOk, jlMissing, jlCorrupt, jlUnreadable);
 
-{ Only jlOk gives a non-nil AObject, which the caller frees. An unreadable or
-  malformed file is renamed to <name>.corrupt-<yyyymmdd-hhnnss> and reported as
-  jlCorrupt. }
+{ Only jlOk gives a non-nil AObject, which the caller frees. A malformed file is renamed
+  to <name>.corrupt-<yyyymmdd-hhnnss> and reported as jlCorrupt. A file that exists but
+  cannot be read now (a lock), or a .bak/.tmp left by an interrupted save that cannot be
+  put in place now, gives jlUnreadable and is left alone. }
 function LoadJsonObject(const AFileName: string; out AObject: TJSONObject): TJsonLoadResult;
 { Writes <name>.tmp and then replaces the target. Raises if that fails. }
 procedure SaveJsonObjectAtomic(const AFileName: string; AObject: TJSONObject);
@@ -37,14 +38,20 @@ begin
   end;
 end;
 
-{ Nil when the text is not valid JSON or its root is not an object. }
+{ Nil when the text is not valid JSON or its root is not an object. A leading UTF-8
+  byte order mark (a file saved by an older Notepad) is skipped. }
 function ParseObject(const AText: RawByteString): TJSONObject;
+const
+  Bom = #$EF#$BB#$BF;
 var
   Data: TJSONData;
 begin
   Result := nil;
   try
-    Data := GetJSON(AText);
+    if Copy(AText, 1, 3) = Bom then
+      Data := GetJSON(Copy(AText, 4, MaxInt))
+    else
+      Data := GetJSON(AText);
   except
     on Exception do
       Exit;
@@ -71,38 +78,43 @@ begin
   Result := RenameFile(AFileName, Target);
 end;
 
-{ Brings back a file left behind by an interrupted save. }
-procedure Recover(const AFileName: string);
+{ Completes a save that was interrupted between its renames, when the target is missing:
+  a .tmp that parses is the newer, complete data and wins over the .bak; a .tmp that does
+  not parse is deleted. False when a file that should be put in place exists but cannot
+  be read or renamed now, so the caller does not take the target for missing. }
+function Recover(const AFileName: string): Boolean;
 var
-  Tmp: string;
+  Tmp, Bak: string;
   Text: RawByteString;
   O: TJSONObject;
 begin
+  Result := True;
   if FileExists(AFileName) then
     Exit;
-  if FileExists(AFileName + '.bak') then
-  begin
-    RenameFile(AFileName + '.bak', AFileName);
-    Exit;
-  end;
   Tmp := AFileName + '.tmp';
-  if not FileExists(Tmp) then
-    Exit;
-  O := nil;
-  try
-    Text := ReadAll(Tmp);
-    O := ParseObject(Text);
-  except
-    on Exception do
-      Exit;  // cannot read it now; leave it for a later attempt
-  end;
-  if O <> nil then
+  Bak := AFileName + '.bak';
+  if FileExists(Tmp) then
   begin
-    O.Free;
-    RenameFile(Tmp, AFileName);
-  end
-  else
+    try
+      Text := ReadAll(Tmp);
+    except
+      on Exception do
+        Exit(False);   // cannot read it now; leave it for a later attempt
+    end;
+    O := ParseObject(Text);
+    if O <> nil then
+    begin
+      O.Free;
+      if not RenameFile(Tmp, AFileName) then
+        Exit(False);
+      if FileExists(Bak) then
+        DeleteFile(Bak);
+      Exit;
+    end;
     DeleteFile(Tmp);
+  end;
+  if FileExists(Bak) and not RenameFile(Bak, AFileName) then
+    Result := False;
 end;
 
 function LoadJsonObject(const AFileName: string; out AObject: TJSONObject): TJsonLoadResult;
@@ -110,7 +122,8 @@ var
   Text: RawByteString;
 begin
   AObject := nil;
-  Recover(AFileName);
+  if not Recover(AFileName) then
+    Exit(jlUnreadable);
   if not FileExists(AFileName) then
     Exit(jlMissing);
   try
@@ -145,6 +158,9 @@ begin
     try
       if Text <> '' then
         Stream.WriteBuffer(Text[1], Length(Text));
+      // on disk before the renames, or a power failure can leave an empty target
+      if not FileFlush(Stream.Handle) then
+        raise EInOutError.CreateFmt('Cannot flush %s', [TmpName]);
     finally
       Stream.Free;
     end;

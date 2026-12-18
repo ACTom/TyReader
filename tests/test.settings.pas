@@ -41,6 +41,11 @@ type
     procedure RecoversFromCompleteTmpWhenTargetMissing;
     procedure IgnoresBrokenTmpWhenTargetMissing;
     procedure UnreadableFileIsLeftAlone;
+    procedure PrefersCompleteTmpOverBak;
+    procedure BrokenTmpFallsBackToBak;
+    procedure BakThatCannotBeRestoredIsUnreadable;
+    procedure TmpThatCannotBeReadIsUnreadable;
+    procedure ByteOrderMarkIsSkipped;
   end;
 
 implementation
@@ -302,6 +307,76 @@ begin
   AssertTrue(LoadSettings(FFile, S) = jlMissing);
   AssertEquals(14, S.FontSize);
   AssertFalse(FileExists(FFile + '.tmp'));
+end;
+
+{ The save died between its two renames: the .tmp is the newer, complete data. }
+procedure TSettingsTest.PrefersCompleteTmpOverBak;
+begin
+  WriteFixture(FFile + '.bak', '{"fontSize": 21}');
+  WriteFixture(FFile + '.tmp', '{"fontSize": 22}');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals('the newer data', 22, S.FontSize);
+  AssertFalse('no .tmp left', FileExists(FFile + '.tmp'));
+  AssertFalse('the older copy is gone', FileExists(FFile + '.bak'));
+end;
+
+procedure TSettingsTest.BrokenTmpFallsBackToBak;
+begin
+  WriteFixture(FFile + '.bak', '{"fontSize": 21}');
+  WriteFixture(FFile + '.tmp', '{"fontSize": 2');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals(21, S.FontSize);
+  AssertFalse(FileExists(FFile + '.tmp'));
+end;
+
+{ A backup that cannot be put in place now must not look like a missing file: the next
+  save would otherwise delete the only good copy. }
+procedure TSettingsTest.BakThatCannotBeRestoredIsUnreadable;
+var
+  Lock: TFileStream;
+begin
+  WriteFixture(FFile + '.bak', '{"fontSize": 21}');
+  Lock := TFileStream.Create(FFile + '.bak', fmOpenReadWrite or fmShareExclusive);
+  try
+    if RenameFile(FFile + '.bak', FFile + '.probe') then
+    begin
+      RenameFile(FFile + '.probe', FFile + '.bak');
+      Exit;   // this platform renames an open file: nothing to test
+    end;
+    AssertTrue('unreadable', LoadSettings(FFile, S) = jlUnreadable);
+  finally
+    Lock.Free;
+  end;
+  AssertTrue('the backup is kept', FileExists(FFile + '.bak'));
+  AssertTrue('restored once it can be', LoadSettings(FFile, S) = jlOk);
+  AssertEquals(21, S.FontSize);
+end;
+
+procedure TSettingsTest.TmpThatCannotBeReadIsUnreadable;
+var
+  Lock: TFileStream;
+begin
+  WriteFixture(FFile + '.tmp', '{"fontSize": 22}');
+  Lock := TFileStream.Create(FFile + '.tmp', fmOpenReadWrite or fmShareExclusive);
+  try
+    if RenameFile(FFile + '.tmp', FFile + '.probe') then
+    begin
+      RenameFile(FFile + '.probe', FFile + '.tmp');
+      Exit;   // this platform does not enforce the lock: nothing to test
+    end;
+    AssertTrue('unreadable', LoadSettings(FFile, S) = jlUnreadable);
+  finally
+    Lock.Free;
+  end;
+  AssertTrue('the .tmp is kept', FileExists(FFile + '.tmp'));
+end;
+
+procedure TSettingsTest.ByteOrderMarkIsSkipped;
+begin
+  WriteFixture(#$EF#$BB#$BF'{"fontSize": 19}');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals(19, S.FontSize);
+  AssertEquals('not set aside', 0, CountFiles(FDir, 'settings.json.corrupt-*'));
 end;
 
 procedure TSettingsTest.UnreadableFileIsLeftAlone;
