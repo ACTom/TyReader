@@ -29,6 +29,12 @@ type
     procedure StrayLeadByteKeepsTheLineBreak;
     procedure StrayLeadByteKeepsFollowingAscii;
     procedure UnmappedPairBecomesOneReplacementChar;
+    procedure AsciiPrefaceThenGbkIsNotUtf8;
+    procedure AsciiPrefaceThenUtf8IsUtf8;
+    procedure OneDamagedByteStaysUtf8;
+    procedure MostlyDamagedIsNotUtf8;
+    procedure Utf8DecodeIsFastAndTolerant;
+    procedure Utf8AboveTheBmpBecomesASurrogatePair;
   end;
 
 implementation
@@ -255,6 +261,143 @@ begin
   T0 := GetTickCount64 - T0;
   AssertEquals(Reps * Length(UTF8Decode(cHans + #13#10)), Length(R));
   AssertTrue('took ' + IntToStr(T0) + ' ms', T0 < 400);
+end;
+
+{ 70 000 bytes of ASCII lines, then ATail. }
+function AsciiPreface(const ATail: RawByteString): RawByteString;
+const
+  Line = 'Chapter heading and seventy bytes of plain English text for padding.'#13#10;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to 70000 div Length(Line) + 1 do
+    Result := Result + Line;
+  Result := Result + ATail;
+  SetCodePage(Result, CP_NONE, False);
+end;
+
+{ ACount copies of cHans + CR LF as UTF-8 bytes. }
+function Utf8Book(ACount: Integer): RawByteString;
+var
+  Piece: RawByteString;
+  I: Integer;
+begin
+  Piece := cHans + #13#10;
+  SetLength(Result, ACount * Length(Piece));
+  for I := 0 to ACount - 1 do
+    Move(Piece[1], Result[I * Length(Piece) + 1], Length(Piece));
+  SetCodePage(Result, CP_NONE, False);
+end;
+
+function CountOf(const U: UnicodeString; C: WideChar): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 1 to Length(U) do
+    if U[I] = C then
+      Inc(Result);
+end;
+
+procedure TEncodingTest.AsciiPrefaceThenGbkIsNotUtf8;
+var
+  B: RawByteString;
+  U: UnicodeString;
+  Used: TBookEncoding;
+begin
+  B := AsciiPreface(UTF8ToCP936(cHans + cHans));
+  AssertTrue('detected ' + EncodingToName(DetectEncoding(B)), DetectEncoding(B) = beGBK);
+  U := DecodeBytes(B, beAuto, Used);
+  AssertTrue(Used = beGBK);
+  AssertTrue('the Chinese comes back',
+    Copy(U, Length(U) - 2 * Length(UTF8Decode(cHans)) + 1, MaxInt) = UTF8Decode(cHans + cHans));
+end;
+
+procedure TEncodingTest.AsciiPrefaceThenUtf8IsUtf8;
+begin
+  AssertTrue(DetectEncoding(AsciiPreface(cHans + cHans)) = beUTF8);
+end;
+
+procedure TEncodingTest.OneDamagedByteStaysUtf8;
+var
+  B: RawByteString;
+  Orig, U: UnicodeString;
+  Used: TBookEncoding;
+  K, Ch: Integer;
+begin
+  B := Utf8Book(2000);
+  Orig := UTF8Decode(cHans + #13#10);
+  // the original text, as characters
+  U := '';
+  for K := 1 to 2000 do
+    U := U + Orig;
+  Orig := U;
+  // a byte inside a CJK character near the middle
+  K := Length(B) div 2;
+  while Byte(B[K]) < $80 do
+    Inc(K);
+  B[K] := #$FF;
+  AssertTrue('detected ' + EncodingToName(DetectEncoding(B)), DetectEncoding(B) = beUTF8);
+  U := DecodeBytes(B, beAuto, Used);
+  AssertTrue(Used = beUTF8);
+  AssertEquals('one replacement character', 1, CountOf(U, #$FFFD));
+  AssertEquals('as many characters as before', Length(Orig), Length(U));
+  Ch := Pos(WideChar($FFFD), U);
+  AssertTrue('text before is intact', Copy(U, 1, Ch - 1) = Copy(Orig, 1, Ch - 1));
+  AssertTrue('text after is intact', Copy(U, Ch + 1, MaxInt) = Copy(Orig, Ch + 1, MaxInt));
+end;
+
+procedure TEncodingTest.MostlyDamagedIsNotUtf8;
+var
+  B: RawByteString;
+  I: Integer;
+begin
+  B := '';
+  for I := 1 to 50 do
+    B := B + UTF8ToCP936(cHans);
+  AssertTrue('GBK text', DetectEncoding(B) = beGBK);
+  // one damaged character in every 25 is not rare damage
+  B := Utf8Book(4);
+  B[10] := #$FF;
+  AssertFalse('damaged UTF-8', DetectEncoding(B) = beUTF8);
+end;
+
+procedure TEncodingTest.Utf8DecodeIsFastAndTolerant;
+const
+  Damaged = 7;
+var
+  B: RawByteString;
+  U: UnicodeString;
+  Used: TBookEncoding;
+  I, K, Reps: Integer;
+  T0: QWord;
+begin
+  Reps := (10 * 1024 * 1024) div Length(cHans + #13#10);
+  B := Utf8Book(Reps);
+  for I := 1 to Damaged do
+  begin
+    K := Int64(Length(B)) * I div (Damaged + 1);
+    while Byte(B[K]) < $80 do
+      Inc(K);
+    B[K] := #$FF;
+  end;
+  T0 := GetTickCount64;
+  U := DecodeBytes(B, beAuto, Used);
+  T0 := GetTickCount64 - T0;
+  AssertTrue(Used = beUTF8);
+  AssertEquals('replacement characters', Damaged, CountOf(U, #$FFFD));
+  AssertEquals(Reps * Length(UTF8Decode(cHans + #13#10)), Length(U));
+  AssertTrue('took ' + IntToStr(T0) + ' ms', T0 < 400);
+end;
+
+procedure TEncodingTest.Utf8AboveTheBmpBecomesASurrogatePair;
+var
+  Used: TBookEncoding;
+begin
+  // U+20000, then a lead byte cut short by ASCII
+  AssertTrue(DecodeBytes(Raw([$F0, $A0, $80, $80, Ord('a'), $E4, $B8, Ord('b')]), beUTF8, Used)
+    = #$D840#$DC00'a'#$FFFD'b');
 end;
 
 procedure TEncodingTest.Names;

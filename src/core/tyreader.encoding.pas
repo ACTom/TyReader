@@ -19,7 +19,7 @@ function NameToEncoding(const AName: string): TBookEncoding;
 implementation
 
 uses
-  SysUtils, CodepagesAsian;
+  SysUtils, Math, CodepagesAsian;
 
 const
   cSampleSize = 65536;
@@ -35,38 +35,90 @@ begin
       if Byte(B[I + 1]) <> ABom[I] then Exit(False);
 end;
 
-{ True if the first ALen bytes are valid UTF-8. When ATruncated, an incomplete
-  sequence at the very end is not an error. }
-function IsValidUtf8(const B: RawByteString; ALen: Integer; ATruncated: Boolean): Boolean;
+{ Length of the valid UTF-8 sequence at P (P^ >= $80, E the end of the text), 0 when
+  there is none: no overlong forms, no surrogates, nothing above U+10FFFF. }
+function Utf8SeqLen(P, E: PByte): Integer; inline;
 var
-  I, N, K: Integer;
-  C: Byte;
+  C, C1: Byte;
 begin
-  I := 1;
-  while I <= ALen do
+  Result := 0;
+  C := P^;
+  if (C >= $C2) and (C <= $DF) then
   begin
-    C := Byte(B[I]);
-    if C < $80 then
-      N := 0
-    else if (C >= $C2) and (C <= $DF) then
-      N := 1
-    else if (C >= $E0) and (C <= $EF) then
-      N := 2
-    else if (C >= $F0) and (C <= $F4) then
-      N := 3
-    else
-      Exit(False);
-    if I + N > ALen then
-      Exit(ATruncated);
-    for K := 1 to N do
-      if (Byte(B[I + K]) and $C0) <> $80 then Exit(False);
-    Inc(I, N + 1);
+    if (E - P >= 2) and ((P[1] and $C0) = $80) then
+      Result := 2;
+  end
+  else if (C >= $E0) and (C <= $EF) then
+  begin
+    if E - P < 3 then
+      Exit;
+    C1 := P[1];
+    if ((C = $E0) and (C1 < $A0)) or ((C = $ED) and (C1 > $9F)) then
+      Exit;
+    if ((C1 and $C0) = $80) and ((P[2] and $C0) = $80) then
+      Result := 3;
+  end
+  else if (C >= $F0) and (C <= $F4) then
+  begin
+    if E - P < 4 then
+      Exit;
+    C1 := P[1];
+    if ((C = $F0) and (C1 < $90)) or ((C = $F4) and (C1 > $8F)) then
+      Exit;
+    if ((C1 and $C0) = $80) and ((P[2] and $C0) = $80) and ((P[3] and $C0) = $80) then
+      Result := 4;
   end;
-  Result := True;
 end;
 
-{ Scores a sample as GBK and as Big5; ties go to GBK. }
-function GuessGbkOrBig5(const B: RawByteString; ALen: Integer): TBookEncoding;
+{ One pass over the whole text: AValid counts valid multi-byte UTF-8 sequences, AInvalid
+  counts maximal runs of bytes that belong to no valid sequence (a lead byte without its
+  continuation bytes, a stray continuation byte, a byte that cannot start a sequence);
+  a run counts once however long it is. AFirstHigh: 1-based index of the first byte
+  >= $80, 0 when there is none. }
+procedure ScanUtf8(const B: RawByteString; out AValid, AInvalid, AFirstHigh: Integer);
+var
+  Base, P, E: PByte;
+  N: Integer;
+  InRun: Boolean;
+begin
+  AValid := 0;
+  AInvalid := 0;
+  AFirstHigh := 0;
+  if B = '' then
+    Exit;
+  Base := PByte(B);
+  P := Base;
+  E := Base + Length(B);
+  InRun := False;
+  while P < E do
+  begin
+    if P^ < $80 then
+    begin
+      InRun := False;
+      Inc(P);
+      Continue;
+    end;
+    if AFirstHigh = 0 then
+      AFirstHigh := P - Base + 1;
+    N := Utf8SeqLen(P, E);
+    if N > 0 then
+    begin
+      Inc(AValid);
+      InRun := False;
+      Inc(P, N);
+    end
+    else
+    begin
+      if not InRun then
+        Inc(AInvalid);
+      InRun := True;
+      Inc(P);
+    end;
+  end;
+end;
+
+{ Scores the bytes AFrom..ALast as GBK and as Big5; ties go to GBK. }
+function GuessGbkOrBig5(const B: RawByteString; AFrom, ALast: Integer): TBookEncoding;
 var
   I: Integer;
   L, T: Byte;
@@ -75,8 +127,8 @@ var
 begin
   Gbk := 0;
   Big5 := 0;
-  I := 1;
-  while I <= ALen do
+  I := AFrom;
+  while I <= ALast do
   begin
     L := Byte(B[I]);
     if L < $80 then
@@ -84,7 +136,7 @@ begin
       Inc(I);
       Continue;
     end;
-    if (I = ALen) or (L = $80) or (L = $FF) then
+    if (I = ALast) or (L = $80) or (L = $FF) then
     begin
       Dec(Gbk, 3);
       Dec(Big5, 3);
@@ -118,6 +170,7 @@ end;
 function DetectEncoding(const ABytes: RawByteString): TBookEncoding;
 var
   Len, I, EvenZeros, OddZeros, EvenCount, OddCount: Integer;
+  Valid, Invalid, FirstHigh, From: Integer;
   EvenOk, OddOk: Boolean;
 begin
   if HasBom(ABytes, [$EF, $BB, $BF]) then Exit(beUTF8);
@@ -143,8 +196,22 @@ begin
   end;
   if EvenOk then Exit(beUTF16BE);
   if OddOk then Exit(beUTF16LE);
-  if IsValidUtf8(ABytes, Len, Length(ABytes) > Len) then Exit(beUTF8);
-  Result := GuessGbkOrBig5(ABytes, Len);
+  // UTF-8 when the whole text is ASCII, or when damaged sequences are rare
+  ScanUtf8(ABytes, Valid, Invalid, FirstHigh);
+  if Invalid = 0 then
+    Exit(beUTF8);
+  if (Valid > 0) and (Int64(Invalid) * 1000 <= Valid) then
+    Exit(beUTF8);
+  // a sample without any byte >=  cannot be scored: start the window at the first
+  // one, moved back to its line start (at most 64 bytes) so no lead byte is split
+  From := 1;
+  if FirstHigh > Len then
+  begin
+    From := FirstHigh;
+    while (From > 1) and (FirstHigh - From < 64) and (ABytes[From - 1] <> #10) do
+      Dec(From);
+  end;
+  Result := GuessGbkOrBig5(ABytes, From, Min(Length(ABytes), From + cSampleSize - 1));
 end;
 
 function Utf16ToString(const B: RawByteString; AStart: Integer; ABigEndian: Boolean): UnicodeString;
@@ -172,11 +239,70 @@ begin
   end;
 end;
 
+{ Decodes UTF-8 in one pass. Each maximal run of bytes that belongs to no valid sequence
+  becomes one U+FFFD and leaves everything around it intact; code points above U+FFFF
+  become surrogate pairs. Never more than one UTF-16 unit per byte. }
 function Utf8ToString(const B: RawByteString; AStart: Integer): UnicodeString;
+var
+  P, E: PByte;
+  O: PWideChar;
+  N: Integer;
+  Cp: Cardinal;
+  InRun: Boolean;
 begin
-  Result := UTF8Decode(Copy(B, AStart, MaxInt));
+  Result := '';
+  if AStart > Length(B) then
+    Exit;
+  SetLength(Result, Length(B) - AStart + 1);
+  P := PByte(B) + AStart - 1;
+  E := PByte(B) + Length(B);
+  O := PWideChar(Result);
+  InRun := False;
+  while P < E do
+  begin
+    if P^ < $80 then
+    begin
+      O^ := WideChar(P^);
+      Inc(O);
+      Inc(P);
+      InRun := False;
+      Continue;
+    end;
+    N := Utf8SeqLen(P, E);
+    case N of
+      2: Cp := ((P[0] and $1F) shl 6) or (P[1] and $3F);
+      3: Cp := ((P[0] and $0F) shl 12) or ((P[1] and $3F) shl 6) or (P[2] and $3F);
+      4: Cp := ((P[0] and $07) shl 18) or ((P[1] and $3F) shl 12) or ((P[2] and $3F) shl 6)
+           or (P[3] and $3F);
+    else
+      begin
+        if not InRun then
+        begin
+          O^ := #$FFFD;
+          Inc(O);
+        end;
+        InRun := True;
+        Inc(P);
+        Continue;
+      end;
+    end;
+    InRun := False;
+    Inc(P, N);
+    if Cp > $FFFF then
+    begin
+      Dec(Cp, $10000);
+      O[0] := WideChar($D800 or (Cp shr 10));
+      O[1] := WideChar($DC00 or (Cp and $3FF));
+      Inc(O, 2);
+    end
+    else
+    begin
+      O^ := WideChar(Cp);
+      Inc(O);
+    end;
+  end;
+  SetLength(Result, O - PWideChar(Result));
 end;
-
 type
   TDbcsTable = array[0..65535] of Word;
   PDbcsTable = ^TDbcsTable;
