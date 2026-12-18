@@ -36,6 +36,7 @@ type
     procedure ZeroSizeDoesNotHang;
     procedure ClearingTheDocumentResets;
     procedure WritesLookSamples;
+    procedure LocalControllerDoesNotLeak;
   end;
 
 implementation
@@ -251,13 +252,15 @@ procedure TViewTest.WritesLookSamples;
 var
   Sample: TTextDoc;
   S: TTyReaderView;
-  OldTheme: string;
+  Ctrl: TTyStyleController;
+  GlobalTheme, GlobalMode: string;
 
   procedure Save(const AMode: string; AW, AH, APPI: Integer);
   var
     Bmp: TBitmap;
     Png: TPortableNetworkGraphic;
   begin
+    Ctrl.Mode := AMode;
     S.SetBounds(0, 0, AW, AH);
     Bmp := Render(S, AW, AH, APPI);
     Png := TPortableNetworkGraphic.Create;
@@ -271,29 +274,64 @@ var
   end;
 
 begin
+  GlobalTheme := TyDefaultController.ThemeName;
+  GlobalMode := TyDefaultController.Mode;
   ForceDirectories('tests/out');
   Sample := TTextDoc.Create(UTF8Decode(SampleText));
   S := TTyReaderView.Create(nil);
+  Ctrl := TTyStyleController.Create(nil);
   try
+    // the theme the application uses, on a controller of the sample's own
+    Ctrl.ThemeName := 'default';
+    S.Controller := Ctrl;
     S.SetDoc(Sample, 0);
     Save('light', 800, 600, 96);
     Save('light', 1200, 900, 144);
-    // the controller's own base has no dark mode; the dual-mode 'default' theme has
-    OldTheme := TyDefaultController.ThemeName;
-    TyDefaultController.ThemeName := 'default';
-    TyDefaultController.Mode := 'dark';
-    try
-      Save('dark', 800, 600, 96);
-      Save('dark', 1200, 900, 144);
-    finally
-      TyDefaultController.Mode := 'light';
-      TyDefaultController.ThemeName := OldTheme;
-    end;
+    Save('dark', 800, 600, 96);
+    Save('dark', 1200, 900, 144);
   finally
+    S.Controller := nil;
+    Ctrl.Free;
     S.Free;
     Sample.Free;
   end;
   AssertTrue(FileExists('tests/out/view-light-96.png'));
+  AssertEquals('global ThemeName untouched', GlobalTheme, TyDefaultController.ThemeName);
+  AssertEquals('global Mode untouched', GlobalMode, TyDefaultController.Mode);
+end;
+
+procedure TViewTest.LocalControllerDoesNotLeak;
+var
+  Ctrl: TTyStyleController;
+  Before, Dark, After: TFPColor;
+
+  function MarginPixel: TFPColor;
+  var
+    Bmp: TBitmap;
+  begin
+    Bmp := Render(V, 400, 300, 96);
+    try
+      Result := Snapshot(Bmp)[16, 150];   // centre of the left margin
+    finally
+      Bmp.Free;
+    end;
+  end;
+
+begin
+  Before := MarginPixel;
+  Ctrl := TTyStyleController.Create(nil);
+  try
+    Ctrl.ThemeName := 'default';
+    Ctrl.Mode := 'dark';
+    V.Controller := Ctrl;
+    Dark := MarginPixel;
+  finally
+    V.Controller := nil;
+    Ctrl.Free;
+  end;
+  After := MarginPixel;
+  AssertFalse('the local dark controller is used', SameRGB(Dark, Before));
+  AssertTrue('the view is back on the global theme', SameRGB(After, Before));
 end;
 
 initialization
