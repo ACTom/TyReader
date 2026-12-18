@@ -1,0 +1,160 @@
+unit tyreader.textdoc;
+
+{$mode objfpc}{$H+}
+
+interface
+
+// CR LF, lone CR, U+2028 and U+2029 become LF; other units below U+0020 become spaces.
+function NormalizeText(const S: UnicodeString): UnicodeString;
+
+type
+  { A whole book as one normalized string plus an index of paragraph starts.
+    All offsets are 0-based UTF-16 code-unit offsets into Text. }
+  TTextDoc = class
+  private
+    FText: UnicodeString;
+    FStarts: array of Integer;
+    FParaCount: Integer;
+    function GetLength: Integer;
+    function GetParaCount: Integer;
+    procedure BuildIndex;
+  public
+    constructor Create(const ARawText: UnicodeString);
+    function ParaStart(AIndex: Integer): Integer;
+    function ParaEnd(AIndex: Integer): Integer;
+    function ParaAt(APos: Integer): Integer;
+    function IsBlankPara(AIndex: Integer): Boolean;
+    property Text: UnicodeString read FText;
+    property Length: Integer read GetLength;
+    property ParaCount: Integer read GetParaCount;
+  end;
+
+implementation
+
+function NormalizeText(const S: UnicodeString): UnicodeString;
+var
+  I, O, N: Integer;
+  C: WideChar;
+begin
+  N := System.Length(S);
+  SetLength(Result, N);
+  O := 0;
+  I := 1;
+  while I <= N do
+  begin
+    C := S[I];
+    case C of
+      #13:
+        begin
+          Inc(O);
+          Result[O] := #10;
+          if (I < N) and (S[I + 1] = #10) then
+            Inc(I);
+        end;
+      #10, WideChar($2028), WideChar($2029):
+        begin
+          Inc(O);
+          Result[O] := #10;
+        end;
+      #0..#9, #11, #12, #14..#31:
+        begin
+          Inc(O);
+          Result[O] := ' ';
+        end;
+    else
+      Inc(O);
+      Result[O] := C;
+    end;
+    Inc(I);
+  end;
+  SetLength(Result, O);
+end;
+
+constructor TTextDoc.Create(const ARawText: UnicodeString);
+begin
+  inherited Create;
+  FText := NormalizeText(ARawText);
+  BuildIndex;
+end;
+
+procedure TTextDoc.BuildIndex;
+var
+  I, N, Cap: Integer;
+begin
+  Cap := 1024;
+  SetLength(FStarts, Cap);
+  FStarts[0] := 0;
+  FParaCount := 1;
+  N := System.Length(FText);
+  for I := 1 to N do
+    if FText[I] = #10 then
+    begin
+      if FParaCount = Cap then
+      begin
+        Cap := Cap * 2;
+        SetLength(FStarts, Cap);
+      end;
+      FStarts[FParaCount] := I;  // offset of the unit after this LF (I is 1-based)
+      Inc(FParaCount);
+    end;
+  SetLength(FStarts, FParaCount);
+end;
+
+function TTextDoc.GetLength: Integer;
+begin
+  Result := System.Length(FText);
+end;
+
+function TTextDoc.GetParaCount: Integer;
+begin
+  Result := FParaCount;
+end;
+
+function TTextDoc.ParaStart(AIndex: Integer): Integer;
+begin
+  Result := FStarts[AIndex];
+end;
+
+function TTextDoc.ParaEnd(AIndex: Integer): Integer;
+begin
+  if AIndex + 1 < FParaCount then
+    Result := FStarts[AIndex + 1] - 1
+  else
+    Result := System.Length(FText);
+end;
+
+function TTextDoc.ParaAt(APos: Integer): Integer;
+var
+  Lo, Hi, Mid: Integer;
+begin
+  if APos < 0 then
+    APos := 0;
+  Lo := 0;
+  Hi := FParaCount - 1;
+  while Lo < Hi do
+  begin
+    Mid := (Lo + Hi + 1) div 2;
+    if FStarts[Mid] <= APos then
+      Lo := Mid
+    else
+      Hi := Mid - 1;
+  end;
+  Result := Lo;
+end;
+
+function TTextDoc.IsBlankPara(AIndex: Integer): Boolean;
+var
+  I, E: Integer;
+  C: WideChar;
+begin
+  E := ParaEnd(AIndex);
+  for I := ParaStart(AIndex) to E - 1 do
+  begin
+    C := FText[I + 1];
+    if (C <> ' ') and (C <> WideChar($3000)) and (C <> WideChar($00A0)) then
+      Exit(False);
+  end;
+  Result := True;
+end;
+
+end.
