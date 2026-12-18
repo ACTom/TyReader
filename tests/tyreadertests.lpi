@@ -42,8 +42,8 @@
       <Filename Value="tyreadertests"/>
     </Target>
     <SearchPaths>
-      <OtherUnitFiles Value="..\src\core;..\src\platform;..\src\view;..\src\ui"/>
-      <UnitOutputDirectory Value="lib\$(TargetCPU)-$(TargetOS)"/>
+      <OtherUnitFiles Value="../src/core;../src/platform;../src/view;../src/ui"/>
+      <UnitOutputDirectory Value="lib/$(TargetCPU)-$(TargetOS)"/>
     </SearchPaths>
   </CompilerOptions>
 </CONFIG>
