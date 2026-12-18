@@ -7,7 +7,8 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, LConvEncoding,
-  tyreader.encoding, tyreader.bookshelf, tyreader.session;
+  tyreader.encoding, tyreader.formats, tyreader.textdoc, tyreader.layout, tyreader.pager,
+  tyreader.bookshelf, tyreader.session;
 
 type
   TSessionTest = class(TTestCase)
@@ -20,6 +21,7 @@ type
     procedure WriteFile(const AFileName: string; const AContent: RawByteString);
     procedure RemoveAll;
     procedure BreakSaving;
+    function WidthOfCodePoint(ACodePoint: Cardinal): Integer;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -36,6 +38,7 @@ type
     procedure CloseRaisesWhenSavingFailsAndKeepsDirty;
     procedure DestroySwallowsSaveFailure;
     procedure UnreadableBookLeavesNoRecord;
+    procedure LargeBooksOpenQuickly;
   end;
 
 implementation
@@ -258,6 +261,93 @@ procedure TSessionTest.UnreadableBookLeavesNoRecord;
 begin
   AssertFalse(S.Open(FDir + 'nope.txt', T1, Err));
   AssertEquals(0, Lib.Count);
+end;
+
+function TSessionTest.WidthOfCodePoint(ACodePoint: Cardinal): Integer;
+begin
+  if ACodePoint >= $2E80 then Result := 20 else Result := 10;
+end;
+
+{ Opens a big sample the way the application does and shows the first page.
+  The stages are timed on their own so a slow run says where the time goes. }
+procedure TSessionTest.LargeBooksOpenQuickly;
+const
+  cNames: array[0..1] of string = ('gbk-10mb.txt', 'one-line.txt');
+  cLimitMs = 1500;
+  cRuns = 3;
+var
+  Dir, Path, Error: string;
+  N, RunNo: Integer;
+  T0, TLoad, TDoc, TPage, TOpen: QWord;
+  Content: TBookContent;
+  Doc: TTextDoc;
+  Pager: TReaderPager;
+  Params: TLayoutParams;
+  Metrics: TPagerMetrics;
+  Lines: TVisibleLines;
+  Worst: QWord;
+  Verdict: string;
+begin
+  Verdict := '';
+  Dir := ExtractFilePath(ParamStr(0)) + 'fixtures' + PathDelim;
+  Params.Width := 800;
+  Params.IndentChars := 0;
+  Params.LetterSpacing := 0;
+  Metrics.ViewHeight := 600;
+  Metrics.LineHeight := 30;
+  Metrics.ParaGap := 8;
+  for N := 0 to High(cNames) do
+  begin
+    Path := Dir + cNames[N];
+    if not FileExists(Path) then
+    begin
+      WriteLn(#10'  [skipped] ', cNames[N], ' not found; run tools/make-fixtures.ps1');
+      Continue;
+    end;
+    Worst := 0;
+    for RunNo := 1 to cRuns do
+    begin
+      // the stages one by one
+      T0 := GetTickCount64;
+      AssertTrue(Error, LoadBook(Path, beAuto, Content, Error));
+      TLoad := GetTickCount64 - T0;
+      T0 := GetTickCount64;
+      Doc := TTextDoc.Create(Content.Text);
+      TDoc := GetTickCount64 - T0;
+      Pager := TReaderPager.Create(Doc);
+      try
+        T0 := GetTickCount64;
+        Pager.Configure(Params, Metrics, @WidthOfCodePoint);
+        Lines := Pager.VisibleLines;
+        TPage := GetTickCount64 - T0;
+      finally
+        Pager.Free;
+        Doc.Free;
+      end;
+      AssertTrue(Length(Lines) > 0);
+      // the whole path through the session
+      T0 := GetTickCount64;
+      AssertTrue(Error, S.Open(Path, Now, Error));
+      Pager := TReaderPager.Create(S.Doc);
+      try
+        Pager.Configure(Params, Metrics, @WidthOfCodePoint);
+        Lines := Pager.VisibleLines;
+      finally
+        Pager.Free;
+      end;
+      TOpen := GetTickCount64 - T0;
+      WriteLn(#10'  ', cNames[N], ' run ', RunNo, ': decode ', TLoad, ' ms, document ', TDoc,
+        ' ms, first page ', TPage, ' ms; session open + first page ', TOpen, ' ms');
+      AssertTrue(cNames[N] + ' lays out a page', Length(Lines) > 0);
+      if TOpen > Worst then
+        Worst := TOpen;
+    end;
+    // all runs are measured and printed before the verdict
+    if Worst >= cLimitMs then
+      Verdict := Verdict + cNames[N] + ' opened in ' + IntToStr(Worst) + ' ms at worst, limit ' +
+        IntToStr(cLimitMs) + '; ';
+  end;
+  AssertEquals('', Verdict);
 end;
 
 initialization
