@@ -10,7 +10,8 @@ uses
   tyControls.Form, tyControls.GlyphButtons, tyControls.Icons.Lucide, tyControls.Panel,
   tyControls.TyLabel, tyControls.TrackBar, tyControls.ScrollBar, tyControls.ListBox,
   tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint,
-  tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view;
+  tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
+  tyreader.settingsform;
 
 type
   TMainForm = class(TTyForm)
@@ -101,6 +102,10 @@ type
     procedure ApplyLook(const ASettings: TReaderSettings);
     function WriteSettings: string;
     function LoadWarning(ASettingsResult, ALibraryResult: TJsonLoadResult): string;
+    procedure SettingsDialogChanged(Sender: TObject; const ASettings: TReaderSettings);
+  protected
+    { The settings dialog, loaded and connected; the caller shows and frees it. }
+    function CreateSettingsDialog: TSettingsForm;
   public
     function OpenBookFile(const APath: string): Boolean;   // False + status text on failure; never a dialog
     procedure CloseBook;                                    // back to the recent-books page
@@ -583,8 +588,28 @@ begin
 end;
 
 procedure TMainForm.actSettingsExecute(Sender: TObject);
+var
+  Dialog: TSettingsForm;
 begin
-  // the settings dialog arrives with Task 10
+  Dialog := CreateSettingsDialog;
+  try
+    Dialog.ShowModal;
+  finally
+    Dialog.Free;
+  end;
+end;
+
+function TMainForm.CreateSettingsDialog: TSettingsForm;
+begin
+  Result := TSettingsForm.Create(Self);
+  Result.LoadFrom(FSettings);
+  Result.OnSettingsChanged := @SettingsDialogChanged;
+end;
+
+{ Every change in the dialog is applied, and saved, as it is made. }
+procedure TMainForm.SettingsDialogChanged(Sender: TObject; const ASettings: TReaderSettings);
+begin
+  ApplySettings(ASettings);
 end;
 
 procedure TMainForm.actExitExecute(Sender: TObject);

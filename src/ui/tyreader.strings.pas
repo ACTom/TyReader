@@ -25,6 +25,9 @@ resourcestring
   rsLibraryUnreadable = '书库文件读不出来，本次的阅读进度不会保存。';
   rsSaveFailed = '保存失败：%s';
 
+  // settings dialog
+  rsDefaultFont = '默认字体';
+
 implementation
 
 end.
