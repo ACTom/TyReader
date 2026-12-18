@@ -34,6 +34,7 @@ type
     procedure SaveReplacesExistingFile;
     procedure SaveCreatesTheDirectory;
     procedure DataDirOverride;
+    procedure UserDataDirIsNamedTyReader;
     procedure FileIsIndentedRawUtf8;
     procedure HugeNumberFallsBack;
     procedure SaveKeepsOldFileWhenReplaceFails;
@@ -231,6 +232,22 @@ begin
   OverrideDataDir(ExcludeTrailingPathDelimiter(FDir));
   AssertEquals(FDir + 'settings.json', SettingsFileName);
   AssertEquals(FDir + 'library.json', LibraryFileName);
+  OverrideDataDir('');
+end;
+
+{ Checked without creating the real per-user directory. }
+procedure TSettingsTest.UserDataDirIsNamedTyReader;
+var
+  Dir: string;
+begin
+  OverrideDataDir('');
+  AssertFalse('no portable folder next to the test program',
+    DirectoryExists(ExtractFilePath(ParamStr(0)) + 'data'));
+  Dir := ResolveDataDir;
+  AssertEquals('named after the program, not its file (' + Dir + ')',
+    PathDelim + 'TyReader' + PathDelim, Copy(Dir, Length(Dir) - 9, 10));
+  OverrideDataDir(ExcludeTrailingPathDelimiter(FDir));
+  AssertEquals('the override wins', FDir, ResolveDataDir);
   OverrideDataDir('');
 end;
 
