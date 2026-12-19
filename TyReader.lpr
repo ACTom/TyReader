@@ -7,7 +7,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, SysUtils, Forms,
   tyControls.BuiltinThemes,
-  tyreader.cmdline, tyreader.paths, tyreader.formats.umd,
+  tyreader.cmdline, tyreader.paths, tyreader.formats.umd, tyreader.formats.epub,
   tyreader.lang, tyreader.mainform;
 
 var
