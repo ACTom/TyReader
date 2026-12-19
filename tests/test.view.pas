@@ -7,7 +7,7 @@ interface
 uses
   Classes, SysUtils, Types, Forms, Graphics, IntfGraphics, FPImage, LCLType, fpcunit, testregistry,
   tyControls.Controller,
-  tyreader.textdoc, tyreader.settings, tyreader.platform, tyreader.view;
+  tyreader.formats, tyreader.encoding, tyreader.textdoc, tyreader.settings, tyreader.platform, tyreader.view;
 
 type
   TColorGrid = array of array of TFPColor;
@@ -52,6 +52,7 @@ type
     procedure HighlightAcrossTwoLines;
     procedure HighlightOffScreenPaintsNothing;
     procedure SetDocClearsTheHighlight;
+    procedure PaintTimeIsMeasured;
   end;
 
 { Where the look-sample tests write their pictures: out/ next to the test program,
@@ -418,6 +419,65 @@ begin
   AssertTrue(FileExists(LookSampleDir + 'view-highlight-dark-144.png'));
   AssertEquals('global ThemeName untouched', GlobalTheme, TyDefaultController.ThemeName);
   AssertEquals('global Mode untouched', GlobalMode, TyDefaultController.Mode);
+end;
+
+{ The paint time of one page of a big book, as phase 1's I7 asked: the two times go to
+  paint-times.txt next to the look samples; the test fails only above 2000 ms a page. }
+procedure TViewTest.PaintTimeIsMeasured;
+const
+  cLimitMs = 2000;
+  cWarmPages = 20;
+var
+  Path, Error: string;
+  Content: TBookContent;
+  Big: TTextDoc;
+  S: TTyReaderView;
+  Ctrl: TTyStyleController;
+  Times: array[0..1] of QWord;
+  Sizes: array[0..1, 0..2] of Integer;
+  I, Page: Integer;
+  T0: QWord;
+  Bmp: TBitmap;
+  Report: TStringList;
+begin
+  Path := ExtractFilePath(ParamStr(0)) + 'fixtures' + PathDelim + 'gbk-10mb.txt';
+  if not FileExists(Path) then
+  begin
+    WriteLn(#10'  [skipped] gbk-10mb.txt not found; run tools/make-fixtures.ps1');
+    Exit;
+  end;
+  Sizes[0, 0] := 1908;  Sizes[0, 1] := 1000;  Sizes[0, 2] := 96;
+  Sizes[1, 0] := 2548;  Sizes[1, 1] := 1360;  Sizes[1, 2] := 144;
+  AssertTrue(Error, LoadBook(Path, beAuto, Content, Error));
+  Big := TTextDoc.Create(Content.Text);
+  S := TTyReaderView.Create(nil);
+  Ctrl := TTyStyleController.Create(nil);
+  Report := TStringList.Create;
+  try
+    Ctrl.ThemeName := 'default';
+    S.Controller := Ctrl;
+    for I := 0 to 1 do
+    begin
+      S.SetBounds(0, 0, Sizes[I, 0], Sizes[I, 1]);
+      S.SetDoc(Big, 0);
+      for Page := 1 to cWarmPages do
+        S.NextPage;
+      T0 := GetTickCount64;
+      Bmp := Render(S, Sizes[I, 0], Sizes[I, 1], Sizes[I, 2]);
+      Times[I] := GetTickCount64 - T0;
+      Bmp.Free;
+      Report.Add(Format('%d x %d at %d PPI: %d ms', [Sizes[I, 0], Sizes[I, 1], Sizes[I, 2], Times[I]]));
+    end;
+    Report.SaveToFile(LookSampleDir + 'paint-times.txt');
+    for I := 0 to 1 do
+      AssertTrue(Report[I], Times[I] <= cLimitMs);
+  finally
+    S.Controller := nil;
+    Ctrl.Free;
+    S.Free;
+    Report.Free;
+    Big.Free;
+  end;
 end;
 
 procedure TViewTest.LocalControllerDoesNotLeak;

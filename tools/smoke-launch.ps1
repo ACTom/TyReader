@@ -78,6 +78,8 @@ if ($Quoted.Count -gt 0) {
 else {
   $proc = Start-Process -FilePath $Exe -PassThru
 }
+# Windows PowerShell 5.1 only fills ExitCode if the process handle was read while it ran
+$null = $proc.Handle
 Start-Sleep -Seconds 3
 
 if ($proc.HasExited) {
@@ -108,6 +110,11 @@ if (-not $proc.WaitForExit(5000)) {
   Remove-TempDataDir
   exit 1
 }
-Write-Host "OK (exit code $($proc.ExitCode))"
+$code = $proc.ExitCode
 Remove-TempDataDir
+if ($code -ne 0) {
+  Write-Host "FAIL: exited with code $code"
+  exit 1
+}
+Write-Host "OK (exit code $code)"
 exit 0

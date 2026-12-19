@@ -437,9 +437,10 @@ end;
   The stages are timed on their own so a slow run says where the time goes. }
 procedure TSessionTest.LargeBooksOpenQuickly;
 const
-  cNames: array[0..1] of string = ('gbk-10mb.txt', 'one-line.txt');
+  cNames: array[0..2] of string = ('gbk-10mb.txt', 'one-line.txt', 'utf8-nobom.txt');
   cLimitMs = 1500;
   cRuns = 3;
+  cMinLines = 15;   // 600 px of 30 px lines with an 8 px gap at most per line: 15 lines fit for certain
 var
   Dir, Path, Error: string;
   N, RunNo: Integer;
@@ -476,11 +477,13 @@ begin
       T0 := GetTickCount64;
       AssertTrue(Error, LoadBook(Path, beAuto, Content, Error));
       TLoad := GetTickCount64 - T0;
-      T0 := GetTickCount64;
-      Doc := TTextDoc.Create(Content.Text);
-      TDoc := GetTickCount64 - T0;
-      Pager := TReaderPager.Create(Doc);
+      Doc := nil;
+      Pager := nil;
       try
+        T0 := GetTickCount64;
+        Doc := TTextDoc.Create(Content.Text);
+        TDoc := GetTickCount64 - T0;
+        Pager := TReaderPager.Create(Doc);
         T0 := GetTickCount64;
         Pager.Configure(Params, Metrics, @WidthOfCodePoint);
         Lines := Pager.VisibleLines;
@@ -489,7 +492,7 @@ begin
         Pager.Free;
         Doc.Free;
       end;
-      AssertTrue(Length(Lines) > 0);
+      AssertTrue(cNames[N] + ' fills the page', Length(Lines) >= cMinLines);
       // the whole path through the session
       T0 := GetTickCount64;
       AssertTrue(Error, S.Open(Path, Now, Error));
@@ -503,7 +506,7 @@ begin
       TOpen := GetTickCount64 - T0;
       WriteLn(#10'  ', cNames[N], ' run ', RunNo, ': decode ', TLoad, ' ms, document ', TDoc,
         ' ms, first page ', TPage, ' ms; session open + first page ', TOpen, ' ms');
-      AssertTrue(cNames[N] + ' lays out a page', Length(Lines) > 0);
+      AssertTrue(cNames[N] + ' fills the page', Length(Lines) >= cMinLines);
       if TOpen > Worst then
         Worst := TOpen;
     end;
