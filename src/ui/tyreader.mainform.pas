@@ -20,6 +20,7 @@ const
 
 type
   TConfirmEvent = function(const AText: string): Boolean of object;
+  TQueryEvent = function: Boolean of object;
   { The bars that come over the page in full screen when the pointer reaches an edge. }
   TEdgeOverlay = (eoTop, eoBottom, eoLeft);
 
@@ -191,6 +192,9 @@ type
     FOverlaySeen: array[TEdgeOverlay] of TDateTime;   // the pointer last on or near the bar
     FLastCursor: TPoint;          // where EdgeTick last saw the pointer
     FCursorMoved: TDateTime;      // when it last moved
+    FClickArmed: Boolean;         // the left press on the page may still be a click that turns
+    FClickFrom: TPoint;           // where it was pressed, in the view's client px
+    FClickTime: TDateTime;        // when
     FSettings: TReaderSettings;
     FLibrary: TLibrary;
     FSession: TReaderSession;
@@ -212,6 +216,7 @@ type
     FSearchedQuery: string;
     FSearchedRegex: Boolean;
     FOnConfirm: TConfirmEvent;
+    FOnInFront: TQueryEvent;
     FRecentRefreshes: Integer;
     { The shortcuts in effect: the settings' lists with every key on one command only
       (ApplyShortcuts). The reading commands' keys are only here, for ViewKeyDown. }
@@ -289,6 +294,13 @@ type
     function PointerOverPage(const P: TPoint): Boolean;
     procedure ShowPointer;
     procedure ViewMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure ViewMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+      X, Y: Integer);
+    procedure ViewMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+      X, Y: Integer);
+    function WasInFront: Boolean;
+    function NearPress(const P: TPoint): Boolean;
+    procedure UpdateScrollBar(AReading: Boolean);
   protected
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
@@ -375,6 +387,20 @@ type
       than 500 ms; the pointer resting on the page 3 s is hidden. Nothing when not in full
       screen. Public for the tests. }
     procedure EdgeTick(const ACursor: TPoint; ANow: TDateTime);
+    { A press and a release of a mouse button at P on the page (the view's client px) at ANow.
+      With ClickToTurn on, a left click turns a page: back when pressed on the left third of the
+      page, on elsewhere. A click is released within 400 ms of its press, at most 4 px (logical)
+      from it either way, and never dragged further in between (the view's OnMouseMove); a longer
+      press is a hold (it pauses auto turning) and its release turns nothing. Nor does a press
+      that brought the window to the front (OnInFront). The right button is the menu's. The
+      view's OnMouseDown and OnMouseUp run them with the time now; public for the tests. }
+    procedure PagePress(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
+    procedure PageRelease(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
+    { Asked at a left press on the page: was the window in front before it? nil asks
+      Application.Active, which the win32 widgetset brings up to date only once the press that
+      activated the window has been handled (WM_ACTIVATEAPP queues it), so at that press it
+      still says how things were before. Tests set it. }
+    property OnInFront: TQueryEvent read FOnInFront write FOnInFront;
   end;
 
 { How long a book has been read, for the status bar. }
@@ -404,6 +430,8 @@ const
   OverlayMargin = 8;       // logical px round a bar over the page that still count as on it
   OverlayLingerMs = 500;   // a bar over the page goes once the pointer has been off it this long
   PointerRestMs = 3000;    // the pointer resting on the page in full screen this long is hidden
+  ClickSlop = 4;           // logical px a click on the page may move between press and release
+  ClickMs = 400;           // a press on the page held longer is a hold, not a click
 
 function PercentText(AProgress: Double): string;
 var
@@ -480,6 +508,8 @@ begin
   FView.OnKeyDown := @ViewKeyDown;
   FView.OnMouseWheel := @ViewMouseWheel;
   FView.OnMouseMove := @ViewMouseMove;
+  FView.OnMouseDown := @ViewMouseDown;
+  FView.OnMouseUp := @ViewMouseUp;
   FView.OnAutoTurnStopped := @ViewAutoTurnStopped;
 
   OpenDlg.Filter := BookFileFilter;
@@ -535,6 +565,8 @@ begin
     FView.OnKeyDown := nil;
     FView.OnMouseWheel := nil;
     FView.OnMouseMove := nil;
+    FView.OnMouseDown := nil;
+    FView.OnMouseUp := nil;
   end;
   FreeAndNil(FSession);
   FreeAndNil(FLibrary);
@@ -662,7 +694,7 @@ begin
   TyDefaultController.ThemeName := FSettings.ThemeName;
   TyDefaultController.Mode := FSettings.ThemeMode;
   FView.ApplySettings(FSettings);
-  ReadScroll.Visible := (FSettings.ScrollBarMode <> 'hidden') and FView.HasDoc;
+  UpdateScrollBar(FView.HasDoc);
   ApplyShortcuts;
   UpdateModeButton;
   SideTabs.TabIndex := FSettings.SidebarTab;
@@ -727,12 +759,15 @@ begin
   FLastActivity := Now;   // Handled stays False: the view scrolls
 end;
 
-{ In full screen a move on the page shows a hidden pointer, and a bar at its edge, at once
-  rather than at the next EdgeTimer tick. }
+{ A press dragged further than ClickSlop from where it went down is no click (PageRelease). In
+  full screen a move on the page shows a hidden pointer, and a bar at its edge, at once rather
+  than at the next EdgeTimer tick. }
 procedure TMainForm.ViewMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
 var
   R: TRect;
 begin
+  if FClickArmed and not NearPress(Point(X, Y)) then
+    FClickArmed := False;
   if not FFullScreen then
     Exit;
   R := FormRect(FView);
@@ -909,7 +944,7 @@ begin
   RecentTitle.Visible := not AReading;
   RecentList.Visible := not AReading;
   FView.Visible := AReading;
-  ReadScroll.Visible := AReading and (FSettings.ScrollBarMode <> 'hidden');
+  UpdateScrollBar(AReading);
   ProgressTrack.Enabled := AReading;
   actCloseBook.Enabled := AReading;
   actToggleSidebar.Enabled := AReading;
@@ -932,6 +967,18 @@ begin
   SyncProgress;
   if not AReading then
     GiveKeysTo(RecentList);
+end;
+
+{ The scroll bar beside the page, as ScrollBarMode says: 'hidden' none; 'always' shown; 'auto'
+  shown and fading out while idle, keeping its width, so nothing moves when it goes. Never
+  without a book (AReading). }
+procedure TMainForm.UpdateScrollBar(AReading: Boolean);
+begin
+  if FSettings.ScrollBarMode = 'always' then
+    ReadScroll.AutoHide := sbahNever
+  else
+    ReadScroll.AutoHide := sbahAuto;
+  ReadScroll.Visible := AReading and (FSettings.ScrollBarMode <> 'hidden');
 end;
 
 { The sidebar and its splitter show while a book is open and the setting says so; the
@@ -2571,6 +2618,61 @@ begin
   if (FView.Cursor <> crNone) and (MsSince(FCursorMoved) >= PointerRestMs)
     and PointerOverPage(ACursor) then
     FView.Cursor := crNone;
+end;
+
+{ --- click to turn pages --- }
+
+procedure TMainForm.ViewMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+  X, Y: Integer);
+begin
+  PagePress(Button, Point(X, Y), Now);
+end;
+
+procedure TMainForm.ViewMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+  X, Y: Integer);
+begin
+  PageRelease(Button, Point(X, Y), Now);
+end;
+
+function TMainForm.WasInFront: Boolean;
+begin
+  if Assigned(FOnInFront) then
+    Result := FOnInFront()
+  else
+    Result := Application.Active;
+end;
+
+{ P within ClickSlop of where the page was pressed, either way. }
+function TMainForm.NearPress(const P: TPoint): Boolean;
+var
+  Slop: Integer;
+begin
+  Slop := Scale96ToFont(ClickSlop);
+  Result := (Abs(P.X - FClickFrom.X) <= Slop) and (Abs(P.Y - FClickFrom.Y) <= Slop);
+end;
+
+procedure TMainForm.PagePress(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
+begin
+  if AButton <> mbLeft then
+    Exit;
+  FClickFrom := P;
+  FClickTime := ANow;
+  FClickArmed := FSettings.ClickToTurn and FView.HasDoc and WasInFront;
+end;
+
+procedure TMainForm.PageRelease(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
+begin
+  if (AButton <> mbLeft) or not FClickArmed then
+    Exit;
+  FClickArmed := False;
+  if not NearPress(P) or (Round((ANow - FClickTime) * MSecsPerDay) > ClickMs)
+    or not FSettings.ClickToTurn or not FView.HasDoc then
+    Exit;
+  FLastActivity := ANow;   // reading, even at an end of the book where the page stays
+  if FClickFrom.X * 3 < FView.ClientWidth then
+    FView.PrevPage
+  else
+    FView.NextPage;
 end;
 
 end.

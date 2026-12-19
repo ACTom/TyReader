@@ -8,9 +8,9 @@ uses
   Classes, SysUtils, Types, Math, Controls, StdCtrls, Graphics, LCLType, LMessages, Menus, Forms,
   ActnList, FileUtil,
   fpcunit, testregistry,
-  tyControls.Controller, tyControls.Base, tyControls.Form,
+  tyControls.Controller, tyControls.Base, tyControls.Form, tyControls.ScrollBar,
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
-  tyreader.commands,
+  tyreader.commands, tyreader.view,
   test.view, test.support;
 
 type
@@ -22,11 +22,14 @@ type
     FAnswer: Boolean;     // what the confirmation stub says
     FAsked: string;       // the text it was last asked
     FAskCount: Integer;
+    FInFront: Boolean;    // what the window-in-front stub says
     function Confirm(const AText: string): Boolean;
+    function InFront: Boolean;
     procedure WriteFile(const AName: string; const ABytes: RawByteString);
     function PressOnPage(AKey: Word; AShift: TShiftState): Word;
     procedure SetShortcuts(ACommand: TCommand; const AKeys: array of Word);
     function PageAfter(AFrom: Integer; ACommand: TCommand): Integer;
+    procedure ClickPage(APercent: Integer; AOffset: Integer = 0);
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -44,7 +47,7 @@ type
     procedure CorruptLibraryIsReported;
     procedure UnreadableLibraryIsReported;
     procedure DraggingTheTrackMovesTheView;
-    procedure ScrollBarFollowsTheSetting;
+    procedure ScrollBarModes;
     procedure EncodingMenuFollowsTheBook;
     procedure ChangingTheEncodingReloads;
     procedure FailedEncodingChangeKeepsTheView;
@@ -150,6 +153,12 @@ type
     procedure RestoredBoundsAreStored;
     procedure ReadingColumnKeepsAMinimumWidth;
     procedure WritesFullScreenSample;
+    procedure ClickRightTwoThirdsTurnsForward;
+    procedure ClickLeftThirdTurnsBack;
+    procedure ClickToTurnCanBeOff;
+    procedure DragDoesNotTurn;
+    procedure LongHoldDoesNotTurn;
+    procedure ActivatingClickDoesNotTurn;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -210,6 +219,11 @@ begin
   FAsked := AText;
   Inc(FAskCount);
   Result := FAnswer;
+end;
+
+function TMainFormTest.InFront: Boolean;
+begin
+  Result := FInFront;
 end;
 
 procedure TMainFormTest.WriteFile(const AName: string; const ABytes: RawByteString);
@@ -484,21 +498,48 @@ begin
     F.ProgressTrack.Position);
 end;
 
-procedure TMainFormTest.ScrollBarFollowsTheSetting;
+{ Phase-3 Task 8: replaces phase 1's ScrollBarFollowsTheSetting, which knew 'hidden' and shown. }
+procedure TMainFormTest.ScrollBarModes;
 var
-  S: TReaderSettings;
+  Width: Integer;
+
+  procedure Mode(const AMode: string);
+  var
+    S: TReaderSettings;
+  begin
+    S := F.Settings;
+    S.ScrollBarMode := AMode;
+    F.ApplySettings(S);
+  end;
+
 begin
-  F.OpenBookFile(FBook);
-  AssertTrue(F.ReadScroll.Visible);
-  S := F.Settings;
-  S.ScrollBarMode := 'hidden';
-  F.ApplySettings(S);
-  AssertFalse(F.ReadScroll.Visible);
-  S.ScrollBarMode := 'auto';
-  F.ApplySettings(S);
-  AssertTrue(F.ReadScroll.Visible);
-  F.CloseBook;
   AssertFalse('no book, no scroll bar', F.ReadScroll.Visible);
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals('the default', 'auto', F.Settings.ScrollBarMode);
+  AssertTrue('auto: shown', F.ReadScroll.Visible);
+  AssertTrue('auto: fades while idle', F.ReadScroll.AutoHide = sbahAuto);
+  Width := F.ReadScroll.Width;
+  Mode('always');
+  AssertTrue('always: shown', F.ReadScroll.Visible);
+  AssertTrue('always: never fades', F.ReadScroll.AutoHide = sbahNever);
+  AssertEquals('the same width either way: nothing moves', Width, F.ReadScroll.Width);
+  Mode('hidden');
+  AssertFalse('hidden', F.ReadScroll.Visible);
+  Mode('auto');
+  AssertTrue(F.ReadScroll.Visible);
+  AssertTrue(F.ReadScroll.AutoHide = sbahAuto);
+  AssertEquals(Width, F.ReadScroll.Width);
+  F.CloseBook;
+  AssertFalse('closed: no scroll bar', F.ReadScroll.Visible);
+  Mode('always');
+  AssertFalse('no book: not even always', F.ReadScroll.Visible);
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue('a book opened with always', F.ReadScroll.Visible);
+  AssertTrue(F.ReadScroll.AutoHide = sbahNever);
+  Mode('hidden');
+  F.CloseBook;
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertFalse('a book opened with hidden', F.ReadScroll.Visible);
 end;
 
 procedure TMainFormTest.EncodingMenuFollowsTheBook;
@@ -579,6 +620,7 @@ begin
   AssertFalse('nor moves', Assigned(F.View.OnPositionChanged));
   AssertFalse('nor the end of auto turning', Assigned(F.View.OnAutoTurnStopped));
   AssertFalse('nor the pointer', Assigned(F.View.OnMouseMove));
+  AssertFalse('nor the clicks', Assigned(F.View.OnMouseDown) or Assigned(F.View.OnMouseUp));
 end;
 
 { An .lfm that streams a position would call these before FormCreate made the view. }
@@ -2873,6 +2915,171 @@ begin
   AssertFalse(F.BottomBar.Visible);
   SaveWindowSample(F, 'window-fullscreen-light.png');
   AssertTrue(FileExists(LookSampleDir + 'window-fullscreen-light.png'));
+end;
+
+{ --- Phase-3 Task 8: click to turn pages. The clicks go through the view's own mouse handling
+  (its MouseDown, MouseMove and MouseUp, which run its OnMouse* events), at the time now; the
+  hold is timed through PagePress / PageRelease. OnInFront stands for the window having been
+  in front before the click. --- }
+
+type
+  TViewAccess = class(TTyReaderView);
+
+{ A left click on the page, APercent of its width from the left, halfway down; released AOffset
+  px to the right of the press. }
+procedure TMainFormTest.ClickPage(APercent: Integer; AOffset: Integer);
+var
+  X, Y: Integer;
+begin
+  X := F.View.Width * APercent div 100;
+  Y := F.View.Height div 2;
+  TViewAccess(F.View).MouseDown(mbLeft, [ssLeft], X, Y);
+  TViewAccess(F.View).MouseUp(mbLeft, [], X + AOffset, Y);
+end;
+
+procedure TMainFormTest.ClickRightTwoThirdsTurnsForward;
+var
+  Expected, X, Y: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.OnInFront := @InFront;
+  FInFront := True;
+  AssertTrue('on by default', F.Settings.ClickToTurn);
+  Expected := PageAfter(5000, cmNextPage);
+  ClickPage(50);
+  AssertEquals('the middle turns forward', Expected, F.View.Position);
+  Expected := PageAfter(5000, cmNextPage);
+  ClickPage(34);
+  AssertEquals('just past the left third', Expected, F.View.Position);
+  Expected := PageAfter(5000, cmNextPage);
+  ClickPage(99);
+  AssertEquals('the right edge', Expected, F.View.Position);
+  // the right button is the menu's
+  F.View.GotoPos(Expected);
+  X := F.View.Width div 2;
+  Y := F.View.Height div 2;
+  TViewAccess(F.View).MouseDown(mbRight, [ssRight], X, Y);
+  TViewAccess(F.View).MouseUp(mbRight, [], X, Y);
+  AssertEquals('a right click turns nothing', Expected, F.View.Position);
+end;
+
+procedure TMainFormTest.ClickLeftThirdTurnsBack;
+var
+  Expected: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.OnInFront := @InFront;
+  FInFront := True;
+  Expected := PageAfter(5000, cmPrevPage);
+  ClickPage(20);
+  AssertEquals('the left third turns back', Expected, F.View.Position);
+  Expected := PageAfter(5000, cmPrevPage);
+  ClickPage(1);
+  AssertEquals('the left edge', Expected, F.View.Position);
+  Expected := PageAfter(5000, cmPrevPage);
+  ClickPage(32);
+  AssertEquals('just inside the left third', Expected, F.View.Position);
+end;
+
+procedure TMainFormTest.ClickToTurnCanBeOff;
+var
+  S: TReaderSettings;
+  Before: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.OnInFront := @InFront;
+  FInFront := True;
+  S := F.Settings;
+  S.ClickToTurn := False;
+  F.ApplySettings(S);
+  F.View.GotoPos(5000);
+  Before := F.View.Position;
+  ClickPage(50);
+  AssertEquals('off: the middle turns nothing', Before, F.View.Position);
+  ClickPage(20);
+  AssertEquals('off: nor the left third', Before, F.View.Position);
+  S.ClickToTurn := True;
+  F.ApplySettings(S);
+  ClickPage(50);
+  AssertTrue('on again', F.View.Position > Before);
+end;
+
+procedure TMainFormTest.DragDoesNotTurn;
+var
+  Before, Expected, X, Y, Slop: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.OnInFront := @InFront;
+  FInFront := True;
+  F.View.GotoPos(5000);
+  Before := F.View.Position;
+  ClickPage(50, 20);
+  AssertEquals('released 20 px from the press', Before, F.View.Position);
+  ClickPage(20, 20);
+  AssertEquals('on the left third too', Before, F.View.Position);
+  // dragged away and brought back to where it was pressed
+  X := F.View.Width div 2;
+  Y := F.View.Height div 2;
+  TViewAccess(F.View).MouseDown(mbLeft, [ssLeft], X, Y);
+  TViewAccess(F.View).MouseMove([ssLeft], X, Y + 20);
+  TViewAccess(F.View).MouseMove([ssLeft], X, Y);
+  TViewAccess(F.View).MouseUp(mbLeft, [], X, Y);
+  AssertEquals('dragged between', Before, F.View.Position);
+  // a hand that shakes a little still clicks
+  Slop := F.Scale96ToFont(4);
+  Expected := PageAfter(Before, cmNextPage);
+  TViewAccess(F.View).MouseDown(mbLeft, [ssLeft], X, Y);
+  TViewAccess(F.View).MouseMove([ssLeft], X - Slop, Y + Slop);
+  TViewAccess(F.View).MouseUp(mbLeft, [], X + Slop, Y - Slop);
+  AssertEquals('4 px is still a click', Expected, F.View.Position);
+end;
+
+procedure TMainFormTest.LongHoldDoesNotTurn;
+var
+  Before, Expected: Integer;
+  P: TPoint;
+  T: TDateTime;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.OnInFront := @InFront;
+  FInFront := True;
+  F.View.GotoPos(5000);
+  Before := F.View.Position;
+  P := Point(F.View.Width div 2, F.View.Height div 2);
+  T := Now;
+  F.PagePress(mbLeft, P, T);
+  F.PageRelease(mbLeft, P, After(T, 0.6));
+  AssertEquals('held 600 ms: a hold, not a click', Before, F.View.Position);
+  F.PagePress(mbLeft, Point(10, P.Y), T);
+  F.PageRelease(mbLeft, Point(10, P.Y), After(T, 0.6));
+  AssertEquals('on the left third too', Before, F.View.Position);
+  Expected := PageAfter(Before, cmNextPage);
+  F.PagePress(mbLeft, P, T);
+  F.PageRelease(mbLeft, P, After(T, 0.39));
+  AssertEquals('390 ms is a click', Expected, F.View.Position);
+end;
+
+procedure TMainFormTest.ActivatingClickDoesNotTurn;
+var
+  Before, Expected, X, Y: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.OnInFront := @InFront;
+  FInFront := False;
+  F.View.GotoPos(5000);
+  Before := F.View.Position;
+  ClickPage(50);
+  AssertEquals('the click only brought the window to the front', Before, F.View.Position);
+  // asked at the press: in front by the release, as the activation leaves it, turns nothing
+  X := F.View.Width div 2;
+  Y := F.View.Height div 2;
+  TViewAccess(F.View).MouseDown(mbLeft, [ssLeft], X, Y);
+  FInFront := True;
+  TViewAccess(F.View).MouseUp(mbLeft, [], X, Y);
+  AssertEquals('in front only by the release', Before, F.View.Position);
+  Expected := PageAfter(Before, cmNextPage);
+  ClickPage(50);
+  AssertEquals('the next click turns', Expected, F.View.Position);
 end;
 
 initialization
