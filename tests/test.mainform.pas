@@ -8,7 +8,7 @@ uses
   Classes, SysUtils, Types, Math, Controls, StdCtrls, Graphics, LCLType, Menus, Forms, FileUtil,
   fpcunit, testregistry,
   tyControls.Controller, tyControls.Base, tyControls.Form,
-  tyreader.paths, tyreader.settings, tyreader.search, tyreader.strings, tyreader.mainform,
+  tyreader.paths, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
   test.view, test.support;
 
 type
@@ -17,6 +17,10 @@ type
     F: TMainForm;
     FDir: string;
     FBook: string;
+    FAnswer: Boolean;     // what the confirmation stub says
+    FAsked: string;       // the text it was last asked
+    FAskCount: Integer;
+    function Confirm(const AText: string): Boolean;
     procedure WriteFile(const AName: string; const ABytes: RawByteString);
   protected
     procedure SetUp; override;
@@ -44,6 +48,13 @@ type
     procedure HandlersWithoutAViewDoNothing;
     procedure EmptyLibraryShowsAHint;
     procedure DeleteKeyRemovesTheOpenBook;
+    procedure RemovingABookAsksFirst;
+    procedure DeleteKeyAsksToo;
+    procedure RecentRightPressSelectsTheRow;
+    procedure StartupWithABookDoesNotBuildTheList;
+    procedure RecentListShowsAnotherCopysProgress;
+    procedure FormCloseSavesThePlace;
+    procedure FindNextWithAChangedQuerySearchesAgain;
     procedure WritesWindowSample;
     procedure UnreadableSettingsAreNotOverwritten;
     procedure StartupBookPathIsOpened;
@@ -165,6 +176,13 @@ begin
   end;
 end;
 
+function TMainFormTest.Confirm(const AText: string): Boolean;
+begin
+  FAsked := AText;
+  Inc(FAskCount);
+  Result := FAnswer;
+end;
+
 procedure TMainFormTest.WriteFile(const AName: string; const ABytes: RawByteString);
 var
   S: TFileStream;
@@ -196,7 +214,8 @@ begin
     WriteFile(FDir + 'library.json', '{"version": 99, "books": []}');
   if (TestName <> 'UnreadableLibraryIsReported') and
     (TestName <> 'UnreadableSettingsAreNotOverwritten') and
-    (TestName <> 'StartupBookPathIsOpened') then
+    (TestName <> 'StartupBookPathIsOpened') and
+    (TestName <> 'StartupWithABookDoesNotBuildTheList') then
     F := TMainForm.Create(nil);
 end;
 
@@ -513,12 +532,143 @@ begin
   AssertEquals(1, F.RecentList.Count);
   // the list still holds the book's row while it is open again
   F.OpenBookFile(FBook);
+  F.OnConfirm := @Confirm;
+  FAnswer := True;
   F.RecentList.ItemIndex := 0;
   Key := VK_DELETE;
   F.RecentListKeyDown(F.RecentList, Key, []);
   AssertFalse('the open book was closed first', F.Session.IsOpen);
   AssertFalse(F.View.HasDoc);
   AssertEquals(rsRecentEmpty, F.RecentList.Items[0]);
+end;
+
+procedure TMainFormTest.RemovingABookAsksFirst;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(1000);  F.AddBookmarkHere;
+  F.View.GotoPos(5000);  F.AddBookmarkHere;
+  F.CloseBook;
+  F.OnConfirm := @Confirm;
+  F.RecentList.ItemIndex := 0;
+  FAnswer := False;
+  F.MenuRecentRemove.Click;
+  AssertEquals(1, FAskCount);
+  AssertEquals(Format(rsRemoveBookConfirm, ['book', 2]), FAsked);
+  AssertEquals('a no changes nothing', 1, F.RecentList.Count);
+  AssertTrue(F.RecentList.Items[0] <> rsRecentEmpty);
+  FAnswer := True;
+  F.MenuRecentRemove.Click;
+  AssertEquals(2, FAskCount);
+  AssertEquals(rsRecentEmpty, F.RecentList.Items[0]);
+end;
+
+procedure TMainFormTest.DeleteKeyAsksToo;
+var
+  Key: Word;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.CloseBook;
+  F.OnConfirm := @Confirm;
+  F.RecentList.ItemIndex := 0;
+  FAnswer := False;
+  Key := VK_DELETE;
+  F.RecentListKeyDown(F.RecentList, Key, []);
+  AssertEquals(1, FAskCount);
+  AssertEquals(Format(rsRemoveBookConfirm, ['book', 0]), FAsked);
+  AssertTrue('still listed', F.RecentList.Items[0] <> rsRecentEmpty);
+  FAnswer := True;
+  Key := VK_DELETE;
+  F.RecentListKeyDown(F.RecentList, Key, []);
+  AssertEquals(rsRecentEmpty, F.RecentList.Items[0]);
+end;
+
+procedure TMainFormTest.RecentRightPressSelectsTheRow;
+var
+  R: TRect;
+  Row: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.CloseBook;
+  WriteFile(FDir + 'second.txt', BookText(100));
+  AssertTrue(F.OpenBookFile(FDir + 'second.txt'));
+  F.CloseBook;
+  AssertEquals(2, F.RecentList.Count);
+  AssertTrue(F.RecentList.PopupMenu = F.RecentMenu);
+  Row := Ord(Pos('book', F.RecentList.Items[0]) <> 1);   // the row of 'book', either way round
+  F.RecentList.ItemIndex := 1 - Row;
+  R := F.RecentList.ItemRect(Row);
+  F.RecentListMouseDown(F.RecentList, mbRight, [ssRight], (R.Left + R.Right) div 2,
+    (R.Top + R.Bottom) div 2);
+  AssertEquals('the row pointed at', Row, F.RecentList.ItemIndex);
+  F.MenuRecentOpen.Click;
+  AssertTrue(F.Session.IsOpen);
+  AssertEquals('book', F.Session.Book.Title);
+end;
+
+procedure TMainFormTest.StartupWithABookDoesNotBuildTheList;
+begin
+  StartupBookPath := FBook;
+  try
+    F := TMainForm.Create(nil);
+    AssertTrue(F.View.HasDoc);
+    AssertEquals(0, F.RecentRefreshes);
+    F.CloseBook;
+    AssertEquals('built when the page is shown', 1, F.RecentRefreshes);
+  finally
+    StartupBookPath := '';
+  end;
+end;
+
+procedure TMainFormTest.RecentListShowsAnotherCopysProgress;
+var
+  Other: TLibrary;
+  Rec: TBookRecord;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.CloseBook;
+  AssertTrue(Pos('0%', F.RecentList.Items[0]) > 0);
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    Rec := Other.Recent(1)[0];
+    Other.SetPlace(Rec, 5000, 10000, '');
+    Other.Save;
+  finally
+    Other.Free;
+  end;
+  F.OnActivate(F);
+  AssertTrue(F.RecentList.Items[0], Pos('50%', F.RecentList.Items[0]) > 0);
+end;
+
+procedure TMainFormTest.FormCloseSavesThePlace;
+var
+  Act: TCloseAction;
+  Other: TLibrary;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);
+  Act := caHide;
+  F.OnClose(F, Act);
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    AssertEquals(7000, Other.Recent(1)[0].Position);
+  finally
+    Other.Free;
+  end;
+end;
+
+{ F3 with the box changed since the last search searches the box's text, not the old hits. }
+procedure TMainFormTest.FindNextWithAChangedQuerySearchesAgain;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  AssertEquals(300, Length(F.SearchHits));
+  F.FindBox.Text := '第1[0-9]段';
+  F.RegexButton.Down := True;
+  F.actFindNext.Execute;
+  AssertEquals(10, Length(F.SearchHits));
+  F.FindBox.Text := '第2[0-9]段';
+  F.actFindPrev.Execute;
+  AssertEquals(10, Length(F.SearchHits));
 end;
 
 type
@@ -1269,7 +1419,7 @@ begin
   AssertEquals(0, F.CurrentHit);
   F.FindPrev;
   AssertEquals('back past the first: the last', 299, F.CurrentHit);
-  AssertEquals(rsSearchWrapped, F.StatusLabel.Caption);
+  AssertEquals(rsSearchWrappedToEnd, F.StatusLabel.Caption);
   AssertEquals('300 / 300', F.FindCountLabel.Caption);
   F.StatusTimer.OnTimer(F.StatusTimer);
   F.FindNext;
@@ -1530,6 +1680,7 @@ begin
   F.actFindPrev.Execute;
   AssertTrue('Shift+F3 too', F.FindBar.Visible);
   AssertTrue(F.RunSearch('段', False));
+  F.FindBox.Text := '段';   // what the box says is what was searched for
   F.actFindNext.Execute;
   AssertEquals(1, F.CurrentHit);
   F.actFindPrev.Execute;

@@ -10,6 +10,7 @@ object MainForm: TMainForm
   Constraints.MinHeight = 320
   Position = poWorkAreaCenter
   TitleBar = WindowBar
+  OnActivate = FormActivate
   OnClose = FormClose
   OnCreate = FormCreate
   OnDestroy = FormDestroy
@@ -488,10 +489,11 @@ object MainForm: TMainForm
         BorderSpacing.Top = 8
         BorderSpacing.Right = 22
         BorderSpacing.Bottom = 16
-        PopupMenu = ViewMenu
+        PopupMenu = RecentMenu
         TabOrder = 0
         OnDblClick = RecentListDblClick
         OnKeyDown = RecentListKeyDown
+        OnMouseDown = RecentListMouseDown
         StyleOverride = 'background: var(--input-bg); border-width: 0; border-radius: 0; outline: 0px transparent;'
         ItemHeight = 34
       end
@@ -665,6 +667,18 @@ object MainForm: TMainForm
     object MenuBookmarkDelete: TMenuItem
       Caption = '删除'
       OnClick = MenuBookmarkDeleteClick
+    end
+  end
+  object RecentMenu: TTyPopupMenu
+    Left = 280
+    Top = 300
+    object MenuRecentOpen: TMenuItem
+      Caption = '打开'
+      OnClick = MenuRecentOpenClick
+    end
+    object MenuRecentRemove: TMenuItem
+      Caption = '从列表中移除…'
+      OnClick = MenuRecentRemoveClick
     end
   end
   object TocMenu: TTyPopupMenu

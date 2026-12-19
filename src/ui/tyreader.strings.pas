@@ -12,6 +12,7 @@ resourcestring
   rsTitleWithBook = '%s · TyReader';
   rsRecentRow = '%s · %d%% · %s';
   rsRecentFileMissing = '（文件不在了）';
+  rsRemoveBookConfirm = '从列表中移除“%s”？它的阅读位置和 %d 个书签都会删除，书的文件不受影响。';
   rsRecentEmpty = '把 txt 文件拖进来，或按 Ctrl+O 打开';
   rsLibraryCount = '书库里有 %d 本书';
   rsOpenDialogTitle = '打开书籍';
@@ -46,6 +47,7 @@ resourcestring
   rsSearchBadPattern = '正则写错了：%s';
   rsSearchMoreHits = '还有 %d 处没有列出，用“下一个”继续';
   rsSearchWrapped = '已回到开头继续';
+  rsSearchWrappedToEnd = '已回到末尾继续';
   rsHintFind = '查找 (Ctrl+F)';
   rsFindBoxHint = '查找';
   rsHintRegex = '正则表达式';

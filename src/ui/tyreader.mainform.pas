@@ -18,6 +18,8 @@ const
   MaxListedHits = 1000;   // rows of the search results list; the rest are reached with "next"
 
 type
+  TConfirmEvent = function(const AText: string): Boolean of object;
+
   TMainForm = class(TTyForm)
     WindowBar: TTyTitleBar;
     SettingsButton: TTyGlyphButton;
@@ -91,6 +93,9 @@ type
     MenuBookmarkGo: TMenuItem;
     MenuBookmarkRename: TMenuItem;
     MenuBookmarkDelete: TMenuItem;
+    RecentMenu: TTyPopupMenu;
+    MenuRecentOpen: TMenuItem;
+    MenuRecentRemove: TMenuItem;
     TocMenu: TTyPopupMenu;
     MenuTocRulesHere: TMenuItem;
     OpenDlg: TTyOpenDialog;
@@ -100,6 +105,7 @@ type
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
+    procedure FormActivate(Sender: TObject);
     procedure FormResize(Sender: TObject);
     procedure FormDropFiles(Sender: TObject; const FileNames: array of string);
     procedure actOpenExecute(Sender: TObject);
@@ -118,6 +124,10 @@ type
       var ScrollPos: Integer);
     procedure RecentListDblClick(Sender: TObject);
     procedure RecentListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure RecentListMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+      X, Y: Integer);
+    procedure MenuRecentOpenClick(Sender: TObject);
+    procedure MenuRecentRemoveClick(Sender: TObject);
     procedure SaveTimerTimer(Sender: TObject);
     procedure ClockTimerTimer(Sender: TObject);
     procedure StatusTimerTimer(Sender: TObject);
@@ -167,6 +177,8 @@ type
     FSearched: Boolean;           // FSearchedQuery / FSearchedRegex were searched for in this document
     FSearchedQuery: string;
     FSearchedRegex: Boolean;
+    FOnConfirm: TConfirmEvent;
+    FRecentRefreshes: Integer;
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -191,12 +203,12 @@ type
     procedure ClearSearch;
     procedure FillSearchList;
     procedure ShowCurrentHit;
-    procedure GoToHit(AIndex: Integer; AWrapped: Boolean);
+    procedure GoToHit(AIndex: Integer; AWrapped: Boolean; ABackward: Boolean = False);
     procedure GoToSearchRow(ARow: Integer);
     procedure ShowFindBar;
     function SearchChanged: Boolean;
     procedure UpdateReadTime;
-    procedure ShowReadingPage(AReading: Boolean);
+    procedure ShowReadingPage(AReading: Boolean; ARefresh: Boolean = True);
     procedure RefreshRecentList;
     procedure RefreshEncodingMenu;
     procedure UpdateModeButton;
@@ -204,6 +216,7 @@ type
     procedure FocusView;
     procedure OpenRecent(AIndex: Integer);
     procedure RemoveRecent(AIndex: Integer);
+    function Confirm(const AText: string): Boolean;
     procedure RestoreWindowPlacement;
     procedure StoreWindowPlacement;
     function PersistState: string;
@@ -261,6 +274,11 @@ type
     property Settings: TReaderSettings read FSettings;
     property View: TTyReaderView read FView;
     property Session: TReaderSession read FSession;
+    { Asked before a book is removed from the recent list; nil asks with a dialog. Tests set
+      it so that no dialog shows. }
+    property OnConfirm: TConfirmEvent read FOnConfirm write FOnConfirm;
+    { How many times the recent list was rebuilt. }
+    property RecentRefreshes: Integer read FRecentRefreshes;
   end;
 
 { How long a book has been read, for the status bar. }
@@ -378,13 +396,8 @@ begin
   ApplyLook(FSettings);
   AllowDropFiles := True;
   UpdateClock;
-  ShowReadingPage(False);
-  ShowIdleStatus;
-
-  // said once, here: what went wrong loading or saving
-  ShowNotice(LoadWarning(SettingsResult, FLibrary.LoadResult));
-  ReportLibraryState;
-  StoreSettings;
+  // the book to open is known before any page shows: the recent list is built only when
+  // that page is
   Book := StartupBookPath;
   if (Book = '') and FSettings.RestoreLastBook then
   begin
@@ -392,6 +405,13 @@ begin
     if Length(Last) > 0 then
       Book := Last[0].Path;
   end;
+  ShowReadingPage(False, Book = '');
+  ShowIdleStatus;
+
+  // said once, here: what went wrong loading or saving
+  ShowNotice(LoadWarning(SettingsResult, FLibrary.LoadResult));
+  ReportLibraryState;
+  StoreSettings;
   if Book <> '' then
     OpenBookFile(Book);   // a failure says why in the status line
 end;
@@ -418,6 +438,13 @@ end;
 procedure TMainForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
 begin
   ShowNotice(PersistState);
+end;
+
+{ Another copy may have moved a book on while this window was in the background. }
+procedure TMainForm.FormActivate(Sender: TObject);
+begin
+  if RecentList.Visible then
+    RefreshRecentList;
 end;
 
 procedure TMainForm.FormResize(Sender: TObject);
@@ -727,9 +754,9 @@ begin
   ShowNotice(WriteSettings);
 end;
 
-procedure TMainForm.ShowReadingPage(AReading: Boolean);
+procedure TMainForm.ShowReadingPage(AReading: Boolean; ARefresh: Boolean);
 begin
-  if not AReading then
+  if not AReading and ARefresh then
     RefreshRecentList;
   RecentTitle.Visible := not AReading;
   RecentList.Visible := not AReading;
@@ -1175,7 +1202,7 @@ end;
 
 { The view goes to hit AIndex and marks it; the bar shows where it is among the hits, the list
   selects its row. AWrapped: the search went round the end of the book to get there. }
-procedure TMainForm.GoToHit(AIndex: Integer; AWrapped: Boolean);
+procedure TMainForm.GoToHit(AIndex: Integer; AWrapped: Boolean; ABackward: Boolean);
 var
   Count: string;
 begin
@@ -1193,7 +1220,9 @@ begin
     SearchList.ItemIndex := AIndex
   else
     SearchList.ItemIndex := -1;
-  if AWrapped then
+  if AWrapped and ABackward then
+    ShowStatus(rsSearchWrappedToEnd)
+  else if AWrapped then
     ShowStatus(rsSearchWrapped);
 end;
 
@@ -1259,7 +1288,7 @@ begin
     Exit;
   From := FView.Position;
   Index := PrevHit(FHits, From);
-  GoToHit(Index, FHits[Index].Position >= From);
+  GoToHit(Index, FHits[Index].Position >= From, True);
 end;
 
 procedure TMainForm.CloseFindBar;
@@ -1296,7 +1325,9 @@ end;
 { F3: the next hit; with nothing found yet, the bar to search with. }
 procedure TMainForm.actFindNextExecute(Sender: TObject);
 begin
-  if Length(FHits) = 0 then
+  if FindBar.Visible and SearchChanged and (FindBox.Text <> '') then
+    RunSearch(FindBox.Text, RegexButton.Down)
+  else if Length(FHits) = 0 then
     ShowFindBar
   else
     FindNext;
@@ -1304,7 +1335,9 @@ end;
 
 procedure TMainForm.actFindPrevExecute(Sender: TObject);
 begin
-  if Length(FHits) = 0 then
+  if FindBar.Visible and SearchChanged and (FindBox.Text <> '') then
+    RunSearch(FindBox.Text, RegexButton.Down)
+  else if Length(FHits) = 0 then
     ShowFindBar
   else
     FindPrev;
@@ -1397,7 +1430,16 @@ var
   I, Percent: Integer;
   Rec: TBookRecord;
   Row, Day: string;
+  Selected: Integer;
 begin
+  // another copy may have moved a book on; an unreadable file leaves memory as it is
+  try
+    FLibrary.Reload;
+  except
+    on Exception do ;
+  end;
+  Inc(FRecentRefreshes);
+  Selected := RecentList.ItemIndex;
   FRecent := FLibrary.Recent(MaxRecent);
   RecentList.Items.BeginUpdate;
   try
@@ -1424,7 +1466,7 @@ begin
     RecentList.Items.EndUpdate;
   end;
   if Length(FRecent) > 0 then
-    RecentList.ItemIndex := 0
+    RecentList.ItemIndex := EnsureRange(Selected, 0, High(FRecent))
   else
     RecentList.ItemIndex := -1;
 end;
@@ -1480,6 +1522,8 @@ begin
   if (AIndex < 0) or (AIndex > High(FRecent)) then
     Exit;
   Rec := FRecent[AIndex];
+  if not Confirm(Format(rsRemoveBookConfirm, [Rec.Title, Length(FLibrary.Bookmarks(Rec))])) then
+    Exit;
   if FSession.Book = Rec then
     CloseBook;
   FRecent := nil;   // Remove frees the record
@@ -1495,6 +1539,14 @@ begin
   end;
   ReportLibraryState;
   ShowIdleStatus;
+end;
+
+function TMainForm.Confirm(const AText: string): Boolean;
+begin
+  if Assigned(FOnConfirm) then
+    Result := FOnConfirm(AText)
+  else
+    Result := TyMessageDlg(AText, mtConfirmation, [mbYes, mbNo], 0) = mrYes;
 end;
 
 procedure TMainForm.RecentListDblClick(Sender: TObject);
@@ -1513,6 +1565,25 @@ begin
     Exit;
   end;
   Key := 0;
+end;
+
+{ A right press selects the row under the pointer (the list does that for the left button
+  only), or none over empty space, so the menu acts on what the user pointed at. }
+procedure TMainForm.RecentListMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if Button = mbRight then
+    RecentList.ItemIndex := RecentList.ItemAtPos(Point(X, Y), True);
+end;
+
+procedure TMainForm.MenuRecentOpenClick(Sender: TObject);
+begin
+  OpenRecent(RecentList.ItemIndex);
+end;
+
+procedure TMainForm.MenuRecentRemoveClick(Sender: TObject);
+begin
+  RemoveRecent(RecentList.ItemIndex);
 end;
 
 procedure TMainForm.ViewMenuPopup(Sender: TObject);
