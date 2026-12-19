@@ -17,7 +17,8 @@ type
     T1, T2: TDateTime;
     Lib, L2: TLibrary;
     S: TReaderSession;
-    Err: string;
+    Err: string;            // SetTocPattern's: the regex engine's message
+    SErr: TSessionError;    // Open's and ChangeEncoding's
     procedure WriteFile(const AFileName: string; const AContent: RawByteString);
     procedure AppendFile(const AFileName: string; const AContent: RawByteString);
     procedure RemoveAll;
@@ -64,6 +65,9 @@ type
     procedure ReadingTimeAccumulates;
     procedure RelocateScalesAPlaceWithoutAnExcerpt;
     procedure StoredRuleThatFailsFallsBackToAutomatic;
+    procedure ImporterChaptersAreTheToc;
+    procedure FixedEncodingCannotBeChanged;
+    procedure SetTocPatternNeedsAnOpenBook;
   end;
 
 implementation
@@ -207,20 +211,20 @@ end;
 
 procedure TSessionTest.OpensAndRestores;
 begin
-  AssertTrue(S.Open(FA, T1, Err));
+  AssertTrue(S.Open(FA, T1, SErr));
   AssertTrue(S.Doc.Length > 0);
   AssertEquals(0, S.StartPos);
   S.NotePosition(10);
   S.Close;
   AssertFalse(S.IsOpen);
-  AssertTrue(S.Open(FA, T2, Err));
+  AssertTrue(S.Open(FA, T2, SErr));
   AssertEquals(10, S.StartPos);
 end;
 
 procedure TSessionTest.MissingFileFailsQuietly;
 begin
-  AssertFalse(S.Open(FDir + 'nope.txt', T1, Err));
-  AssertTrue(Err <> '');
+  AssertFalse(S.Open(FDir + 'nope.txt', T1, SErr));
+  AssertTrue('missing', SErr = seMissing);
   AssertFalse(S.IsOpen);
   AssertNull(S.Doc);
 end;
@@ -244,8 +248,8 @@ begin
       Probe.Free;
       Exit;
     end;
-    AssertFalse(S.Open(FA, T1, Err));
-    AssertTrue(Err <> '');
+    AssertFalse(S.Open(FA, T1, SErr));
+    AssertTrue('unreadable', SErr = seUnreadable);
     AssertFalse(S.IsOpen);
   finally
     Lock.Free;
@@ -254,15 +258,15 @@ end;
 
 procedure TSessionTest.EmptyFileOpens;
 begin
-  AssertTrue(S.Open(FEmpty, T1, Err));
+  AssertTrue(S.Open(FEmpty, T1, SErr));
   AssertEquals(0, S.Doc.Length);
 end;
 
 procedure TSessionTest.OpeningAnotherBookSavesTheFirst;
 begin
-  AssertTrue(S.Open(FA, T1, Err));
+  AssertTrue(S.Open(FA, T1, SErr));
   S.NotePosition(5);
-  AssertTrue(S.Open(FB, T2, Err));
+  AssertTrue(S.Open(FB, T2, SErr));
   AssertEquals(5, Lib.Recent(2)[1].Position);
   L2 := TLibrary.Create(FLibFile);
   // the open saves at once: the first book's place and the second book are in the file
@@ -272,7 +276,7 @@ end;
 
 procedure TSessionTest.FlushWritesTheLibrary;
 begin
-  AssertTrue(S.Open(FA, T1, Err));
+  AssertTrue(S.Open(FA, T1, SErr));
   S.NotePosition(7);
   S.Flush;
   L2 := TLibrary.Create(FLibFile);
@@ -286,7 +290,7 @@ begin
   B := Lib.OpenBook(F200, T1);
   B.Position := 50;
   B.TextLength := 100;
-  AssertTrue(S.Open(F200, T2, Err));
+  AssertTrue(S.Open(F200, T2, SErr));
   AssertEquals(100, S.StartPos);
 end;
 
@@ -297,7 +301,7 @@ var
   Stream: TFileStream;
   More: RawByteString;
 begin
-  AssertTrue(S.Open(F200, T1, Err));
+  AssertTrue(S.Open(F200, T1, SErr));
   S.NotePosition(100);
   S.Close;
   More := StringOfChar('y', 200);
@@ -308,7 +312,7 @@ begin
   finally
     Stream.Free;
   end;
-  AssertTrue(S.Open(F200, T2, Err));
+  AssertTrue(S.Open(F200, T2, SErr));
   AssertEquals('one record', 1, Lib.Count);
   AssertEquals('the place stays at 100: only text after it was added', 100, S.StartPos);
   S.Close;
@@ -323,13 +327,13 @@ procedure TSessionTest.OtherCopysLaterPlaceWinsOnReopen;
 var
   S2: TReaderSession;
 begin
-  AssertTrue(S.Open(F200, T1, Err));
+  AssertTrue(S.Open(F200, T1, SErr));
   S.NotePosition(50);
-  AssertTrue(S.Open(FB, T2, Err));
+  AssertTrue(S.Open(FB, T2, SErr));
   L2 := TLibrary.Create(FLibFile);
   S2 := TReaderSession.Create(L2);
   try
-    AssertTrue(S2.Open(F200, T2, Err));
+    AssertTrue(S2.Open(F200, T2, SErr));
     AssertEquals(50, S2.StartPos);
     S2.NotePosition(90);
     S2.Close;
@@ -338,7 +342,7 @@ begin
   end;
   S.NotePosition(5);
   S.Flush;               // copy 1's periodic save while it reads the other book
-  AssertTrue(S.Open(F200, T2 + 1, Err));
+  AssertTrue(S.Open(F200, T2 + 1, SErr));
   AssertEquals('where the other copy left it', 90, S.StartPos);
 end;
 
@@ -348,13 +352,13 @@ var
   S2: TReaderSession;
   L3: TLibrary;
 begin
-  AssertTrue(S.Open(F200, T1, Err));
+  AssertTrue(S.Open(F200, T1, SErr));
   S.NotePosition(50);
   S.Flush;
   L2 := TLibrary.Create(FLibFile);
   S2 := TReaderSession.Create(L2);
   try
-    AssertTrue(S2.Open(F200, T2, Err));
+    AssertTrue(S2.Open(F200, T2, SErr));
     S2.NotePosition(90);
     S2.Flush;
     S.Flush;             // copy 1 has not moved: nothing to store
@@ -374,28 +378,34 @@ end;
 
 procedure TSessionTest.ChangeEncodingReloadsAndRemembers;
 begin
-  AssertTrue(S.Open(FGbk, T1, Err));
+  AssertTrue(S.Open(FGbk, T1, SErr));
   AssertTrue(S.Doc.Text = UTF8Decode(cHans));
-  AssertTrue(S.ChangeEncoding(beBig5, Err));
+  AssertTrue(S.ChangeEncoding(beBig5, SErr));
   AssertEquals('big5', S.Book.Encoding);
   AssertTrue(S.Doc.Text <> UTF8Decode(cHans));
   S.Close;
-  AssertTrue(S.Open(FGbk, T2, Err));
+  AssertTrue(S.Open(FGbk, T2, SErr));
   AssertTrue(S.Doc.Text <> UTF8Decode(cHans));
-  AssertTrue(S.ChangeEncoding(beAuto, Err));
+  AssertTrue(S.ChangeEncoding(beAuto, SErr));
   AssertTrue(S.Doc.Text = UTF8Decode(cHans));
 end;
 
 procedure TSessionTest.ChangeEncodingNeedsAnOpenBook;
 begin
-  AssertFalse(S.ChangeEncoding(beGBK, Err));
+  AssertFalse('no book, no encodings', S.CanChangeEncoding);
+  AssertFalse(S.ChangeEncoding(beGBK, SErr));
+  AssertTrue(SErr = seNoBook);
+  AssertTrue(S.Open(FGbk, T1, SErr));
+  AssertTrue('a text file can be read in another', S.CanChangeEncoding);
+  S.Close;
+  AssertFalse('closed', S.CanChangeEncoding);
 end;
 
 procedure TSessionTest.CloseRaisesWhenSavingFailsAndKeepsDirty;
 var
   Raised: Boolean;
 begin
-  AssertTrue(S.Open(FA, T1, Err));
+  AssertTrue(S.Open(FA, T1, SErr));
   S.Flush;
   AssertFalse(Lib.Dirty);
   BreakSaving;
@@ -418,7 +428,7 @@ var
   Other: TReaderSession;
 begin
   Other := TReaderSession.Create(Lib);
-  AssertTrue(Other.Open(FA, T1, Err));
+  AssertTrue(Other.Open(FA, T1, SErr));
   Other.Flush;
   BreakSaving;
   Other.NotePosition(4);
@@ -428,7 +438,7 @@ end;
 
 procedure TSessionTest.UnreadableBookLeavesNoRecord;
 begin
-  AssertFalse(S.Open(FDir + 'nope.txt', T1, Err));
+  AssertFalse(S.Open(FDir + 'nope.txt', T1, SErr));
   AssertEquals(0, Lib.Count);
 end;
 
@@ -446,7 +456,7 @@ const
   cRuns = 3;
   cMinLines = 15;   // 600 px of 30 px lines with an 8 px gap at most per line: 15 lines fit for certain
 var
-  Dir, Path, Error: string;
+  Dir, Path: string;
   N, RunNo: Integer;
   T0, TLoad, TDoc, TPage, TOpen: QWord;
   Content: TBookContent;
@@ -479,7 +489,7 @@ begin
     begin
       // the stages one by one
       T0 := GetTickCount64;
-      AssertTrue(Error, LoadBook(Path, beAuto, Content, Error));
+      AssertTrue('load ' + cNames[N], LoadBook(Path, beAuto, Content) = leNone);
       TLoad := GetTickCount64 - T0;
       Doc := nil;
       Pager := nil;
@@ -499,7 +509,7 @@ begin
       AssertTrue(cNames[N] + ' fills the page', Length(Lines) >= cMinLines);
       // the whole path through the session
       T0 := GetTickCount64;
-      AssertTrue(Error, S.Open(Path, Now, Error));
+      AssertTrue('open ' + cNames[N], S.Open(Path, Now, SErr));
       Pager := TReaderPager.Create(S.Doc);
       try
         Pager.Configure(Params, Metrics, @WidthOfCodePoint);
@@ -536,12 +546,12 @@ var
   Doc: TTextDoc;
   Book: TBookRecord;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   Doc := S.Doc;
   Book := S.Book;
   S.NotePosition(1234);
-  AssertFalse(S.Open(FDir + 'nope.txt', T2, Err));
-  AssertTrue('the reason', Err <> '');
+  AssertFalse(S.Open(FDir + 'nope.txt', T2, SErr));
+  AssertTrue('the reason', SErr = seMissing);
   AssertTrue('the book stays open', S.IsOpen);
   AssertSame('the same book', Book, S.Book);
   AssertSame('the same document', Doc, S.Doc);
@@ -556,9 +566,9 @@ var
   Rec: TBookRecord;
   Lock: TFileStream;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   S.NotePosition(500);
-  AssertTrue(S.Open(FA, T2, Err));
+  AssertTrue(S.Open(FA, T2, SErr));
   Rec := RecordOf(Lib, FLong);
   AssertEquals(500, Rec.Position);
   AssertFalse(Lib.Dirty);
@@ -566,8 +576,8 @@ begin
   try
     if not LockIsEnforced(FLong) then
       Exit;   // nothing to test where the platform does not enforce the lock
-    AssertFalse(S.Open(FLong, T2 + 1, Err));
-    AssertTrue('the reason', Err <> '');
+    AssertFalse(S.Open(FLong, T2 + 1, SErr));
+    AssertTrue('the reason', SErr = seUnreadable);
   finally
     Lock.Free;
   end;
@@ -582,12 +592,13 @@ end;
 
 { An importer that always fails: a file the fingerprint can read but LoadBook cannot. }
 function FailingImporter(const AFileName: string; AEncoding: TBookEncoding;
-  out AContent: TBookContent; out AError: string): Boolean;
+  out AContent: TBookContent): TLoadError;
 begin
   AContent.Text := '';
   AContent.Encoding := AEncoding;
-  AError := 'cannot import ' + AFileName;
-  Result := False;
+  AContent.FixedEncoding := False;
+  AContent.Chapters := nil;
+  Result := leBadFormat;
 end;
 
 { Final review I1: Open's read of the library found it damaged and set it aside, then the
@@ -598,7 +609,7 @@ var
   Broken: string;
   Rec: TBookRecord;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   S.NotePosition(1234);
   AssertTrue(S.AddBookmark(3000, T1) <> '');
   S.Flush;
@@ -607,8 +618,12 @@ begin
   WriteFile(Broken, 'x');
   RegisterImporter('.fail', @FailingImporter);
   WriteFile(FLibFile, '{{{');
-  AssertFalse(S.Open(Broken, T2, Err));
-  AssertTrue('the reason', Err <> '');
+  try
+    AssertFalse(S.Open(Broken, T2, SErr));
+  finally
+    UnregisterImporter('.fail');
+  end;
+  AssertTrue('the reason', SErr = seBadFormat);
   AssertEquals('the damaged file was set aside', 1, Lib.SetAsideCount);
   AssertTrue('the book being read stays open', S.IsOpen);
   AssertTrue('the library is dirty', Lib.Dirty);
@@ -628,13 +643,13 @@ var
   Doc: TTextDoc;
   Start: Integer;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   S.NotePosition(1234);
   Doc := S.Doc;
   Start := S.StartPos;
   AssertTrue(DeleteFile(FLong));
-  AssertFalse(S.ChangeEncoding(beGBK, Err));
-  AssertTrue('the reason', Err <> '');
+  AssertFalse(S.ChangeEncoding(beGBK, SErr));
+  AssertTrue('the reason', SErr = seMissing);
   AssertSame('the same document', Doc, S.Doc);
   AssertEquals('the encoding', 'auto', S.Book.Encoding);
   AssertEquals(Start, S.StartPos);
@@ -646,7 +661,7 @@ procedure TSessionTest.OpenWhenSavingThePreviousFails;
 var
   Lock: TFileStream;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   S.Flush;
   S.NotePosition(1234);
   Lock := TFileStream.Create(FLibFile, fmOpenReadWrite or fmShareExclusive);
@@ -654,7 +669,7 @@ begin
     // nothing to test here where the platform does not enforce the lock
     if LockIsEnforced(FLibFile) then
     begin
-      AssertTrue('opens although the library cannot be read', S.Open(FA, T2, Err));
+      AssertTrue('opens although the library cannot be read', S.Open(FA, T2, SErr));
       AssertEquals(FA, S.Book.Path);
       AssertEquals('the first book''s place stays in memory', 1234,
         RecordOf(Lib, FLong).Position);
@@ -666,14 +681,14 @@ begin
   // a save that raises does not stop the open either
   BreakSaving;
   S.NotePosition(3);
-  AssertTrue('opens although the save raises', S.Open(FB, T2 + 1, Err));
+  AssertTrue('opens although the save raises', S.Open(FB, T2 + 1, SErr));
   AssertEquals(FB, S.Book.Path);
   AssertTrue(Lib.Dirty);
 end;
 
 procedure TSessionTest.OpenSavesAtOnce;
 begin
-  AssertTrue(S.Open(FA, T1, Err));
+  AssertTrue(S.Open(FA, T1, SErr));
   AssertFalse(Lib.Dirty);
   L2 := TLibrary.Create(FLibFile);
   AssertEquals(1, L2.Count);
@@ -687,7 +702,7 @@ var
   L3: TLibrary;
   Marks: TBookmarks;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   S.NotePosition(100);
   S.Flush;
   L2 := TLibrary.Create(FLibFile);
@@ -712,9 +727,9 @@ end;
 
 procedure TSessionTest.OpeningTheSameBookAgainKeepsThePlace;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   S.NotePosition(1234);
-  AssertTrue(S.Open(FLong, T2, Err));
+  AssertTrue(S.Open(FLong, T2, SErr));
   AssertEquals(1234, S.StartPos);
   AssertEquals(1, Lib.Count);
 end;
@@ -726,7 +741,7 @@ begin
   Path := FDir + 'toc.txt';
   WriteFile(Path, cTocBook);
   AssertEquals('no book, no TOC', 0, Length(S.Toc));
-  AssertTrue(S.Open(Path, T1, Err));
+  AssertTrue(S.Open(Path, T1, SErr));
   AssertEquals(3, Length(S.Toc));
   AssertEquals(0, S.Toc[0].Position);
   AssertTrue(S.Toc[2].Title = UTF8Decode('第三章 结尾'));
@@ -741,14 +756,14 @@ var
 begin
   Path := FDir + 'parts.txt';
   WriteFile(Path, cPartBook);
-  AssertTrue(S.Open(Path, T1, Err));
+  AssertTrue(S.Open(Path, T1, SErr));
   AssertEquals('automatic: the chapters', 3, Length(S.Toc));
   AssertTrue(S.SetTocPattern('^Part', Err));
   AssertEquals(2, Length(S.Toc));
   AssertEquals('^Part', S.Book.TocPattern);
-  AssertTrue(S.Open(FA, T2, Err));
+  AssertTrue(S.Open(FA, T2, SErr));
   AssertEquals('another book: automatic', 0, Length(S.Toc));
-  AssertTrue(S.Open(Path, T2 + 1, Err));
+  AssertTrue(S.Open(Path, T2 + 1, SErr));
   AssertEquals('the book''s rule is in force', 2, Length(S.Toc));
   AssertTrue(S.Toc[1].Title = 'Part Two');
   AssertFalse(S.SetTocPattern('(', Err));
@@ -768,7 +783,7 @@ var
 begin
   Path := FDir + 'toc.txt';
   WriteFile(Path, cTocBook);   // every line holds characters above U+00FF: run there
-  AssertTrue(S.Open(Path, T1, Err));
+  AssertTrue(S.Open(Path, T1, SErr));
   Before := Copy(S.Toc);
   AssertEquals(3, Length(Before));
   AssertFalse(Lib.Dirty);
@@ -788,12 +803,12 @@ procedure TSessionTest.AppendedTextKeepsThePlaceAndBookmarks;
 var
   Marks: TBookmarks;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   S.NotePosition(1000);
   AssertTrue(S.AddBookmark(3000, T1) <> '');
   S.Close;
   AppendFile(FLong, Filler('v', cLongChars));
-  AssertTrue(S.Open(FLong, T2, Err));
+  AssertTrue(S.Open(FLong, T2, SErr));
   AssertEquals(2 * cLongChars, S.Doc.Length);
   AssertEquals('the place', 1000, S.StartPos);
   Marks := S.Bookmarks;
@@ -804,11 +819,11 @@ end;
 { Ruling R3: the duplicate check sees the bookmarks where the user sees them. }
 procedure TSessionTest.AppendedTextAddsNoDuplicateBookmark;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   AssertTrue(S.AddBookmark(3000, T1) <> '');
   S.Close;
   AppendFile(FLong, Filler('v', cLongChars));
-  AssertTrue(S.Open(FLong, T2, Err));
+  AssertTrue(S.Open(FLong, T2, SErr));
   AssertEquals('one is already there', '', S.AddBookmark(3000, T2));
   AssertEquals(1, Length(S.Bookmarks));
 end;
@@ -816,11 +831,11 @@ end;
 { Ruling R5a: a bookmark relocated by its excerpt leaves no phantom at its scaled place. }
 procedure TSessionTest.AppendedTextAllowsABookmarkAtTheScaledPlace;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   AssertTrue(S.AddBookmark(3000, T1) <> '');
   S.Close;
   AppendFile(FLong, Filler('v', cLongChars));
-  AssertTrue(S.Open(FLong, T2, Err));
+  AssertTrue(S.Open(FLong, T2, SErr));
   AssertEquals('where it was', 3000, S.Bookmarks[0].Position);
   AssertTrue('the scaled place is free', S.AddBookmark(6000, T2) <> '');
   AssertEquals(2, Length(S.Bookmarks));
@@ -836,22 +851,22 @@ var
 begin
   Path := FDir + 'near.txt';
   WriteFile(Path, cHans + cHans + cHans);
-  AssertTrue(S.Open(Path, T1, Err));
+  AssertTrue(S.Open(Path, T1, SErr));
   Place := S.Doc.Length - 10;
   S.NotePosition(Place);
   S.Close;
   AppendFile(Path, cHans + cHans + cHans);
-  AssertTrue(S.Open(Path, T2, Err));
+  AssertTrue(S.Open(Path, T2, SErr));
   AssertEquals(Place, S.StartPos);
 end;
 
 procedure TSessionTest.ChangedTextScalesThePlace;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   S.NotePosition(1000);
   S.Close;
   WriteFile(FLong, Filler('z', 2 * cLongChars));
-  AssertTrue(S.Open(FLong, T2, Err));
+  AssertTrue(S.Open(FLong, T2, SErr));
   AssertEquals(1, Lib.Count);
   AssertEquals(2000, S.StartPos);
 end;
@@ -865,7 +880,7 @@ var
 begin
   Path := FDir + 'paras.txt';
   WriteFile(Path, cParaBook);
-  AssertTrue(S.Open(Path, T1, Err));
+  AssertTrue(S.Open(Path, T1, SErr));
   Place := S.Doc.ParaStart(1);
   Id := S.AddBookmark(Place, T1);
   AssertTrue(Id <> '');
@@ -882,7 +897,7 @@ end;
 
 procedure TSessionTest.ReadingTimeAccumulates;
 begin
-  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.Open(FLong, T1, SErr));
   S.AddReadingTime(1);
   S.AddReadingTime(1);
   S.AddReadingTime(1);
@@ -890,7 +905,7 @@ begin
   S.Flush;
   S.Close;
   AssertEquals('no book, no time', 0, S.ReadSeconds);
-  AssertTrue(S.Open(FLong, T2, Err));
+  AssertTrue(S.Open(FLong, T2, SErr));
   AssertEquals('kept across reopen', 3, S.ReadSeconds);
   L2 := TLibrary.Create(FLibFile);
   AssertEquals('and in the file', 3, RecordOf(L2, FLong).ReadSeconds);
@@ -932,14 +947,101 @@ begin
   WriteFile(Path, cTocBook);
   B := Lib.OpenBook(Path, T1);
   Lib.SetTocPattern(B, '(');
-  AssertTrue(S.Open(Path, T2, Err));
+  AssertTrue(S.Open(Path, T2, SErr));
   AssertEquals('the automatic chapters', 3, Length(S.Toc));
   AssertTrue(S.Toc[2].Title = UTF8Decode('第三章 结尾'));
   S.Close;
   Lib.SetTocPattern(RecordOf(Lib, Path), UTF8Encode(LoopStackPattern));
-  AssertTrue(S.Open(Path, T2 + 1, Err));
+  AssertTrue(S.Open(Path, T2 + 1, SErr));
   AssertEquals('automatic again', 3, Length(S.Toc));
   AssertTrue(S.Toc[0].Title = UTF8Decode('第一章 开始'));
+end;
+
+{ An importer with chapters of its own and a fixed encoding, as UMD and EPUB have: the text is
+  cPartBook, normalized; its chapters are the two parts, under names of their own. }
+function ChapterImporter(const AFileName: string; AEncoding: TBookEncoding;
+  out AContent: TBookContent): TLoadError;
+begin
+  AContent.Text := NormalizeText(UTF8Decode(cPartBook));
+  AContent.Encoding := beUTF16LE;
+  AContent.FixedEncoding := True;
+  SetLength(AContent.Chapters, 2);
+  AContent.Chapters[0].Title := 'One';
+  AContent.Chapters[0].Position := 0;
+  AContent.Chapters[1].Title := 'Two';
+  AContent.Chapters[1].Position := Pos(UnicodeString('Part Two'), AContent.Text) - 1;
+  Result := leNone;
+end;
+
+procedure TSessionTest.ImporterChaptersAreTheToc;
+var
+  Path: string;
+
+  procedure CheckOwnChapters(const AMsg: string);
+  begin
+    AssertEquals(AMsg, 2, Length(S.Toc));
+    AssertTrue(AMsg, S.Toc[0].Title = 'One');
+    AssertEquals(AMsg, 0, S.Toc[0].Position);
+    AssertTrue(AMsg, S.Toc[1].Title = 'Two');
+    AssertEquals(AMsg, Pos(UnicodeString('Part Two'), S.Doc.Text) - 1, S.Toc[1].Position);
+    AssertFalse(AMsg, S.TocTruncated);
+  end;
+
+begin
+  Path := FDir + 'own.chap';
+  WriteFile(Path, 'x');
+  RegisterImporter('.chap', @ChapterImporter);
+  try
+    AssertTrue(S.Open(Path, T1, SErr));
+    CheckOwnChapters('no rule: the importer''s chapters');
+    AssertTrue(S.SetTocPattern('^第', Err));
+    AssertEquals('a rule: its chapters', 3, Length(S.Toc));
+    AssertTrue(S.Toc[2].Title = UTF8Decode('第三章 丙'));
+    S.Close;
+    AssertTrue(S.Open(Path, T2, SErr));
+    AssertEquals('the rule is kept', 3, Length(S.Toc));
+    AssertTrue(S.SetTocPattern('', Err));
+    CheckOwnChapters('the rule cleared: the importer''s chapters again');
+    AssertEquals('', S.Book.TocPattern);
+    AssertTrue(S.Open(FA, T2, SErr));
+    AssertEquals('a text file: automatic', 0, Length(S.Toc));
+    // a stored rule that fails
+    Lib.SetTocPattern(RecordOf(Lib, Path), '(');
+    AssertTrue(S.Open(Path, T2 + 1, SErr));
+    CheckOwnChapters('a stored rule that fails: the importer''s chapters');
+  finally
+    UnregisterImporter('.chap');
+  end;
+end;
+
+procedure TSessionTest.FixedEncodingCannotBeChanged;
+var
+  Path: string;
+  Doc: TTextDoc;
+begin
+  Path := FDir + 'own.chap';
+  WriteFile(Path, 'x');
+  RegisterImporter('.chap', @ChapterImporter);
+  try
+    AssertTrue(S.Open(Path, T1, SErr));
+    AssertFalse('the format fixes the encoding', S.CanChangeEncoding);
+    Doc := S.Doc;
+    AssertFalse(S.ChangeEncoding(beGBK, SErr));
+    AssertTrue(SErr = seBadFormat);
+    AssertSame('the same document', Doc, S.Doc);
+    AssertEquals('the encoding is not stored', 'auto', S.Book.Encoding);
+    AssertTrue(S.Open(FGbk, T2, SErr));
+    AssertTrue('a text file again', S.CanChangeEncoding);
+  finally
+    UnregisterImporter('.chap');
+  end;
+end;
+
+procedure TSessionTest.SetTocPatternNeedsAnOpenBook;
+begin
+  Err := 'x';
+  AssertFalse(S.SetTocPattern('^Part', Err));
+  AssertEquals('no message of its own', '', Err);
 end;
 
 initialization

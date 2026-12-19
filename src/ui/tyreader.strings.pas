@@ -45,7 +45,14 @@ resourcestring
   rsRecentEmptyNoKey = '把 txt 文件拖进来，或点标题栏上的打开按钮';
   rsLibraryCount = '书库里有 %d 本书';
   rsOpenDialogTitle = '打开书籍';
+  rsBookFilter = '电子书 (*.txt;*.umd;*.epub)|*.txt;*.umd;*.epub|文本文件 (*.txt)|*.txt|' +
+    'UMD 电子书 (*.umd)|*.umd|EPUB 电子书 (*.epub)|*.epub|所有文件 (*.*)|*.*';
   rsOpenFailed = '打不开这本书：%s';   // %s: what went wrong (out of memory on a very large file)
+  // %s: the file's name
+  rsFileMissing = '文件不存在：%s';
+  rsFileUnreadable = '无法读取文件：%s';
+  rsFileBadFormat = '文件格式不对或已损坏：%s';
+  rsNoBookOpen = '没有打开的书。';
   rsHintWithShortcut = '%s (%s)';   // a button's hint, its command's first shortcut
   rsHintOpen = '打开书籍';
   rsHintSettings = '设置';

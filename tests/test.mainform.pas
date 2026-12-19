@@ -10,7 +10,7 @@ uses
   fpcunit, testregistry,
   tyControls.Controller, tyControls.Base, tyControls.Form, tyControls.ScrollBar, tyControls.ListBox,
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
-  tyreader.commands, tyreader.view, tyreader.copyform,
+  tyreader.commands, tyreader.view, tyreader.copyform, tyreader.encoding, tyreader.formats, tyreader.session,
   test.view, test.support;
 
 type
@@ -185,6 +185,9 @@ type
     procedure CloseDoesNotWaitTwice;
     procedure SkippedSaveKeepsTheDismissedNotice;
     procedure SaveAsOffersANameOfItsOwn;
+    procedure BadFormatBookSaysSo;
+    procedure OpenDialogListsEveryFormat;
+    procedure FixedEncodingBookHasNoEncodingMenu;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -392,7 +395,8 @@ procedure TMainFormTest.MissingBookStaysOnTheRecentPage;
 begin
   AssertFalse(F.OpenBookFile(FDir + 'nope.txt'));
   AssertTrue(F.RecentList.Visible);
-  AssertTrue(F.StatusLabel.Caption <> '');
+  AssertEquals('the reason, with the file', Format(rsFileMissing, ['nope.txt']),
+    F.StatusLabel.Caption);
   AssertFalse(F.View.HasDoc);
 end;
 
@@ -622,7 +626,7 @@ end;
 { A failed open leaves the book being read on screen, at its place. }
 procedure TMainFormTest.FailedOpenKeepsTheBookOnScreen;
 var
-  Error: string;
+  Error: TSessionError;
 begin
   AssertTrue(F.OpenBookFile(FBook));
   F.View.GotoPos(5000);
@@ -634,8 +638,10 @@ begin
   AssertEquals('the caption still names the book', 'book · TyReader', F.Caption);
   // a failed open changes nothing, so asking again gives the same reason
   AssertFalse(F.Session.Open(ExpandFileName(FDir), Now, Error));
-  AssertTrue(Error <> '');
-  AssertEquals('the status is the reason', Error, F.StatusLabel.Caption);
+  AssertTrue('no file by that name', Error = seMissing);
+  AssertEquals('the status is the reason',
+    Format(rsFileMissing, [ExtractFileName(ExcludeTrailingPathDelimiter(FDir))]),
+    F.StatusLabel.Caption);
 end;
 
 procedure TMainFormTest.DestroyStopsTimersFirst;
@@ -3291,7 +3297,7 @@ type
     it as offered, with no dialog. }
   TProbedMainForm = class(TMainForm)
   protected
-    function OpenInSession(const APath: string; out AError: string): Boolean; override;
+    function OpenInSession(const APath: string; out AError: TSessionError): Boolean; override;
     function FindHits(const AQuery: UnicodeString; ARegex: Boolean; out AHits: TSearchHits;
       out ATruncated: Boolean; out AError: string): Boolean; override;
     function ChooseSaveFile(var AFileName: string): Boolean; override;
@@ -3303,7 +3309,7 @@ type
     SaveAnswer: Boolean;
   end;
 
-function TProbedMainForm.OpenInSession(const APath: string; out AError: string): Boolean;
+function TProbedMainForm.OpenInSession(const APath: string; out AError: TSessionError): Boolean;
 begin
   if RaiseOnOpen then
     raise Exception.Create(ProbeFailure);
@@ -3950,6 +3956,75 @@ begin
   F.actSaveAs.Execute;
   AssertTrue('written there', FileExists(FDir + 'book-UTF8.txt'));
   AssertEquals('the book''s own file is untouched', BookText(300), ReadFileToString(FBook));
+end;
+
+{ A format whose importer finds every file damaged. }
+function BadFormatImporter(const AFileName: string; AEncoding: TBookEncoding;
+  out AContent: TBookContent): TLoadError;
+begin
+  AContent.Text := '';
+  AContent.Encoding := AEncoding;
+  AContent.FixedEncoding := False;
+  AContent.Chapters := nil;
+  Result := leBadFormat;
+end;
+
+{ A format that fixes its encoding, as UMD and EPUB do. }
+function FixedEncodingImporter(const AFileName: string; AEncoding: TBookEncoding;
+  out AContent: TBookContent): TLoadError;
+begin
+  AContent.Text := UTF8Decode(BookText(50));
+  AContent.Encoding := beUTF8;
+  AContent.FixedEncoding := True;
+  AContent.Chapters := nil;
+  Result := leNone;
+end;
+
+{ Phase-1 M8: the session says what kind of failure it was; the window chooses the words. }
+procedure TMainFormTest.BadFormatBookSaysSo;
+begin
+  WriteFile(FDir + 'broken.bad', 'x');
+  RegisterImporter('.bad', @BadFormatImporter);
+  try
+    AssertFalse(F.OpenBookFile(FDir + 'broken.bad'));
+  finally
+    UnregisterImporter('.bad');
+  end;
+  AssertEquals(Format(rsFileBadFormat, ['broken.bad']), F.StatusLabel.Caption);
+  AssertTrue('still on the recent page', F.RecentList.Visible);
+  AssertEquals('its file is there', 0, Pos(rsRecentFileMissing, F.RecentList.Items[0]));
+end;
+
+procedure TMainFormTest.OpenDialogListsEveryFormat;
+var
+  Exts: TStringArray;
+  I: Integer;
+begin
+  AssertEquals(rsBookFilter, F.OpenDlg.Filter);
+  Exts := BookExtensions;
+  AssertTrue(Length(Exts) > 0);
+  for I := 0 to High(Exts) do
+    AssertTrue(Exts[I] + ' is offered', (Pos('*' + Exts[I] + ';', rsBookFilter) > 0) or
+      (Pos('*' + Exts[I] + '|', rsBookFilter) > 0));
+end;
+
+procedure TMainFormTest.FixedEncodingBookHasNoEncodingMenu;
+begin
+  WriteFile(FDir + 'fixed.fix', 'x');
+  RegisterImporter('.fix', @FixedEncodingImporter);
+  try
+    AssertTrue(F.OpenBookFile(FDir + 'fixed.fix'));
+    F.ViewMenu.OnPopup(F.ViewMenu);
+    AssertFalse('the format fixes the encoding', F.EncodingMenu.Enabled);
+    F.EncGBK.Click;   // reached anyway: nothing happens
+    AssertEquals('auto', F.Session.Book.Encoding);
+    AssertTrue('the book is still shown', F.View.HasDoc);
+    AssertTrue(F.OpenBookFile(FBook));
+    F.ViewMenu.OnPopup(F.ViewMenu);
+    AssertTrue('a text file', F.EncodingMenu.Enabled);
+  finally
+    UnregisterImporter('.fix');
+  end;
 end;
 
 initialization

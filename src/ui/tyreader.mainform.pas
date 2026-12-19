@@ -342,7 +342,7 @@ type
     function CreateCopyPageDialog: TCopyPageForm;
     { The open OpenBookFile asks the session for (APath absolute), at the time now. Virtual so
       that a test can make it raise, as an open out of memory does. }
-    function OpenInSession(const APath: string; out AError: string): Boolean; virtual;
+    function OpenInSession(const APath: string; out AError: TSessionError): Boolean; virtual;
     { The search RunSearch runs in the open document, under the hourglass (FindAll). Virtual
       so that a test can see the pointer while it runs. }
     function FindHits(const AQuery: UnicodeString; ARegex: Boolean; out AHits: TSearchHits;
@@ -486,10 +486,26 @@ implementation
 uses
   Clipbrd,
   tyControls.Controller,
-  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.textdoc,
+  tyreader.paths, tyreader.encoding, tyreader.toc, tyreader.textdoc,
   tyreader.strings;
 
 {$R *.lfm}
+
+{ The words for a session's failure on the file at APath: its kind, and the file's name. }
+function SessionErrorText(AError: TSessionError; const APath: string): string;
+var
+  Name: string;
+begin
+  Name := ExtractFileName(ExcludeTrailingPathDelimiter(APath));
+  case AError of
+    seMissing: Result := Format(rsFileMissing, [Name]);
+    seUnreadable: Result := Format(rsFileUnreadable, [Name]);
+    seBadFormat: Result := Format(rsFileBadFormat, [Name]);
+    seNoBook: Result := rsNoBookOpen;
+  else
+    Result := '';
+  end;
+end;
 
 const
   ProgressScale = 10000;
@@ -586,7 +602,7 @@ begin
   FView.OnMouseUp := @ViewMouseUp;
   FView.OnAutoTurnStopped := @ViewAutoTurnStopped;
 
-  OpenDlg.Filter := BookFileFilter;
+  OpenDlg.Filter := rsBookFilter;
   OpenDlg.Title := rsOpenDialogTitle;
   SaveDlg.Filter := rsSaveAsFilter;
   SaveDlg.Title := rsSaveAsTitle;
@@ -696,6 +712,7 @@ end;
 function TMainForm.OpenBookFile(const APath: string): Boolean;
 var
   Error, Path: string;
+  Kind: TSessionError;
   Place: Integer;
   Shown: TTextDoc;
 begin
@@ -707,7 +724,8 @@ begin
   Place := FView.Position;
   FView.SetDoc(nil, 0);
   try
-    Result := OpenInSession(Path, Error);
+    Result := OpenInSession(Path, Kind);
+    Error := SessionErrorText(Kind, Path);
   except
     // out of memory on a very large file: a failure like the ones the session reports, so the
     // page is never left blank
@@ -755,7 +773,7 @@ begin
   end;
 end;
 
-function TMainForm.OpenInSession(const APath: string; out AError: string): Boolean;
+function TMainForm.OpenInSession(const APath: string; out AError: TSessionError): Boolean;
 begin
   Result := FSession.Open(APath, Now, AError);
 end;
@@ -1896,7 +1914,8 @@ var
   I: Integer;
   Current: TBookEncoding;
 begin
-  EncodingMenu.Enabled := FSession.IsOpen;
+  // a format that fixes its encoding (UMD, EPUB) leaves the whole menu off
+  EncodingMenu.Enabled := FSession.CanChangeEncoding;
   if not FSession.IsOpen then
     Exit;
   Current := NameToEncoding(FSession.Book.Encoding);
@@ -2029,10 +2048,10 @@ end;
 
 procedure TMainForm.EncodingClick(Sender: TObject);
 var
-  Error: string;
+  Error: TSessionError;
   Place: Integer;
 begin
-  if not FSession.IsOpen then
+  if not FSession.CanChangeEncoding then
     Exit;
   // the session frees the current document on success: the view lets go of it first
   Place := FView.Position;
@@ -2048,7 +2067,7 @@ begin
   begin
     FView.SetDoc(FSession.Doc, Place);
     ShowCurrentHit;
-    ShowStatus(Error);
+    ShowStatus(SessionErrorText(Error, FSession.Book.Path));
   end;
   RefreshEncodingMenu;
   UpdateAutoTurnButton;   // a new document stopped auto turning

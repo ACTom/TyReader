@@ -35,6 +35,11 @@ type
     procedure MostlyDamagedIsNotUtf8;
     procedure Utf8DecodeIsFastAndTolerant;
     procedure Utf8AboveTheBmpBecomesASurrogatePair;
+    procedure Utf8ValidityIsStrict;
+    procedure Utf8EndingInACutSequenceStaysUtf8;
+    procedure Utf8DamageThresholdBoundary;
+    procedure DoubleByteSampleCutMidCharacter;
+    procedure NoLeadByteKeepsFollowingAscii;
   end;
 
 implementation
@@ -220,25 +225,39 @@ begin
   AssertTrue(DecodeBytes(Raw([$81, Ord('1'), Ord('2')]), beGBK, Used) = #$FFFD'12');
 end;
 
-procedure TEncodingTest.UnmappedPairBecomesOneReplacementChar;
+{ The first pair of lead $81..$FE and a trail in ATrails that LazUtils does not map, followed
+  by AZhong (the encoding's bytes of U+4E2D): one U+FFFD, then the character. GBK maps every
+  trail $40..$FE (its private-use fallbacks), so its unmapped pairs have the trail $FF. }
+procedure CheckUnmappedPair(AEncoding: TBookEncoding; AGbk: Boolean; ATrails: TSysCharSet;
+  const AZhong: RawByteString);
 var
   L, T: Integer;
   Pair: RawByteString;
+  Old: string;
+  Mine: UnicodeString;
   Used: TBookEncoding;
 begin
-  for L := $80 to $FF do
-    for T := $40 to $FE do
+  for L := $81 to $FE do
+    for T := $40 to $FF do
     begin
-      if T = $7F then Continue;
+      if not (Chr(T) in ATrails) then Continue;
       Pair := Raw([L, T]);
-      if CP936ToUTF8(Pair) = '' then
+      if AGbk then Old := CP936ToUTF8(Pair) else Old := CP950ToUTF8(Pair);
+      if Old = '' then
       begin
-        AssertTrue(Format('%.2x%.2x', [L, T]),
-          DecodeBytes(Pair + Raw([$D6, $D0]), beGBK, Used) = #$FFFD#$4E2D);
+        Mine := DecodeBytes(Pair + AZhong, AEncoding, Used);
+        TAssert.AssertTrue(Format('%s pair %.2x%.2x gave %s',
+          [EncodingToName(AEncoding), L, T, HexOf(Mine)]), Mine = #$FFFD#$4E2D);
         Exit;
       end;
     end;
-  Fail('no unmapped GBK pair found');
+  TAssert.Fail('no unmapped ' + EncodingToName(AEncoding) + ' pair found');
+end;
+
+procedure TEncodingTest.UnmappedPairBecomesOneReplacementChar;
+begin
+  CheckUnmappedPair(beGBK, True, [#$40..#$7E, #$80..#$FF], Raw([$D6, $D0]));
+  CheckUnmappedPair(beBig5, False, [#$40..#$7E, #$A1..#$FE], Raw([$A4, $A4]));
 end;
 
 procedure TEncodingTest.LargeGbkDecodesFast;
@@ -398,6 +417,144 @@ begin
   // U+20000, then a lead byte cut short by ASCII
   AssertTrue(DecodeBytes(Raw([$F0, $A0, $80, $80, Ord('a'), $E4, $B8, Ord('b')]), beUTF8, Used)
     = #$D840#$DC00'a'#$FFFD'b');
+end;
+
+{ Ledger L50: overlong forms, surrogates and code points above U+10FFFF are no UTF-8. Each
+  damaged sequence becomes one U+FFFD between its neighbours, and a text holding nothing
+  else is not taken for UTF-8; the edges of the valid ranges decode. }
+procedure TEncodingTest.Utf8ValidityIsStrict;
+type
+  TSeq = array[0..3] of Integer;   // -1 = unused
+const
+  Bad: array[0..7] of TSeq = (
+    ($C0, $80, -1, -1),            // overlong U+0000
+    ($C1, $BF, -1, -1),            // overlong U+007F
+    ($E0, $80, $80, -1),           // overlong, three bytes
+    ($F0, $80, $80, $80),          // overlong, four bytes
+    ($ED, $A0, $80, -1),           // U+D800, a surrogate
+    ($ED, $BF, $BF, -1),           // U+DFFF
+    ($F4, $90, $80, $80),          // U+110000
+    ($F5, $80, $80, $80));         // no lead byte at all
+  Good: array[0..5] of TSeq = (
+    ($C2, $80, -1, -1),            // U+0080
+    ($E0, $A0, $80, -1),           // U+0800
+    ($ED, $9F, $BF, -1),           // U+D7FF
+    ($EE, $80, $80, -1),           // U+E000
+    ($F0, $90, $80, $80),          // U+10000
+    ($F4, $8F, $BF, $BF));         // U+10FFFF
+  GoodText: array[0..5] of UnicodeString = (
+    #$0080, #$0800, #$D7FF, #$E000, #$D800#$DC00, #$DBFF#$DFFF);
+
+  function Bytes(const ASeq: TSeq): RawByteString;
+  var
+    I, N: Integer;
+  begin
+    N := 0;
+    while (N < 4) and (ASeq[N] >= 0) do
+      Inc(N);
+    SetLength(Result, N + 2);
+    Result[1] := 'a';
+    for I := 0 to N - 1 do
+      Result[I + 2] := Chr(ASeq[I]);
+    Result[N + 2] := 'b';
+    SetCodePage(Result, CP_NONE, False);
+  end;
+
+var
+  I: Integer;
+  U: UnicodeString;
+  Used: TBookEncoding;
+begin
+  for I := 0 to High(Bad) do
+  begin
+    U := DecodeBytes(Bytes(Bad[I]), beUTF8, Used);
+    AssertTrue(Format('bad %d decodes as %s', [I, HexOf(U)]), U = 'a'#$FFFD'b');
+    AssertFalse(Format('bad %d is no UTF-8', [I]), DetectEncoding(Bytes(Bad[I])) = beUTF8);
+  end;
+  for I := 0 to High(Good) do
+  begin
+    U := DecodeBytes(Bytes(Good[I]), beUTF8, Used);
+    AssertTrue(Format('good %d decodes as %s', [I, HexOf(U)]), U = 'a' + GoodText[I] + 'b');
+    AssertTrue(Format('good %d is UTF-8', [I]), DetectEncoding(Bytes(Good[I])) = beUTF8);
+  end;
+end;
+
+{ Ledger L53: a whole file (not a cut sample) whose last character is cut short. }
+procedure TEncodingTest.Utf8EndingInACutSequenceStaysUtf8;
+var
+  B: RawByteString;
+  Expected, U: UnicodeString;
+  Used: TBookEncoding;
+  I: Integer;
+begin
+  B := Utf8Book(100) + Raw([$E4, $B8]);
+  Expected := '';
+  for I := 1 to 100 do
+    Expected := Expected + UTF8Decode(cHans + #13#10);
+  AssertTrue('detected ' + EncodingToName(DetectEncoding(B)), DetectEncoding(B) = beUTF8);
+  U := DecodeBytes(B, beAuto, Used);
+  AssertTrue(Used = beUTF8);
+  AssertTrue('the text, then one replacement character', U = Expected + #$FFFD);
+end;
+
+{ Ledger L53: one damaged run is rare enough among 1000 valid characters, not among 999. }
+procedure TEncodingTest.Utf8DamageThresholdBoundary;
+
+  function Text(AValid: Integer): RawByteString;
+  var
+    I: Integer;
+  begin
+    SetLength(Result, AValid * 3 + 3);
+    for I := 0 to AValid - 1 do
+      Move(cZhong[1], Result[I * 3 + 1], 3);
+    Result[AValid * 3 + 1] := 'a';
+    Result[AValid * 3 + 2] := #$FF;
+    Result[AValid * 3 + 3] := 'a';
+    SetCodePage(Result, CP_NONE, False);
+  end;
+
+begin
+  AssertTrue('1000 to 1', DetectEncoding(Text(1000)) = beUTF8);
+  AssertFalse('999 to 1', DetectEncoding(Text(999)) = beUTF8);
+end;
+
+{ Ledger L53: the 64 KB the GBK/Big5 score reads ends on a lead byte. }
+procedure TEncodingTest.DoubleByteSampleCutMidCharacter;
+
+  function CutAt64K(const APiece: RawByteString): RawByteString;
+  var
+    I, Count: Integer;
+  begin
+    // every character takes two bytes: after one ASCII byte, the leads sit at even places
+    Count := 70000 div Length(APiece) + 1;
+    SetLength(Result, 1 + Count * Length(APiece));
+    Result[1] := 'x';
+    for I := 0 to Count - 1 do
+      Move(APiece[1], Result[2 + I * Length(APiece)], Length(APiece));
+    SetCodePage(Result, CP_NONE, False);
+  end;
+
+var
+  B: RawByteString;
+begin
+  B := CutAt64K(UTF8ToCP936(cHans));
+  AssertTrue('a lead byte at 65536', Byte(B[65536]) >= $81);
+  AssertTrue('GBK', DetectEncoding(B) = beGBK);
+  B := CutAt64K(UTF8ToCP950(cHant));
+  AssertTrue('a lead byte at 65536', Byte(B[65536]) >= $81);
+  AssertTrue('Big5', DetectEncoding(B) = beBig5);
+end;
+
+{ Phase-1 triage 50: $80 and $FF lead nothing in GBK or Big5; the byte after them is its own. }
+procedure TEncodingTest.NoLeadByteKeepsFollowingAscii;
+var
+  U: UnicodeString;
+  Used: TBookEncoding;
+begin
+  U := DecodeBytes(Raw([$80, Ord('A'), $FF, Ord('B'), $80, $D6, $D0]), beGBK, Used);
+  AssertTrue('GBK: ' + HexOf(U), U = #$FFFD'A'#$FFFD'B'#$FFFD#$4E2D);
+  U := DecodeBytes(Raw([$80, Ord('A'), $FF, Ord('B'), $80, $A4, $A4]), beBig5, Used);
+  AssertTrue('Big5: ' + HexOf(U), U = #$FFFD'A'#$FFFD'B'#$FFFD#$4E2D);
 end;
 
 procedure TEncodingTest.Names;

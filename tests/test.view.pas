@@ -720,7 +720,7 @@ const
   cLimitMs = 2000;
   cWarmPages = 20;
 var
-  Path, Error: string;
+  Path: string;
   Content: TBookContent;
   Big: TTextDoc;
   S: TTyReaderView;
@@ -740,7 +740,7 @@ begin
   end;
   Sizes[0, 0] := 1908;  Sizes[0, 1] := 1000;  Sizes[0, 2] := 96;
   Sizes[1, 0] := 2548;  Sizes[1, 1] := 1360;  Sizes[1, 2] := 144;
-  AssertTrue(Error, LoadBook(Path, beAuto, Content, Error));
+  AssertTrue('loads', LoadBook(Path, beAuto, Content) = leNone);
   Big := TTextDoc.Create(Content.Text);
   S := TTyReaderView.Create(nil);
   Ctrl := TTyStyleController.Create(nil);
@@ -1601,7 +1601,7 @@ const
   cAttempts = 3;
   cPrefix = 'smooth scroll ';
 var
-  Path, Error, Line: string;
+  Path, Line: string;
   Content: TBookContent;
   Big: TTyReaderView;
   Book: TTextDoc;
@@ -1621,7 +1621,7 @@ begin
   end;
   Sizes[0, 0] := 1908;  Sizes[0, 1] := 1000;  Sizes[0, 2] := 96;
   Sizes[1, 0] := 2548;  Sizes[1, 1] := 1360;  Sizes[1, 2] := 144;
-  AssertTrue(Error, LoadBook(Path, beAuto, Content, Error));
+  AssertTrue('loads', LoadBook(Path, beAuto, Content) = leNone);
   Book := TTextDoc.Create(Content.Text);
   Big := TTyReaderView.Create(nil);
   Ctrl := TTyStyleController.Create(nil);
