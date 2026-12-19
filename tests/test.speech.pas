@@ -17,6 +17,10 @@ type
     IsSpeaking: Boolean;
     // called inside Speaking after the answer is taken, once: an engine that pumps messages
     OnAsked: TNotifyEvent;
+    Unavailable: Boolean;        // Available answers the opposite
+    VoiceList: TStringArray;     // what Voices answers
+    Voice: string;               // the last SetVoice, SetRate, SetVolume
+    Rate, Volume: Integer;
     function Available: Boolean; override;
     function Voices: TStringArray; override;
     procedure SetVoice(const AName: string); override;
@@ -66,6 +70,9 @@ type
     procedure TwoInstantFinishesThenANormalOneGoOn;
     procedure StartCountsInstantFinishesAfresh;
     procedure TickInsideTickDoesNothing;
+    procedure UnspeakableChunksAreSkipped;
+    procedure UnspeakableTailFinishes;
+    procedure LongUnspeakableRunIsSkippedChunkByChunk;
   end;
 
 implementation
@@ -84,24 +91,27 @@ end;
 
 function TFakeSpeech.Available: Boolean;
 begin
-  Result := True;
+  Result := not Unavailable;
 end;
 
 function TFakeSpeech.Voices: TStringArray;
 begin
-  Result := nil;
+  Result := Copy(VoiceList);
 end;
 
 procedure TFakeSpeech.SetVoice(const AName: string);
 begin
+  Voice := AName;
 end;
 
 procedure TFakeSpeech.SetRate(ARate: Integer);
 begin
+  Rate := ARate;
 end;
 
 procedure TFakeSpeech.SetVolume(AVolume: Integer);
 begin
+  Volume := AVolume;
 end;
 
 procedure TFakeSpeech.Speak(const AText: UnicodeString);
@@ -465,6 +475,60 @@ begin
   AssertEquals('one chunk on, none skipped', 2, Length(FEngine.Spoken));
   AssertTrue(FEngine.Spoken[1] = '乙');
   AssertEquals(2, FReader.ChunkStart);
+end;
+
+{ Controller's ruling (Task 7): a chunk with nothing to say -- only punctuation, symbols and
+  blanks -- is never sent: an engine done with it at once would count it as silence, and three
+  such lines in a row would stop the reader as failed. }
+procedure TSpeechTest.UnspeakableChunksAreSkipped;
+begin
+  // 甲 | …… | ＊＊＊ | —— ※ ☆ | ……他说 | 乙
+  Open('甲'#10'……'#10'＊＊＊'#10'——　※☆'#10'……他说'#10'乙');
+  FReader.Start(FDoc, 0);
+  AssertTrue(FEngine.Spoken[0] = '甲');
+  FinishAtOnce;
+  AssertEquals('the three lines with nothing to say are not sent', 2, Length(FEngine.Spoken));
+  AssertTrue('a line with words in it is, marks and all: ' + UTF8Encode(FEngine.Spoken[1]),
+    FEngine.Spoken[1] = '……他说');
+  AssertEquals(15, FReader.ChunkStart);
+  AssertEquals('progress only for the chunk spoken', 15, LastProgress);
+  AssertEquals(2, Length(FProgress));
+  FinishAtOnce;
+  AssertTrue(FEngine.Spoken[2] = '乙');
+  AssertEquals('skipped lines are no silence', 0, FFailed);
+  AssertTrue(FReader.Active);
+  // a start on a line with nothing to say goes to the next one with words
+  FReader.Start(FDoc, 2);
+  AssertTrue(UTF8Encode(FEngine.Spoken[3]), FEngine.Spoken[3] = '……他说');
+  // digits and letters are words too
+  Open('……'#10'3'#10'x');
+  FReader.Start(FDoc, 0);
+  AssertTrue(UTF8Encode(FEngine.Spoken[4]), FEngine.Spoken[4] = '3');
+end;
+
+procedure TSpeechTest.UnspeakableTailFinishes;
+begin
+  Open('甲'#10'……'#10'＊＊＊');
+  FReader.Start(FDoc, 0);
+  FinishSpeaking;
+  AssertEquals('finished', 1, FFinished);
+  AssertEquals('nothing more sent', 1, Length(FEngine.Spoken));
+  AssertFalse(FReader.Active);
+  // a book with nothing to say at all
+  Open('……'#10'——');
+  FReader.Start(FDoc, 0);
+  AssertEquals(2, FFinished);
+  AssertEquals(1, Length(FEngine.Spoken));
+end;
+
+{ A paragraph of 450 dots is cut in chunks like any other; none of them is sent. }
+procedure TSpeechTest.LongUnspeakableRunIsSkippedChunkByChunk;
+begin
+  Open(Repeated(WideChar($2026), 450) + #10'甲');
+  FReader.Start(FDoc, 0);
+  AssertEquals(1, Length(FEngine.Spoken));
+  AssertTrue(FEngine.Spoken[0] = '甲');
+  AssertEquals(451, FReader.ChunkStart);
 end;
 
 initialization

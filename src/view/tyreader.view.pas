@@ -227,6 +227,10 @@ type
       (with the spaces the layout drops at a break), paragraphs separated by one LF; '' without
       a book. }
     function PageText: UnicodeString;
+    { The position after the last line in full view, where PageText's text ends: a position at
+      or past it is not on the page. The end of the text on the last page (AtEnd); Position when
+      no line is in full view; 0 without a book. }
+    function PageEnd: Integer;
     { Turns the pages by itself, as the settings say: a line every AutoLineSeconds, a page every
       AutoPageSeconds, or a smooth scroll of AutoScrollSpeed logical px a second. Does nothing
       without a book or at the end. }
@@ -2028,6 +2032,24 @@ begin
     RunEnd := Lines[I].Span.Start + Lines[I].Span.Len;
   end;
   TakeRun;
+end;
+
+function TTyReaderView.PageEnd: Integer;
+var
+  Lines: TVisibleLines;
+  I, AreaHeight: Integer;
+begin
+  Result := 0;
+  if not CheckGeometry then
+    Exit;
+  if FPager.AtEnd then
+    Exit(FDoc.Length);
+  Result := FPager.AnchorPos;
+  Lines := FPager.VisibleLines;
+  AreaHeight := Max(0, FTextArea.Bottom - FTextArea.Top);
+  for I := 0 to High(Lines) do
+    if (Lines[I].Y >= 0) and (Lines[I].Y + FLineHeight <= AreaHeight) then   // as PageText
+      Result := Max(Result, Lines[I].Span.Start + Lines[I].Span.Len);
 end;
 
 procedure TTyReaderView.Paint;

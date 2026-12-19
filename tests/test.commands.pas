@@ -5,7 +5,7 @@ unit test.commands;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, tyreader.commands;
+  Classes, SysUtils, fpcunit, testregistry, tyreader.commands, tyreader.settings;
 
 type
   TCommandsTest = class(TTestCase)
@@ -23,6 +23,8 @@ type
     procedure TypingKeysOnlyForReadingCommands;
     procedure DefaultsPassTheTypingRule;
     procedure EffectiveShortcutsDropTypingKeys;
+    procedure SpeechAndConversionCommands;
+    procedure OldSettingsFileGetsTheNewDefaults;
   end;
 
 implementation
@@ -167,7 +169,9 @@ begin
   Check(cmFindNext, 'F3');          Check(cmFindPrev, 'Shift+F3');
   Check(cmTocRules, '');            Check(cmFullScreen, 'F11,Alt+Enter');
   Check(cmAutoTurn, 'F5');          Check(cmSaveAs, 'Ctrl+S');
-  Check(cmExit, '');                Check(cmCopyPage, 'Ctrl+C');
+  Check(cmExit, '');                Check(cmSpeak, 'F8');
+  Check(cmConvertNone, '');         Check(cmConvertSimplified, '');
+  Check(cmConvertTraditional, '');  Check(cmCopyPage, 'Ctrl+C');
   Check(cmNextLine, 'Down');        Check(cmPrevLine, 'Up');
   Check(cmNextPage, 'PgDn,Right,Space');
   Check(cmPrevPage, 'PgUp,Left');   Check(cmNextParagraph, 'Ctrl+Down');
@@ -337,6 +341,66 @@ begin
   AssertEquals('the page takes K and Space', 'K,Space', KeysText(Got[cmNextPage]));
   AssertEquals('and Shift+K', 'Shift+K', KeysText(Got[cmCopyPage]));
   AssertEquals('the map given is left alone', 'K,Ctrl+F,Shift+K,Del', KeysText(Map[cmFind]));
+end;
+
+{ Task 7: four global commands before the reading ones. }
+procedure TCommandsTest.SpeechAndConversionCommands;
+const
+  Names: array[0..3] of string = ('speak', 'convertNone', 'convertSimplified',
+    'convertTraditional');
+  Commands: array[0..3] of TCommand = (cmSpeak, cmConvertNone, cmConvertSimplified,
+    cmConvertTraditional);
+var
+  Map: TShortcutMap;
+  C, Owner: TCommand;
+  I: Integer;
+begin
+  for I := 0 to High(Names) do
+  begin
+    AssertEquals(Names[I], CommandKey(Commands[I]));
+    AssertTrue(Names[I], CommandFromKey(Names[I], C));
+    AssertTrue(Names[I] + ' reads back', C = Commands[I]);
+    AssertFalse(Names[I] + ' is global', Commands[I] in ReadingCommands);
+    AssertTrue(Names[I] + ' comes before the reading commands', Commands[I] < cmCopyPage);
+  end;
+  for C := Low(TCommand) to High(TCommand) do
+    Map[C] := DefaultShortcuts(C);
+  AssertTrue('F8 is someone''s', FindShortcutOwner(Map, VK_F1 + 7, Owner));
+  AssertTrue('the speak command''s', Owner = cmSpeak);
+  AssertTrue('and stays so in effect', SameShortcuts([VK_F1 + 7],
+    EffectiveShortcuts(Map)[cmSpeak]));
+  AssertTrue('the reading commands are where they were',
+    ReadingCommands = [cmCopyPage .. cmGotoEnd]);
+end;
+
+{ A settings file written before these commands lists keys for others only: the new commands
+  get their default keys. }
+procedure TCommandsTest.OldSettingsFileGetsTheNewDefaults;
+var
+  FileName: string;
+  L: TStringList;
+  S: TReaderSettings;
+begin
+  FileName := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    Format('tyreader-commands-%d-%d.json', [GetProcessID, GetTickCount64]);
+  L := TStringList.Create;
+  try
+    L.Text := '{"fontSize": 16, "shortcuts": {"find": ["Ctrl+K"], "autoTurn": ["F6"]}}';
+    L.SaveToFile(FileName);
+  finally
+    L.Free;
+  end;
+  try
+    LoadSettings(FileName, S);
+    AssertEquals('the file was read', 16, S.FontSize);
+    AssertEquals('Ctrl+K', ShortcutToText(S.Shortcuts[cmFind][0]));
+    AssertTrue('speak has F8', SameShortcuts([VK_F1 + 7], S.Shortcuts[cmSpeak]));
+    AssertEquals(0, Length(S.Shortcuts[cmConvertNone]));
+    AssertEquals(0, Length(S.Shortcuts[cmConvertSimplified]));
+    AssertEquals(0, Length(S.Shortcuts[cmConvertTraditional]));
+  finally
+    DeleteFile(FileName);
+  end;
 end;
 
 initialization

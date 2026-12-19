@@ -12,7 +12,7 @@ uses
   tyControls.PageControl, tyControls.Panel, tyControls.TrackBar, tyControls.ColorButton,
   tyControls.ListView, tyControls.ListBox, tyControls.HotKey, tyControls.ScrollBar,
   tyreader.paths, tyreader.jsonfile, tyreader.commands, tyreader.settings, tyreader.strings,
-  tyreader.mainform, tyreader.settingsform, test.view, test.support;
+  tyreader.mainform, tyreader.settingsform, tyreader.speech, test.view, test.support, test.speech;
 
 type
   TSettingsFormTest = class(TTestCase)
@@ -46,7 +46,7 @@ type
     procedure DefaultFontHasAName;
     procedure DefaultFontButtonClearsTheFont;
     procedure MainFormAppliesTheDialog;
-    procedure FivePages;
+    procedure SixPages;
     procedure LetterSpacingHasAControl;
     procedure CustomColourControlsOnlyForCustom;
     procedure PreviewShowsTheScheme;
@@ -66,20 +66,35 @@ type
     procedure ResetOneAndAll;
     procedure ShortcutsAppliedLive;
     procedure WritesDialogSample;
+    procedure SpeechPageFollowsTheEngine;
+    procedure SpeechControlsRoundTrip;
+    procedure HanConversionRoundTrips;
+    procedure NewControlsFire;
+    procedure SampleButtonAsksTheOwner;
   end;
 
 implementation
 
 type
-  { Reaches the main form's protected dialog factory, the part of actSettings before ShowModal. }
-  TMainFormAccess = class(TMainForm);
+  { Reaches the main form's protected dialog factory, the part of actSettings before ShowModal;
+    reads aloud with a fake engine, never the platform's. }
+  TMainFormAccess = class(TMainForm)
+  protected
+    function CreateSpeechEngine: TSpeechEngine; override;
+  end;
+
+function TMainFormAccess.CreateSpeechEngine: TSpeechEngine;
+begin
+  Result := TFakeSpeech.Create;
+end;
 
 const
   { The fields the dialog edits, in TReaderSettings' order. }
   DialogFields = 'ThemeName ThemeMode FontName FontSize LineSpacingPct ParaSpacing IndentChars ' +
     'LetterSpacing MarginLeft MarginRight MarginTop MarginBottom WheelLines ScrollBarMode ' +
     'ReadingScheme SchemeBackColor SchemeTextColor BackgroundImage BackgroundMode ClickToTurn ' +
-    'AutoTurnMode AutoLineSeconds AutoPageSeconds AutoScrollSpeed Shortcuts RestoreLastBook';
+    'AutoTurnMode AutoLineSeconds AutoPageSeconds AutoScrollSpeed Shortcuts RestoreLastBook ' +
+    'HanConversion SpeechVoice SpeechRate SpeechVolume';
   { Every other field. }
   OtherFields = 'WindowLeft WindowTop WindowWidth WindowHeight WindowMaximized ' +
     'SidebarVisible SidebarWidth SidebarTab';
@@ -191,6 +206,10 @@ begin
   Check(A.SidebarVisible <> B.SidebarVisible, 'SidebarVisible');
   Check(A.SidebarWidth <> B.SidebarWidth, 'SidebarWidth');
   Check(A.SidebarTab <> B.SidebarTab, 'SidebarTab');
+  Check(A.HanConversion <> B.HanConversion, 'HanConversion');
+  Check(A.SpeechVoice <> B.SpeechVoice, 'SpeechVoice');
+  Check(A.SpeechRate <> B.SpeechRate, 'SpeechRate');
+  Check(A.SpeechVolume <> B.SpeechVolume, 'SpeechVolume');
   Result := Names;
 end;
 
@@ -242,6 +261,11 @@ begin
   F.HotKeyEdit.HotKey := scCtrl or scShift or (VK_A + 3);   // Ctrl+Shift+D, no one's
   F.AddKeyButton.Click;
   F.RestoreCheck.Checked := False;
+  F.HanCombo.ItemIndex := 2;
+  F.LoadVoices(True, ['Voice A', 'Voice B']);
+  F.VoiceCombo.ItemIndex := 2;
+  F.RateTrack.Position := 4;
+  F.VolumeTrack.Position := 55;
 end;
 
 function TSettingsFormTest.NewDataDir: string;
@@ -531,9 +555,9 @@ begin
   end;
 end;
 
-procedure TSettingsFormTest.FivePages;
+procedure TSettingsFormTest.SixPages;
 const
-  Names: array[0..4] of string = ('外观', '配色', '翻页', '快捷键', '常规');
+  Names: array[0..5] of string = ('外观', '配色', '翻页', '朗读', '快捷键', '常规');
 var
   I: Integer;
 begin
@@ -544,7 +568,13 @@ begin
   AssertTrue(F.SchemeCombo.Parent = F.SchemePage);
   AssertTrue(F.WheelLinesEdit.Parent = F.TurningPage);
   AssertTrue(F.ScrollBarCombo.Parent = F.TurningPage);
-  AssertTrue(F.ShortcutsPage = F.Pages.Pages[3]);
+  AssertTrue(F.SpeechPage = F.Pages.Pages[3]);
+  AssertTrue(F.VoiceCombo.Parent = F.SpeechPage);
+  AssertTrue(F.RateTrack.Parent = F.SpeechPage);
+  AssertTrue(F.VolumeTrack.Parent = F.SpeechPage);
+  AssertTrue(F.SampleButton.Parent = F.SpeechPage);
+  AssertTrue(F.HanCombo.Parent = F.LookPage);
+  AssertTrue(F.ShortcutsPage = F.Pages.Pages[4]);
   AssertTrue(F.ShortcutList.Parent = F.ShortcutsPage);
   AssertTrue(F.ShortcutKeys.Parent = F.ShortcutsPage);
   AssertTrue(F.HotKeyEdit.Parent = F.ShortcutsPage);
@@ -1221,7 +1251,7 @@ procedure TSettingsFormTest.WritesDialogSample;
   end;
 
 const
-  PageNames: array[0..4] of string = ('look', 'scheme', 'turning', 'keys', 'general');
+  PageNames: array[0..5] of string = ('look', 'scheme', 'turning', 'speech', 'keys', 'general');
 var
   Ctrl: TTyStyleController;
   S: TReaderSettings;
@@ -1238,6 +1268,8 @@ begin
     Ctrl.ThemeName := 'default';
     F.Controller := Ctrl;
     Ctrl.Mode := 'light';
+    F.LoadVoices(True, ['Microsoft Huihui Desktop - Chinese (Simplified)',
+      'Microsoft Zira Desktop - English (United States)']);
     F.LoadFrom(S);
     // the keys page with a command of three keys, a key recorded in the field
     F.ShortcutList.ItemIndex := Ord(cmNextPage);
@@ -1263,6 +1295,119 @@ begin
   AssertEquals('the global mode is untouched', 'light', TyDefaultController.Mode);
   AssertTrue(FileExists(LookSampleDir + 'settings-keys-light.png'));
   AssertTrue(FileExists(LookSampleDir + 'settings-scheme-dark.png'));
+end;
+
+{ The speech page is there only when the platform has an engine; the voice list is the engine's,
+  after the default, and can be chosen from only when the engine lets the voice be chosen. }
+procedure TSettingsFormTest.SpeechPageFollowsTheEngine;
+begin
+  F.LoadFrom(DefaultSettings);
+  F.LoadVoices(False, []);
+  AssertFalse('no engine, no page', F.SpeechPage.TabVisible);
+  AssertEquals('the other pages stay', 6, F.Pages.PageCount);
+  F.LoadVoices(True, ['Voice A', 'Voice B']);
+  AssertTrue(F.SpeechPage.TabVisible);
+  AssertEquals(3, F.VoiceCombo.Items.Count);
+  AssertEquals(rsVoiceDefault, F.VoiceCombo.Items[0]);
+  AssertEquals('Voice A', F.VoiceCombo.Items[1]);
+  AssertEquals('Voice B', F.VoiceCombo.Items[2]);
+  AssertEquals('the default is chosen', 0, F.VoiceCombo.ItemIndex);
+  AssertTrue(F.VoiceCombo.Enabled);
+  F.LoadVoices(True, []);
+  AssertTrue(F.SpeechPage.TabVisible);
+  AssertEquals('the default alone', 1, F.VoiceCombo.Items.Count);
+  AssertEquals(0, F.VoiceCombo.ItemIndex);
+  AssertFalse('nothing to choose from', F.VoiceCombo.Enabled);
+  AssertEquals(0, FEvents);
+end;
+
+procedure TSettingsFormTest.SpeechControlsRoundTrip;
+var
+  S: TReaderSettings;
+begin
+  AssertEquals(-10, F.RateTrack.Min);
+  AssertEquals(10, F.RateTrack.Max);
+  AssertEquals(0, F.VolumeTrack.Min);
+  AssertEquals(100, F.VolumeTrack.Max);
+  F.LoadVoices(True, ['Voice A', 'Voice B']);
+  S := DefaultSettings;
+  S.SpeechVoice := 'Voice B';
+  S.SpeechRate := -3;
+  S.SpeechVolume := 60;
+  F.LoadFrom(S);
+  AssertEquals('Voice B', F.VoiceCombo.Text);
+  AssertEquals(-3, F.RateTrack.Position);
+  AssertEquals(60, F.VolumeTrack.Position);
+  AssertEquals('-3', F.RateValue.Caption);
+  AssertEquals('60', F.VolumeValue.Caption);
+  AssertEquals(0, FEvents);
+  AssertEquals('Voice B', F.Current.SpeechVoice);
+  AssertEquals(-3, F.Current.SpeechRate);
+  AssertEquals(60, F.Current.SpeechVolume);
+  // a voice this machine does not have is kept, as an unknown theme is
+  S.SpeechVoice := 'Gone Voice';
+  F.LoadFrom(S);
+  AssertEquals(-1, F.VoiceCombo.ItemIndex);
+  AssertEquals('Gone Voice', F.Current.SpeechVoice);
+  F.RateTrack.Position := 2;
+  AssertEquals('Gone Voice', FLast.SpeechVoice);
+  AssertEquals(2, FLast.SpeechRate);
+  AssertEquals('2', F.RateValue.Caption);
+  // so is any voice when the engine gives none to choose from
+  F.LoadVoices(True, []);
+  AssertEquals('Gone Voice', F.Current.SpeechVoice);
+  // the default voice is ''
+  F.LoadVoices(True, ['Voice A']);
+  F.VoiceCombo.ItemIndex := 0;
+  AssertEquals('', FLast.SpeechVoice);
+end;
+
+procedure TSettingsFormTest.HanConversionRoundTrips;
+var
+  S: TReaderSettings;
+begin
+  AssertEquals(3, F.HanCombo.Items.Count);
+  AssertEquals(rsCmdConvertNone, F.HanCombo.Items[0]);
+  AssertEquals(rsCmdConvertSimplified, F.HanCombo.Items[1]);
+  AssertEquals(rsCmdConvertTraditional, F.HanCombo.Items[2]);
+  S := DefaultSettings;
+  F.LoadFrom(S);
+  AssertEquals('none by default', 0, F.HanCombo.ItemIndex);
+  S.HanConversion := 'traditional';
+  F.LoadFrom(S);
+  AssertEquals(2, F.HanCombo.ItemIndex);
+  AssertEquals('traditional', F.Current.HanConversion);
+  F.HanCombo.ItemIndex := 1;
+  AssertEquals(1, FEvents);
+  AssertEquals('simplified', FLast.HanConversion);
+  F.HanCombo.ItemIndex := 0;
+  AssertEquals('none', FLast.HanConversion);
+end;
+
+{ Each of the controls Task 7 added reports a change set from code, once. }
+procedure TSettingsFormTest.NewControlsFire;
+begin
+  F.LoadVoices(True, ['Voice A']);
+  F.LoadFrom(DefaultSettings);
+  F.HanCombo.ItemIndex := 2;       AssertEquals('conversion', 1, FEvents);
+  F.VoiceCombo.ItemIndex := 1;     AssertEquals('voice', 2, FEvents);
+  AssertEquals('Voice A', FLast.SpeechVoice);
+  F.RateTrack.Position := -5;      AssertEquals('rate', 3, FEvents);
+  F.VolumeTrack.Position := 20;    AssertEquals('volume', 4, FEvents);
+  AssertEquals(-5, FLast.SpeechRate);
+  AssertEquals(20, FLast.SpeechVolume);
+  F.DefaultsButton.Click;
+  AssertEquals('back to the defaults', 'none', FLast.HanConversion);
+  AssertEquals('', FLast.SpeechVoice);
+  AssertEquals(0, FLast.SpeechRate);
+  AssertEquals(100, FLast.SpeechVolume);
+  AssertEquals(0, F.VoiceCombo.ItemIndex);
+end;
+
+procedure TSettingsFormTest.SampleButtonAsksTheOwner;
+begin
+  AssertEquals('试听', F.SampleButton.Caption);
+  AssertTrue('a handler to ask', Assigned(F.SampleButton.OnClick));
 end;
 
 initialization

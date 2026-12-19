@@ -67,7 +67,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object BookmarkButton: TTyGlyphButton
-      Left = 678
+      Left = 642
       Top = 4
       Width = 34
       Height = 28
@@ -107,7 +107,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object AutoTurnButton: TTyGlyphButton
-      Left = 714
+      Left = 678
       Top = 4
       Width = 34
       Height = 28
@@ -126,8 +126,28 @@ object MainForm: TMainForm
       GlyphSize = 16
       ShowCaption = False
     end
+    object SpeakButton: TTyGlyphButton
+      Left = 714
+      Top = 4
+      Width = 34
+      Height = 28
+      Action = actSpeak
+      Align = alRight
+      BorderSpacing.Top = 4
+      BorderSpacing.Right = 2
+      BorderSpacing.Bottom = 4
+      ShowHint = True
+      TabStop = False
+      TabOrder = 8
+      StyleClass = 'ghost'
+      StyleOverride = 'border-width: 0; padding: 0;'
+      IconFont = LucideIcons
+      GlyphName = 'volume-2'
+      GlyphSize = 16
+      ShowCaption = False
+    end
     object FindButton: TTyGlyphButton
-      Left = 642
+      Left = 606
       Top = 4
       Width = 34
       Height = 28
@@ -147,7 +167,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object SidebarButton: TTyGlyphButton
-      Left = 606
+      Left = 570
       Top = 4
       Width = 34
       Height = 28
@@ -167,7 +187,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object OpenButton: TTyGlyphButton
-      Left = 570
+      Left = 534
       Top = 4
       Width = 34
       Height = 28
@@ -612,6 +632,25 @@ object MainForm: TMainForm
       Caption = '另存为 UTF-8…'
       OnExecute = actSaveAsExecute
     end
+    object actSpeak: TAction
+      Caption = '朗读'
+      OnExecute = actSpeakExecute
+    end
+    object actConvertNone: TAction
+      Caption = '不转换'
+      GroupIndex = 1
+      OnExecute = actConvertNoneExecute
+    end
+    object actConvertSimplified: TAction
+      Caption = '转为简体'
+      GroupIndex = 1
+      OnExecute = actConvertSimplifiedExecute
+    end
+    object actConvertTraditional: TAction
+      Caption = '转为繁体'
+      GroupIndex = 1
+      OnExecute = actConvertTraditionalExecute
+    end
     object actCopyPage: TAction
       Caption = '复制当前页…'
       OnExecute = actCopyPageExecute
@@ -681,6 +720,27 @@ object MainForm: TMainForm
     end
     object MenuTocRules: TMenuItem
       Action = actTocRules
+    end
+    object MenuSpeak: TMenuItem
+      Action = actSpeak
+    end
+    object ConvertMenu: TMenuItem
+      Caption = '简繁'
+      object MenuConvertNone: TMenuItem
+        Action = actConvertNone
+        GroupIndex = 1
+        RadioItem = True
+      end
+      object MenuConvertSimplified: TMenuItem
+        Action = actConvertSimplified
+        GroupIndex = 1
+        RadioItem = True
+      end
+      object MenuConvertTraditional: TMenuItem
+        Action = actConvertTraditional
+        GroupIndex = 1
+        RadioItem = True
+      end
     end
     object EncodingMenu: TMenuItem
       Caption = '编码'
@@ -806,6 +866,13 @@ object MainForm: TMainForm
     Interval = 100
     OnTimer = EdgeTimerTimer
     Left = 680
+    Top = 120
+  end
+  object SpeechTimer: TTimer
+    Enabled = False
+    Interval = 200
+    OnTimer = SpeechTimerTimer
+    Left = 760
     Top = 120
   end
 end

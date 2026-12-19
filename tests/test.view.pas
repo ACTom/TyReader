@@ -69,6 +69,7 @@ type
     procedure PaintTimeIsMeasured;
     procedure ViewScrollPixelsMovesAndNotifies;
     procedure PageTextJoinsTheLinesOfAParagraph;
+    procedure PageEndIsAfterTheLastWholeLine;
     procedure AtEndFollowsTheOffset;
     procedure PaperSchemePaintsItsColours;
     procedure NightSchemeInLightTheme;
@@ -1045,6 +1046,45 @@ begin
     D.Free;
   end;
   AssertEquals('no book, no text', UnicodeString(''), V.PageText);
+end;
+
+{ One paragraph with no indent, so every line holds N characters: the page ends after its last
+  line in full view; on the last page, at the end of the text. }
+procedure TViewTest.PageEndIsAfterTheLastWholeLine;
+var
+  D: TTextDoc;
+  S: TReaderSettings;
+  N, TextBottom, PageEnd: Integer;
+  Cell: TRect;
+begin
+  V.Font.PixelsPerInch := 96;
+  S := DefaultSettings;
+  S.IndentChars := 0;
+  V.ApplySettings(S);
+  N := FirstLineLength;
+  TextBottom := V.Height - DefaultSettings.MarginBottom;
+  D := TTextDoc.Create(RunOf($4E2D, 50 * N));
+  try
+    V.SetDoc(D, 0);
+    PageEnd := V.PageEnd;
+    AssertTrue('inside the book', (PageEnd > 0) and (PageEnd < D.Length));
+    AssertEquals('whole lines', 0, PageEnd mod N);
+    AssertEquals('the text of the page ends there', Length(V.PageText), PageEnd);
+    Cell := V.CharRect(PageEnd - 1);
+    AssertTrue('the last character before it is in full view', Cell.Bottom <= TextBottom);
+    Cell := V.CharRect(PageEnd);
+    AssertTrue('the one at it is not', IsRectEmpty(Cell) or (Cell.Bottom > TextBottom));
+    // a page on
+    V.NextPage;
+    AssertTrue(V.Position > 0);
+    AssertEquals(V.Position + Length(V.PageText), V.PageEnd);
+    V.GotoEnd;
+    AssertEquals('the last page ends at the end of the text', D.Length, V.PageEnd);
+  finally
+    V.SetDoc(nil, 0);
+    D.Free;
+  end;
+  AssertEquals('no book', 0, V.PageEnd);
 end;
 
 { The end reached by scrolling is where the last line's bottom is on the page's bottom edge. }

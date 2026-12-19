@@ -13,6 +13,7 @@ uses
   tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
   tyreader.search, tyreader.settingsform, tyreader.tocrulesform, tyreader.copyform,
+  tyreader.speech, tyreader.hanconv,
   tyreader.commands;   // after Menus: ShortcutToText is the fixed English form
 
 const
@@ -34,6 +35,7 @@ type
     FindButton: TTyGlyphButton;
     BookmarkButton: TTyGlyphButton;
     AutoTurnButton: TTyGlyphButton;
+    SpeakButton: TTyGlyphButton;
     OpenButton: TTyGlyphButton;
     NoticeBar: TTyAlert;
     BottomBar: TTyPanel;
@@ -79,6 +81,10 @@ type
     actFullScreen: TAction;
     actAutoTurn: TAction;
     actSaveAs: TAction;
+    actSpeak: TAction;
+    actConvertNone: TAction;
+    actConvertSimplified: TAction;
+    actConvertTraditional: TAction;
     actCopyPage: TAction;
     actNextLine: TAction;
     actPrevLine: TAction;
@@ -99,6 +105,11 @@ type
     MenuFindPrev: TMenuItem;
     MenuCopyPage: TMenuItem;
     MenuTocRules: TMenuItem;
+    MenuSpeak: TMenuItem;
+    ConvertMenu: TMenuItem;
+    MenuConvertNone: TMenuItem;
+    MenuConvertSimplified: TMenuItem;
+    MenuConvertTraditional: TMenuItem;
     EncodingMenu: TMenuItem;
     EncAuto: TMenuItem;
     EncUTF8: TMenuItem;
@@ -124,6 +135,7 @@ type
     ClockTimer: TTimer;
     StatusTimer: TTimer;
     EdgeTimer: TTimer;
+    SpeechTimer: TTimer;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -193,6 +205,11 @@ type
     procedure EdgeTimerTimer(Sender: TObject);
     procedure actCopyPageExecute(Sender: TObject);
     procedure actSaveAsExecute(Sender: TObject);
+    procedure actSpeakExecute(Sender: TObject);
+    procedure SpeechTimerTimer(Sender: TObject);
+    procedure actConvertNoneExecute(Sender: TObject);
+    procedure actConvertSimplifiedExecute(Sender: TObject);
+    procedure actConvertTraditionalExecute(Sender: TObject);
   private
     type
       { Whether a book's file was there when the recent page last learned of it. }
@@ -240,6 +257,13 @@ type
     FKeys: TShortcutMap;
     FCloseWaitMs: Integer;        // how long PersistState waits for the library's lock (CloseWaitMs)
     FCloseWaited: Boolean;        // PersistState has had its wait: FormDestroy after FormClose has none
+    FSpeechEngine: TSpeechEngine; // CreateSpeechEngine's; owned
+    FSpeech: TSpeechReader;       // reads the open book aloud with it; owned
+    FSpeechMoving: Boolean;       // the page is moving to the chunk being read (SpeechProgress)
+    // what the engine was last given (ApplySpeechSettings); FSpeechSet False: nothing yet
+    FSpeechSet: Boolean;
+    FSpeechVoice: string;
+    FSpeechRate, FSpeechVolume: Integer;
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -331,6 +355,19 @@ type
     function WasInFront: Boolean;
     function NearPress(const P: TPoint): Boolean;
     procedure UpdateScrollBar(AReading: Boolean);
+    function ReadingAloud: Boolean;
+    procedure StartSpeech;
+    procedure StopSpeech;
+    procedure UpdateSpeechButton;
+    procedure ApplySpeechSettings;
+    procedure SpeechProgress(Sender: TObject; APos: Integer);
+    procedure SpeechFinished(Sender: TObject);
+    procedure SpeechFailed(Sender: TObject);
+    procedure SettingsDialogSample(Sender: TObject);
+    procedure ApplyConversion(AMode: THanConversion);
+    procedure UpdateConversionActions;
+    procedure ChooseConversion(AMode: THanConversion);
+    function BookmarkWords(const AMark: TBookmark): UnicodeString;
   protected
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
@@ -351,6 +388,11 @@ type
       sets to the file chosen; False when the user cancels. The save dialog; virtual so that a
       test can see the file offered and answer without one. }
     function ChooseSaveFile(var AFileName: string): Boolean; virtual;
+    { The engine the window reads aloud with, made once in FormCreate and owned by the window:
+      the platform's (CreatePlatformSpeech). Virtual so that a test can give a fake one, which
+      never makes a sound. One that is not Available hides the speech command and the settings
+      dialog's speech page. }
+    function CreateSpeechEngine: TSpeechEngine; virtual;
   public
     { The warning strip above the page; it stays until the user closes it. Text said while
       it shows is added to it, once. '' says nothing. }
@@ -470,6 +512,11 @@ type
       saves' LibrarySaveWaitMs, since a save skipped then is the last. Waited for once: the
       other of the two saves makes one try. Tests shorten it. }
     property CloseWaitMs: Integer read FCloseWaitMs write FCloseWaitMs;
+    { Reads the open book aloud (actSpeak): from the first character of the page, the page
+      following the chunk being read; auto turning and reading aloud stop each other. Stopped
+      before the document goes (another book, closing it, another encoding or conversion) and
+      when the window closes; reading on while minimized. }
+    property Speech: TSpeechReader read FSpeech;
   end;
 
 { How long a book has been read, for the status bar. }
@@ -486,7 +533,7 @@ implementation
 uses
   Clipbrd,
   tyControls.Controller,
-  tyreader.paths, tyreader.encoding, tyreader.toc, tyreader.textdoc,
+  tyreader.paths, tyreader.encoding, tyreader.toc, tyreader.textdoc, tyreader.platform.speech,
   tyreader.strings;
 
 {$R *.lfm}
@@ -541,19 +588,16 @@ begin
     Result := Format(rsReadHours, [ASeconds div 3600, ASeconds mod 3600 div 60]);
 end;
 
-{ The words of a bookmark's row: its name, or the excerpt; blanks collapsed and cut short,
-  so the percentage after it stays in the narrow sidebar. }
-function BookmarkLabel(const AMark: TBookmark): string;
+{ The words of a bookmark's row (TMainForm.BookmarkWords) with blanks collapsed and cut short,
+  so the percentage after them stays in the narrow sidebar. }
+function BookmarkLabel(const ASrc: UnicodeString): string;
 const
   MaxChars = 12;
 var
   Src, Dst: UnicodeString;
   I: Integer;
 begin
-  if AMark.Name <> '' then
-    Src := UTF8Decode(AMark.Name)
-  else
-    Src := UTF8Decode(AMark.Excerpt);
+  Src := ASrc;
   Dst := '';
   for I := 1 to Length(Src) do
     if (Src[I] <= ' ') or (Src[I] = #$3000) then
@@ -602,6 +646,15 @@ begin
   FView.OnMouseUp := @ViewMouseUp;
   FView.OnAutoTurnStopped := @ViewAutoTurnStopped;
 
+  // before ApplyLook, which gives the engine the settings
+  FSpeechEngine := CreateSpeechEngine;
+  FSpeech := TSpeechReader.Create(FSpeechEngine);
+  FSpeech.OnProgress := @SpeechProgress;
+  FSpeech.OnFinished := @SpeechFinished;
+  FSpeech.OnFailed := @SpeechFailed;
+  // no engine on this platform: no speech command anywhere (its button, the menu)
+  actSpeak.Visible := FSpeechEngine.Available;
+
   OpenDlg.Filter := rsBookFilter;
   OpenDlg.Title := rsOpenDialogTitle;
   SaveDlg.Filter := rsSaveAsFilter;
@@ -643,6 +696,17 @@ begin
   ClockTimer.Enabled := False;
   StatusTimer.Enabled := False;
   EdgeTimer.Enabled := False;
+  SpeechTimer.Enabled := False;
+  if FSpeech <> nil then
+  begin
+    FSpeech.OnProgress := nil;
+    FSpeech.OnFinished := nil;
+    FSpeech.OnFailed := nil;
+    // FormClose stopped it while the engine could still be reached (COM is gone by now on
+    // Windows, which the engine allows for); a window freed without closing stops it here
+    if FSpeech.Active then
+      FSpeech.Stop;
+  end;
   if FView <> nil then
   begin
     FView.StopAutoTurn;   // the view's own timer
@@ -662,10 +726,14 @@ begin
   end;
   FreeAndNil(FSession);
   FreeAndNil(FLibrary);
+  FreeAndNil(FSpeech);
+  FreeAndNil(FSpeechEngine);
 end;
 
+{ The reading aloud stops first: the platform's engine may be out of reach by FormDestroy. }
 procedure TMainForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
 begin
+  StopSpeech;
   ShowNotice(PersistState);
 end;
 
@@ -718,6 +786,7 @@ var
 begin
   // the library keeps the path; a relative one would not be found from elsewhere
   Path := ExpandFileName(APath);
+  StopSpeech;   // the reader lets go of the document, as the view does
   // the session frees the current document once the new one has loaded: the view lets go
   // of it first
   Shown := FSession.Doc;
@@ -782,6 +851,7 @@ procedure TMainForm.CloseBook;
 var
   Failure: string;
 begin
+  StopSpeech;
   FView.SetDoc(nil, 0);
   Failure := '';
   try
@@ -828,6 +898,8 @@ begin
     SelectSideList(FSettings.SidebarTab);
   end;
   UpdateSidebar;   // its width too
+  ApplySpeechSettings;
+  ApplyConversion(HanConversionFromKey(FSettings.HanConversion));
   SyncProgress;
 end;
 
@@ -846,12 +918,15 @@ begin
   end;
 end;
 
-{ A move the user made is reading; one auto turning made is not (AccrueReading counts auto
-  turning by itself). }
+{ A move the user made is reading; one auto turning or the reading aloud made is not
+  (AccrueReading counts them by themselves). }
 procedure TMainForm.ViewPositionChanged(Sender: TObject);
+var
+  Auto: Boolean;
 begin
-  SyncProgress(FView.LastMoveWasAuto);
-  if FView.HasDoc and not FView.LastMoveWasAuto then
+  Auto := FView.LastMoveWasAuto or FSpeechMoving;
+  SyncProgress(Auto);
+  if FView.HasDoc and not Auto then
     FLastActivity := Now;
   UpdateChapter;
 end;
@@ -1118,10 +1193,12 @@ begin
   actFindPrev.Enabled := AReading;
   actAutoTurn.Enabled := AReading;
   actSaveAs.Enabled := AReading;
+  actSpeak.Enabled := AReading;
   for C := Low(TCommand) to High(TCommand) do
     if C in ReadingCommands then
       ActionOf(C).Enabled := AReading;
   UpdateAutoTurnButton;   // a new document stopped auto turning
+  UpdateSpeechButton;     // and the reading aloud
   if not AReading then
     FindBar.Visible := False;
   UpdateSidebar;
@@ -1368,7 +1445,7 @@ begin
     begin
       for I := 0 to High(FMarks) do
       begin
-        Shown := BookmarkLabel(FMarks[I]);
+        Shown := BookmarkLabel(BookmarkWords(FMarks[I]));
         if FMarks[I].TextLength > 0 then
           Shown := Format(rsBookmarkRow, [Shown,
             PercentText(FMarks[I].Position / FMarks[I].TextLength)])
@@ -1813,7 +1890,8 @@ procedure TMainForm.AccrueReading(AActive: Boolean; ANow: TDateTime);
 begin
   if not FSession.IsOpen then
     Exit;
-  if AActive and (WindowState <> wsMinimized) and (FView.AutoTurning or ((FLastActivity > 0)
+  if AActive and (WindowState <> wsMinimized) and (FView.AutoTurning or ReadingAloud
+    or ((FLastActivity > 0)
     and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000))) then
     FSession.AddReadingTime(1);
   UpdateReadTime;   // another copy's time comes in with a save, too
@@ -2053,6 +2131,7 @@ var
 begin
   if not FSession.CanChangeEncoding then
     Exit;
+  StopSpeech;   // the reader lets go of the document, as the view does
   // the session frees the current document on success: the view lets go of it first
   Place := FView.Position;
   FView.SetDoc(nil, 0);
@@ -2150,10 +2229,16 @@ end;
 function TMainForm.CreateSettingsDialog: TSettingsForm;
 begin
   Result := TSettingsForm.Create(Self);
+  // the voices first: LoadFrom chooses the stored one among them
+  if FSpeechEngine.Available then
+    Result.LoadVoices(True, FSpeechEngine.Voices)
+  else
+    Result.LoadVoices(False, []);
   Result.LoadFrom(FSettings);
   Result.OnSettingsChanged := @SettingsDialogChanged;
   Result.OnSaveSettings := @SettingsDialogSave;
   Result.OnConfirm := @Confirm;   // the shortcuts page asks as the main form does
+  Result.OnSpeakSample := @SettingsDialogSample;
 end;
 
 { Every change in the dialog is applied as it is made; the file is written when the dialog
@@ -2276,6 +2361,7 @@ begin
   else
     Wait := FCloseWaitMs;
   FCloseWaited := True;
+  StopSpeech;   // the document goes
   if FSession.IsOpen then
     FView.SetDoc(nil, 0);
   try
@@ -2310,6 +2396,10 @@ begin
     cmAutoTurn: Result := actAutoTurn;
     cmSaveAs: Result := actSaveAs;
     tyreader.commands.cmExit: Result := actExit;   // a form has a CMExit of its own
+    cmSpeak: Result := actSpeak;
+    cmConvertNone: Result := actConvertNone;
+    cmConvertSimplified: Result := actConvertSimplified;
+    cmConvertTraditional: Result := actConvertTraditional;
     cmCopyPage: Result := actCopyPage;
     cmNextLine: Result := actNextLine;
     cmPrevLine: Result := actPrevLine;
@@ -2391,6 +2481,11 @@ begin
         Result := rsHintLeaveFullScreen
       else
         Result := rsHintFullScreen;
+    cmSpeak:
+      if ReadingAloud then
+        Result := rsHintSpeakStop
+      else
+        Result := rsHintSpeakStart;
   else
     Result := CommandName(ACommand);
   end;
@@ -2438,7 +2533,10 @@ begin
   if FView.AutoTurning then
     FView.StopAutoTurn
   else
+  begin
+    StopSpeech;   // the two never run together
     FView.StartAutoTurn;   // nothing at the end of the book
+  end;
   UpdateAutoTurnButton;
   SyncScrollThumb;   // where auto turning left it behind
 end;
@@ -2473,6 +2571,214 @@ end;
 procedure TMainForm.FormWindowStateChange(Sender: TObject);
 begin
   WindowStateChanged(WindowState);
+end;
+
+{ --- reading aloud --- }
+
+function TMainForm.CreateSpeechEngine: TSpeechEngine;
+begin
+  Result := CreatePlatformSpeech;
+end;
+
+function TMainForm.ReadingAloud: Boolean;
+begin
+  Result := (FSpeech <> nil) and FSpeech.Active;
+end;
+
+procedure TMainForm.actSpeakExecute(Sender: TObject);
+begin
+  if ReadingAloud then
+    StopSpeech
+  else
+    StartSpeech;
+end;
+
+{ From the first character of the page; auto turning stops. Nothing without a book or an engine
+  (the command is hidden then, but its key may still reach it). }
+procedure TMainForm.StartSpeech;
+begin
+  if (FSpeech = nil) or not FView.HasDoc or not FSpeechEngine.Available then
+    Exit;
+  if FView.AutoTurning then
+  begin
+    FView.StopAutoTurn;
+    UpdateAutoTurnButton;
+  end;
+  SpeechTimer.Enabled := True;   // before Start: with nothing left to read it finishes inside
+  FSpeech.Start(FSession.Doc, FView.Position);
+  UpdateSpeechButton;
+  SyncScrollThumb;   // where auto turning left it behind
+end;
+
+{ Also what the settings dialog's sample is still saying. The engine is asked only when there is
+  something to stop. }
+procedure TMainForm.StopSpeech;
+begin
+  if FSpeech = nil then
+    Exit;
+  SpeechTimer.Enabled := False;
+  if FSpeech.Active or FSpeechEngine.Speaking then
+    FSpeech.Stop;
+  UpdateSpeechButton;
+end;
+
+{ The button stays down and the command checked while the book is read aloud. }
+procedure TMainForm.UpdateSpeechButton;
+var
+  Reading: Boolean;
+begin
+  Reading := ReadingAloud;
+  SpeakButton.Down := Reading;
+  actSpeak.Checked := Reading;
+  actSpeak.Hint := ShortcutHint(cmSpeak);
+end;
+
+procedure TMainForm.SpeechTimerTimer(Sender: TObject);
+begin
+  if FSpeech <> nil then
+    FSpeech.Tick;
+end;
+
+{ The voice, rate and volume of the settings, given to the engine when they change. }
+procedure TMainForm.ApplySpeechSettings;
+begin
+  if FSpeechEngine = nil then
+    Exit;
+  if not FSpeechSet or (FSpeechVoice <> FSettings.SpeechVoice) then
+    FSpeechEngine.SetVoice(FSettings.SpeechVoice);
+  if not FSpeechSet or (FSpeechRate <> FSettings.SpeechRate) then
+    FSpeechEngine.SetRate(FSettings.SpeechRate);
+  if not FSpeechSet or (FSpeechVolume <> FSettings.SpeechVolume) then
+    FSpeechEngine.SetVolume(FSettings.SpeechVolume);
+  FSpeechSet := True;
+  FSpeechVoice := FSettings.SpeechVoice;
+  FSpeechRate := FSettings.SpeechRate;
+  FSpeechVolume := FSettings.SpeechVolume;
+end;
+
+{ A chunk starts: the page goes to it when it does not start on the page, between the page's
+  first character and the end of its last whole line. }
+procedure TMainForm.SpeechProgress(Sender: TObject; APos: Integer);
+begin
+  if (APos >= FView.Position) and (APos < FView.PageEnd) then
+    Exit;
+  FSpeechMoving := True;
+  try
+    FView.GotoPos(APos);
+  finally
+    FSpeechMoving := False;
+  end;
+end;
+
+procedure TMainForm.SpeechFinished(Sender: TObject);
+begin
+  SpeechTimer.Enabled := False;
+  UpdateSpeechButton;
+  SyncScrollThumb;
+  ShowStatus(rsSpeechEnded);
+end;
+
+{ The engine said nothing for three chunks in a row. }
+procedure TMainForm.SpeechFailed(Sender: TObject);
+begin
+  SpeechTimer.Enabled := False;
+  UpdateSpeechButton;
+  SyncScrollThumb;
+  ShowStatus(rsSpeechFailed);
+end;
+
+{ The settings dialog's 试听: one sentence at the voice, rate and volume in effect, which the
+  dialog has applied already; the book's reading stops for it. }
+procedure TMainForm.SettingsDialogSample(Sender: TObject);
+begin
+  if not FSpeechEngine.Available then
+    Exit;
+  StopSpeech;
+  FSpeechEngine.Speak(UTF8Decode(rsSpeechSample));
+end;
+
+{ --- simplified / traditional --- }
+
+{ The open book shown in AMode, at the same place: the session rebuilds its document and
+  chapters (positions unchanged) and frees the old document, which the view and the reader let
+  go of first. The hits were in the old text; the chapter list is filled again, the bookmarks'
+  rows follow the text. With no book only the session's mode changes. }
+procedure TMainForm.ApplyConversion(AMode: THanConversion);
+var
+  Place: Integer;
+begin
+  if AMode <> FSession.Conversion then
+  begin
+    if not FSession.IsOpen then
+      FSession.SetConversion(AMode)
+    else
+    begin
+      StopSpeech;
+      Place := FView.Position;
+      FView.SetDoc(nil, 0);
+      try
+        FSession.SetConversion(AMode);
+      finally
+        FView.SetDoc(FSession.Doc, Place);
+      end;
+      ClearSearch;
+      FillTocList;
+      FillBookmarkList;
+      UpdateAutoTurnButton;   // a new document stopped auto turning
+    end;
+  end;
+  UpdateConversionActions;
+end;
+
+{ The three commands are one choice: the one in effect is checked. }
+procedure TMainForm.UpdateConversionActions;
+begin
+  actConvertNone.Checked := FSession.Conversion = hcNone;
+  actConvertSimplified.Checked := FSession.Conversion = hcSimplified;
+  actConvertTraditional.Checked := FSession.Conversion = hcTraditional;
+end;
+
+{ A setting, kept across books: applied at once and saved. }
+procedure TMainForm.ChooseConversion(AMode: THanConversion);
+var
+  S: TReaderSettings;
+begin
+  S := FSettings;
+  S.HanConversion := HanConversionKey(AMode);
+  ApplySettings(S);
+end;
+
+procedure TMainForm.actConvertNoneExecute(Sender: TObject);
+begin
+  ChooseConversion(hcNone);
+end;
+
+procedure TMainForm.actConvertSimplifiedExecute(Sender: TObject);
+begin
+  ChooseConversion(hcSimplified);
+end;
+
+procedure TMainForm.actConvertTraditionalExecute(Sender: TObject);
+begin
+  ChooseConversion(hcTraditional);
+end;
+
+{ What a bookmark's row says: its name; else the text at its place as the book shows it now --
+  the text there when it is the excerpt stored, in whatever conversion that was stored (they are
+  compared as simplified, as RelocatePosition compares them), else the stored excerpt in the
+  conversion in use. }
+function TMainForm.BookmarkWords(const AMark: TBookmark): UnicodeString;
+var
+  Stored, Here: UnicodeString;
+begin
+  if AMark.Name <> '' then
+    Exit(UTF8Decode(AMark.Name));
+  Stored := UTF8Decode(AMark.Excerpt);
+  Here := Copy(FSession.Doc.Excerpt(AMark.Position, BookmarkExcerptChars), 1, Length(Stored));
+  if (Stored <> '') and (ConvertHan(Here, hcSimplified) = ConvertHan(Stored, hcSimplified)) then
+    Result := Here
+  else
+    Result := ConvertHan(Stored, FSession.Conversion);
 end;
 
 { --- the reading commands: their keys act on the page only (ViewKeyDown) --- }

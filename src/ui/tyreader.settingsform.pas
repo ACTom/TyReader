@@ -56,6 +56,8 @@ type
     MarginBottomLabel: TTyLabel;
     MarginBottomEdit: TTySpinEdit;
     MarginBottomUnit: TTyLabel;
+    HanLabel: TTyLabel;
+    HanCombo: TTyComboBox;
     SchemePage: TTyTabSheet;
     SchemeLabel: TTyLabel;
     SchemeCombo: TTyComboBox;
@@ -89,6 +91,16 @@ type
     AutoSpeedLabel: TTyLabel;
     AutoSpeedTrack: TTyTrackBar;
     AutoSpeedValue: TTyLabel;
+    SpeechPage: TTyTabSheet;
+    VoiceLabel: TTyLabel;
+    VoiceCombo: TTyComboBox;
+    RateLabel: TTyLabel;
+    RateTrack: TTyTrackBar;
+    RateValue: TTyLabel;
+    VolumeLabel: TTyLabel;
+    VolumeTrack: TTyTrackBar;
+    VolumeValue: TTyLabel;
+    SampleButton: TTyButton;
     ShortcutsPage: TTyTabSheet;
     ShortcutList: TTyListView;
     ShortcutKeys: TTyListBox;
@@ -125,6 +137,7 @@ type
     procedure RemoveKeyButtonClick(Sender: TObject);
     procedure ResetCommandButtonClick(Sender: TObject);
     procedure ResetAllKeysButtonClick(Sender: TObject);
+    procedure SampleButtonClick(Sender: TObject);
   private
     FBase: TReaderSettings;      // what LoadFrom was given; the controls are laid over it
     FFontName: string;
@@ -136,7 +149,15 @@ type
     FOnSettingsChanged: TSettingsChangedEvent;
     FOnSaveSettings: TNotifyEvent;
     FOnConfirm: TConfirmEvent;
+    FVoices: TStringArray;       // the engine's voices: VoiceCombo's rows after the default
+    FOnSpeakSample: TNotifyEvent;
     procedure ShowFontName;
+    { VoiceCombo's row for AVoice: the default for '' or when there are no voices to choose
+      from; none for a voice the engine does not have. Enabled only with voices. }
+    procedure ShowVoice(const AVoice: string);
+    { The voice the controls say: '' the default; the loaded one when VoiceCombo has no row
+      selected or no voices to choose from. }
+    function ChosenVoice: string;
     procedure ShowPicture;
     { What follows other controls: the custom colour controls are for 'custom' only, the
       speed control is the chosen mode's, the preview wears the scheme. }
@@ -174,6 +195,12 @@ type
     { Asked before a key another command has is given to the selected one; nil asks with a
       dialog. The main form passes its own; tests set it so that no dialog shows. }
     property OnConfirm: TConfirmEvent read FOnConfirm write FOnConfirm;
+    { The speech page: hidden without an engine (AAvailable False); else its voice list is
+      the default and then AVoices, the engine's, and can be chosen from only when AVoices has
+      some. The voice the controls say stays chosen. Fires nothing. }
+    procedure LoadVoices(AAvailable: Boolean; const AVoices: array of string);
+    { 试听: the owner speaks a sentence with the settings reported so far. }
+    property OnSpeakSample: TNotifyEvent read FOnSpeakSample write FOnSpeakSample;
   end;
 
 { The one list of the fields the dialog edits: copies them from ASrc into ADest and leaves
@@ -185,7 +212,7 @@ implementation
 
 uses
   Dialogs, tyControls.BuiltinThemes, tyControls.Dialogs,
-  tyreader.strings;
+  tyreader.hanconv, tyreader.strings;
 
 {$R *.lfm}
 
@@ -230,6 +257,10 @@ begin
   ADest.AutoScrollSpeed := ASrc.AutoScrollSpeed;
   ADest.Shortcuts := ASrc.Shortcuts;
   ADest.RestoreLastBook := ASrc.RestoreLastBook;
+  ADest.HanConversion := ASrc.HanConversion;
+  ADest.SpeechVoice := ASrc.SpeechVoice;
+  ADest.SpeechRate := ASrc.SpeechRate;
+  ADest.SpeechVolume := ASrc.SpeechVolume;
 end;
 
 { The row whose text is exactly AName, -1 when there is none. }
@@ -366,6 +397,11 @@ begin
   AutoModeCombo.Items.Add(rsAutoTurnLine);
   AutoModeCombo.Items.Add(rsAutoTurnPage);
   AutoModeCombo.Items.Add(rsAutoTurnScroll);
+  // THanConversion's order
+  HanCombo.Items.Add(rsCmdConvertNone);
+  HanCombo.Items.Add(rsCmdConvertSimplified);
+  HanCombo.Items.Add(rsCmdConvertTraditional);
+  VoiceCombo.Items.Add(rsVoiceDefault);   // the voices come with LoadVoices
   Preview.Caption := rsSchemeSample;
   PictureDlg.Title := rsPictureDialogTitle;
   LoadFrom(DefaultSettings);
@@ -397,6 +433,7 @@ begin
     MarginRightEdit.Value := ASettings.MarginRight;
     MarginTopEdit.Value := ASettings.MarginTop;
     MarginBottomEdit.Value := ASettings.MarginBottom;
+    HanCombo.ItemIndex := Ord(HanConversionFromKey(ASettings.HanConversion));
     SchemeCombo.ItemIndex := IndexOfName(SchemeNames, ASettings.ReadingScheme);
     BackColorButton.SelectedColor := HexColor(ASettings.SchemeBackColor);
     TextColorButton.SelectedColor := HexColor(ASettings.SchemeTextColor);
@@ -417,6 +454,9 @@ begin
     else
       ModeCombo.ItemIndex := 0;
     RestoreCheck.Checked := ASettings.RestoreLastBook;
+    ShowVoice(ASettings.SpeechVoice);
+    RateTrack.Position := ASettings.SpeechRate;
+    VolumeTrack.Position := ASettings.SpeechVolume;
     FKeys := EffectiveShortcuts(ASettings.Shortcuts);
     ShowShortcuts(0);
     UpdateDependents;
@@ -460,6 +500,14 @@ begin
   Result.AutoScrollSpeed := AutoSpeedTrack.Position;
   Result.Shortcuts := FKeys;
   Result.RestoreLastBook := RestoreCheck.Checked;
+  if (HanCombo.ItemIndex >= Ord(Low(THanConversion)))
+    and (HanCombo.ItemIndex <= Ord(High(THanConversion))) then
+    Result.HanConversion := HanConversionKey(THanConversion(HanCombo.ItemIndex))
+  else
+    Result.HanConversion := FBase.HanConversion;
+  Result.SpeechVoice := ChosenVoice;
+  Result.SpeechRate := RateTrack.Position;
+  Result.SpeechVolume := VolumeTrack.Position;
 end;
 
 function TSettingsForm.Current: TReaderSettings;
@@ -531,6 +579,8 @@ begin
   AutoSpeedTrack.Enabled := Scroll;
   AutoSpeedValue.Enabled := Scroll;
   AutoSpeedValue.Caption := Format(rsScrollSpeed, [AutoSpeedTrack.Position]);
+  RateValue.Caption := IntToStr(RateTrack.Position);
+  VolumeValue.Caption := IntToStr(VolumeTrack.Position);
 end;
 
 { The page's colours under the chosen scheme; the theme's own reading page under 'theme'. }
@@ -623,6 +673,68 @@ begin
   SaveTimer.Enabled := False;
   if Assigned(FOnSaveSettings) then
     FOnSaveSettings(Self);
+end;
+
+{ --- the speech page --- }
+
+procedure TSettingsForm.LoadVoices(AAvailable: Boolean; const AVoices: array of string);
+var
+  Voice: string;
+  WasLoading: Boolean;
+  I: Integer;
+begin
+  Voice := ChosenVoice;   // in the old rows
+  SpeechPage.TabVisible := AAvailable;
+  SetLength(FVoices, Length(AVoices));
+  for I := 0 to High(AVoices) do
+    FVoices[I] := AVoices[I];
+  WasLoading := FLoading;
+  FLoading := True;
+  try
+    VoiceCombo.Items.BeginUpdate;
+    try
+      VoiceCombo.Items.Clear;
+      VoiceCombo.Items.Add(rsVoiceDefault);
+      for I := 0 to High(FVoices) do
+        VoiceCombo.Items.Add(FVoices[I]);
+    finally
+      VoiceCombo.Items.EndUpdate;
+    end;
+    ShowVoice(Voice);
+  finally
+    FLoading := WasLoading;
+  end;
+end;
+
+procedure TSettingsForm.ShowVoice(const AVoice: string);
+var
+  I: Integer;
+begin
+  I := IndexOfName(FVoices, AVoice);
+  if (AVoice = '') or (Length(FVoices) = 0) then
+    VoiceCombo.ItemIndex := 0
+  else if I >= 0 then
+    VoiceCombo.ItemIndex := I + 1
+  else
+    VoiceCombo.ItemIndex := -1;   // ChosenVoice hands the loaded name back
+  VoiceCombo.Enabled := Length(FVoices) > 0;
+end;
+
+function TSettingsForm.ChosenVoice: string;
+begin
+  if (Length(FVoices) = 0) or (VoiceCombo.ItemIndex < 0)
+    or (VoiceCombo.ItemIndex > Length(FVoices)) then
+    Result := FBase.SpeechVoice
+  else if VoiceCombo.ItemIndex = 0 then
+    Result := ''
+  else
+    Result := FVoices[VoiceCombo.ItemIndex - 1];
+end;
+
+procedure TSettingsForm.SampleButtonClick(Sender: TObject);
+begin
+  if Assigned(FOnSpeakSample) then
+    FOnSpeakSample(Self);
 end;
 
 { --- the shortcuts page --- }

@@ -29,6 +29,7 @@ type
 
   { Reads a book aloud paragraph by paragraph. A chunk is the rest of a paragraph, or, when that
     is longer than SpeechChunkChars, the part up to the last sentence mark within the limit.
+    A chunk of only punctuation, symbols and blanks ('……', '＊＊＊') is skipped, never sent.
     The owner calls Tick about every 200 ms; it must Stop before freeing or replacing the
     document it passed to Start. Three chunks in a row already done at the first Tick after
     they started mean the engine says nothing: the reader stops and fires OnFailed. }
@@ -45,9 +46,12 @@ type
     FQuickChunks: Integer;   // chunks in a row done at their first Tick
     FInTick: Boolean;
     function BlankRange(AStart, AEnd: Integer): Boolean;
+    // something in [AStart, AEnd) is to be said: not only punctuation, symbols and blanks
+    function HasSpeech(AStart, AEnd: Integer): Boolean;
     function NextChunk(APos: Integer; out AStart, AEnd: Integer): Boolean;
     function ChunkText: UnicodeString;
-    // speaks the chunk from APos on, or finishes when the book has no more text
+    // speaks the first chunk from APos on with something to say, or finishes when the book has
+    // no more
     procedure SpeakFrom(APos: Integer);
   public
     constructor Create(AEngine: TSpeechEngine);   // does not own the engine
@@ -88,6 +92,31 @@ begin
   end;
 end;
 
+{ A unit nothing is said for: a blank, punctuation, a symbol, an emoji (by its high surrogate; a
+  low surrogate goes with the unit before it). Every other unit -- a letter of any script, a
+  digit, an ideograph -- is something to say. }
+function IsSilent(C: WideChar): Boolean;
+begin
+  case Ord(C) of
+    $0000..$002F, $003A..$0040, $005B..$0060, $007B..$00A9, $00AB..$00B1, $00B4,
+    $00B6..$00B8, $00BB, $00BF, $00D7, $00F7,
+    $2000..$206F,   // general punctuation: spaces, dashes, quotes, the ellipsis, the reference mark
+    $20A0..$20CF,   // currency
+    $2190..$23FF,   // arrows, mathematical operators, technical symbols
+    $2500..$27BF,   // box drawing, blocks, shapes, symbols, dingbats
+    $27C0..$27FF, $2900..$2BFF,   // more arrows, mathematical and other symbols
+    $3000..$3004, $3008..$3020, $3030, $303D..$303F, $30FB,   // CJK punctuation
+    $D83C..$D83E,   // emoji and pictographs
+    $DC00..$DFFF,   // the second half of a pair
+    $FE00..$FE1F, $FE30..$FE6F,   // variation selectors; vertical, compatibility and small forms
+    $FEFF,
+    $FF01..$FF0F, $FF1A..$FF20, $FF3B..$FF40, $FF5B..$FF65, $FFE0..$FFEE:   // full width
+      Result := True;
+  else
+    Result := False;
+  end;
+end;
+
 function IsClosingMark(C: WideChar): Boolean; inline;
 begin
   case C of
@@ -116,6 +145,16 @@ begin
     if not IsBlankChar(FDoc.Text[I + 1]) then
       Exit(False);
   Result := True;
+end;
+
+function TSpeechReader.HasSpeech(AStart, AEnd: Integer): Boolean;
+var
+  I: Integer;
+begin
+  for I := AStart to AEnd - 1 do
+    if not IsSilent(FDoc.Text[I + 1]) then
+      Exit(True);
+  Result := False;
 end;
 
 function TSpeechReader.NextChunk(APos: Integer; out AStart, AEnd: Integer): Boolean;
@@ -184,8 +223,13 @@ procedure TSpeechReader.SpeakFrom(APos: Integer);
 var
   S, E: Integer;
 begin
-  if NextChunk(APos, S, E) then
+  while NextChunk(APos, S, E) do
   begin
+    if not HasSpeech(S, E) then
+    begin
+      APos := E;   // a chunk is never empty: this moves on
+      Continue;
+    end;
     FActive := True;
     FChunkStart := S;
     FChunkEnd := E;
@@ -193,14 +237,12 @@ begin
     FEngine.Speak(ChunkText);
     if Assigned(FOnProgress) then
       FOnProgress(Self, S);
-  end
-  else
-  begin
-    FActive := False;
-    FDoc := nil;
-    if Assigned(FOnFinished) then
-      FOnFinished(Self);
+    Exit;
   end;
+  FActive := False;
+  FDoc := nil;
+  if Assigned(FOnFinished) then
+    FOnFinished(Self);
 end;
 
 procedure TSpeechReader.Start(ADoc: TTextDoc; APos: Integer);

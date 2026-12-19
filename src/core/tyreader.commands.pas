@@ -36,7 +36,8 @@ const
 type
   TCommand = (cmOpen, cmCloseBook, cmToggleSidebar, cmToggleMode, cmSettings, cmAddBookmark,
     cmJump, cmFind, cmFindNext, cmFindPrev, cmTocRules, cmFullScreen, cmAutoTurn, cmSaveAs,
-    cmExit, cmCopyPage, cmNextLine, cmPrevLine, cmNextPage, cmPrevPage, cmNextParagraph,
+    cmExit, cmSpeak, cmConvertNone, cmConvertSimplified, cmConvertTraditional,
+    cmCopyPage, cmNextLine, cmPrevLine, cmNextPage, cmPrevPage, cmNextParagraph,
     cmGotoStart, cmGotoEnd);
   TShortcuts = array of Word;           // TShortCut values
   TShortcutMap = array[TCommand] of TShortcuts;
@@ -80,7 +81,8 @@ const
   CommandKeys: array[TCommand] of string = (
     'open', 'closeBook', 'toggleSidebar', 'toggleMode', 'settings', 'addBookmark',
     'jump', 'find', 'findNext', 'findPrev', 'tocRules', 'fullScreen', 'autoTurn', 'saveAs',
-    'exit', 'copyPage', 'nextLine', 'prevLine', 'nextPage', 'prevPage', 'nextParagraph',
+    'exit', 'speak', 'convertNone', 'convertSimplified', 'convertTraditional',
+    'copyPage', 'nextLine', 'prevLine', 'nextPage', 'prevPage', 'nextParagraph',
     'gotoStart', 'gotoEnd');
 
 type
@@ -149,6 +151,7 @@ begin
     cmFullScreen: Result := Shortcuts2(VK_F1 + 10, scAlt or VK_RETURN);
     cmAutoTurn: Result := Shortcuts1(VK_F1 + 4);
     cmSaveAs: Result := Shortcuts1(scCtrl or (VK_A + 18));         // S
+    cmSpeak: Result := Shortcuts1(VK_F1 + 7);
     cmCopyPage: Result := Shortcuts1(scCtrl or (VK_A + 2));        // C
     cmNextLine: Result := Shortcuts1(VK_DOWN);
     cmPrevLine: Result := Shortcuts1(VK_UP);
@@ -164,7 +167,7 @@ begin
     cmGotoStart: Result := Shortcuts1(scCtrl or VK_HOME);
     cmGotoEnd: Result := Shortcuts1(scCtrl or VK_END);
   else
-    SetLength(Result, 0);   // toggleMode, settings, tocRules, exit: none by default
+    SetLength(Result, 0);   // toggleMode, settings, tocRules, exit, convert*: none by default
   end;
 end;
 

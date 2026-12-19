@@ -27,6 +27,10 @@ resourcestring
   rsCmdAutoTurn = '自动翻页';
   rsCmdSaveAs = '另存为 UTF-8';
   rsCmdExit = '退出';
+  rsCmdSpeak = '朗读';
+  rsCmdConvertNone = '不转换';
+  rsCmdConvertSimplified = '转为简体';
+  rsCmdConvertTraditional = '转为繁体';
   rsCmdCopyPage = '复制当前页';
   rsCmdNextLine = '下一行';
   rsCmdPrevLine = '上一行';
@@ -103,6 +107,11 @@ resourcestring
   rsSaveAsTitle = '另存为 UTF-8 文本';
   rsSaveAsFilter = '文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*';
   rsSavedAs = '已另存为 %s';
+  rsHintSpeakStart = '开始朗读';
+  rsHintSpeakStop = '停止朗读';
+  rsSpeechEnded = '朗读到了书末。';
+  rsSpeechFailed = '朗读没有出声，已停止。';
+  rsSpeechSample = '这是朗读的试听。';
 
   // TOC rules dialog
   rsTocPresetAuto = '自动识别';
@@ -133,6 +142,7 @@ resourcestring
   rsAutoTurnPage = '按页';
   rsAutoTurnScroll = '平滑滚动';
   rsScrollSpeed = '%d 像素/秒';
+  rsVoiceDefault = '默认';
   rsShortcutTaken = '%s 已经用于“%s”。改给现在这个命令吗？';   // the key, the command that has it
   // one character alone would be a Char constant, which a resourcestring cannot be
   rsShortcutNone = '—' + '';
@@ -141,7 +151,8 @@ resourcestring
   rsShortcutHelp = '在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。' +
     '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24。';
 
-{ The command's name: rsCmdOpen ... rsCmdGotoEnd. }
+{ The command's name: rsCmdOpen ... rsCmdGotoEnd; the simplified/traditional settings combo
+  box's rows are the three conversion commands' names. }
 function CommandName(ACommand: TCommand): string;
 
 implementation
@@ -164,6 +175,10 @@ begin
     cmAutoTurn: Result := rsCmdAutoTurn;
     cmSaveAs: Result := rsCmdSaveAs;
     cmExit: Result := rsCmdExit;
+    cmSpeak: Result := rsCmdSpeak;
+    cmConvertNone: Result := rsCmdConvertNone;
+    cmConvertSimplified: Result := rsCmdConvertSimplified;
+    cmConvertTraditional: Result := rsCmdConvertTraditional;
     cmCopyPage: Result := rsCmdCopyPage;
     cmNextLine: Result := rsCmdNextLine;
     cmPrevLine: Result := rsCmdPrevLine;
