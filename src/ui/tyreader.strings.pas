@@ -68,6 +68,24 @@ resourcestring
 
   // settings dialog
   rsDefaultFont = '默认字体';
+  rsSchemeTheme = '跟随主题';
+  rsSchemePaper = '纸张';
+  rsSchemeGreen = '护眼绿';
+  rsSchemeNight = '夜间';
+  rsSchemeCustom = '自定义';
+  rsSchemeSample = '雨是从傍晚开始下的，打在青石板上。';
+  rsPictureCenter = '居中';
+  rsPictureStretch = '拉伸';
+  rsPictureTile = '平铺';
+  rsNoPicture = '未选图片';
+  rsPictureDialogTitle = '选择背景图片';
+  rsScrollBarHidden = '不显示';
+  rsScrollBarAuto = '自动隐藏';
+  rsScrollBarAlways = '一直显示';
+  rsAutoTurnLine = '按行';
+  rsAutoTurnPage = '按页';
+  rsAutoTurnScroll = '平滑滚动';
+  rsScrollSpeed = '%d 像素/秒';
 
 implementation
 

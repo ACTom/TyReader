@@ -226,6 +226,7 @@ type
     function WriteSettings: string;
     function LoadWarning(ASettingsResult, ALibraryResult: TJsonLoadResult): string;
     procedure SettingsDialogChanged(Sender: TObject; const ASettings: TReaderSettings);
+    procedure SettingsDialogSave(Sender: TObject);
   protected
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
@@ -272,7 +273,9 @@ type
     property CurrentHit: Integer read FCurrentHit;
     function OpenBookFile(const APath: string): Boolean;   // False + status text on failure; never a dialog
     procedure CloseBook;                                    // back to the recent-books page
-    procedure ApplySettings(const ASettings: TReaderSettings);  // to controller, view, scroll bar; saves
+    { To controller, view, scroll bar (ApplyLook), then saved (StoreSettings). The settings
+      dialog applies with ApplyLook alone and has the save done when its edits stop. }
+    procedure ApplySettings(const ASettings: TReaderSettings);
     property Settings: TReaderSettings read FSettings;
     property View: TTyReaderView read FView;
     property Session: TReaderSession read FSession;
@@ -1720,12 +1723,19 @@ begin
   Result := TSettingsForm.Create(Self);
   Result.LoadFrom(FSettings);
   Result.OnSettingsChanged := @SettingsDialogChanged;
+  Result.OnSaveSettings := @SettingsDialogSave;
 end;
 
-{ Every change in the dialog is applied, and saved, as it is made. }
+{ Every change in the dialog is applied as it is made; the file is written when the dialog
+  asks (SettingsDialogSave), once the changes stop or it closes. }
 procedure TMainForm.SettingsDialogChanged(Sender: TObject; const ASettings: TReaderSettings);
 begin
-  ApplySettings(ASettings);
+  ApplyLook(ASettings);
+end;
+
+procedure TMainForm.SettingsDialogSave(Sender: TObject);
+begin
+  StoreSettings;
 end;
 
 procedure TMainForm.actExitExecute(Sender: TObject);
