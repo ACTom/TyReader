@@ -166,6 +166,8 @@ type
     procedure ViewMenuPopup(Sender: TObject);
     procedure EncodingClick(Sender: TObject);
     procedure ProgressTrackChange(Sender: TObject);
+    procedure ProgressTrackMouseDown(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Integer);
     procedure ProgressTrackMouseUp(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Integer);
     procedure ReadScrollChange(Sender: TObject);
@@ -292,6 +294,8 @@ type
     FMenuMarks: array of Integer; // the places behind 书签's bookmark rows (FillBookmarkMenu), by Tag
     FRestSeconds: Integer;        // reading time counted towards the rest reminder (CountRestSecond)
     FRestCounted: TDateTime;      // when its last second was counted; 0 never
+    FDialogs: Integer;            // modal windows of the page open now (BeginDialog)
+    FEdgeWaits: set of TEdgeOverlay;   // taken away by its key with the pointer at its edge
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -409,6 +413,9 @@ type
     procedure BookmarkMenuItemClick(Sender: TObject);
     procedure ShowReadingKeysInMenu(AItem: TMenuItem);
     procedure CountRestSecond(ANow: TDateTime);
+    procedure BeginDialog;
+    procedure EndDialog;
+    procedure EndLostDrag;
   protected
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
@@ -429,6 +436,15 @@ type
       sets to the file chosen; False when the user cancels. The save dialog; virtual so that a
       test can see the file offered and answer without one. }
     function ChooseSaveFile(var AFileName: string): Boolean; virtual;
+    { Asks for the book actOpen opens (the open dialog); False when the user cancels. Virtual so
+      that a test can answer without a dialog. }
+    function ChooseOpenFile(out AFileName: string): Boolean; virtual;
+    { ADialog shown modal (the copy window, the TOC rules, the settings); its modal result.
+      Virtual so that a test can answer without showing it. }
+    function RunModal(ADialog: TCustomForm): Integer; virtual;
+    { A line of text asked for (jump, rename a bookmark) in TyInputQuery; False when cancelled.
+      Virtual so that a test can answer without a dialog. }
+    function AskText(const ATitle, APrompt: string; var AValue: string): Boolean; virtual;
     { The engine the window reads aloud with, made once in FormCreate and owned by the window:
       the platform's (CreatePlatformSpeech). Virtual so that a test can give a fake one, which
       never makes a sound. One that is not Available hides the speech command and the settings
@@ -444,8 +460,9 @@ type
     { The tray icon in the notification area or out of it (TrayIcon.Visible). Virtual so that a
       test can see it done without an icon. }
     procedure SetTrayIconShown(AShown: Boolean); virtual;
-    { A modal window of this program is open (Screen.GetCurrentModalForm): the boss key waits
-      for it to close. Virtual so that a test can say one is. }
+    { A modal window of this program is open (Screen.GetCurrentModalForm): the boss key and the
+      bars over the page in full screen (EdgeTick) wait for it to close. Virtual so that a test can
+      say one is. }
     function ModalOpen: Boolean; virtual;
     { Saves everything a later run needs; FormClose (a real exit) and FormDestroy each do it, so
       either alone is enough. The library waits up to CloseWaitMs for another copy's save to end,
@@ -541,8 +558,10 @@ type
       coordinates: a bar comes over the page when the pointer reaches its edge (the left one only
       with a book open) and goes once the pointer has been off it, and 8 px round it, for more
       than 500 ms; one a command brought (the sidebar by its key) stays until the pointer has
-      been on it, and goes as the others from then on. The pointer resting on the page 3 s is
-      hidden. Nothing when not in full screen. Public for the tests. }
+      been on it, and goes as the others from then on; one its key took away with the pointer at
+      its edge comes again only once the pointer has left the edge. The pointer resting on the
+      page 3 s is hidden. Nothing when not in full screen, nor while a modal window is open
+      (ModalOpen). Public for the tests. }
     procedure EdgeTick(const ACursor: TPoint; ANow: TDateTime);
     { A press and a release of a mouse button at P on the page (the view's client px) at ANow.
       With ClickToTurn on, a left click turns a page: back when pressed on the left third of the
@@ -560,7 +579,7 @@ type
     property OnInFront: TQueryEvent read FOnInFront write FOnInFront;
     { Writes the open book's normalized text to AFileName: UTF-8 without a byte order mark, its
       lines broken by LineEnding, through a temporary file put in the target's place
-      (SaveTextAtomic; the folder must exist). Over the book's own file it stays that book: read
+      (SaveTextAtomic; the folder must exist); a read-only file is left as it is, with a notice. Over the book's own file it stays that book: read
       as UTF-8 from then on, the next open finds it by its path, with the same text, the place
       and the bookmarks where they were. Said in the status line; False, the reason as a notice,
       when the save fails; False without a book. actSaveAs runs it with the file asked for. }
@@ -1214,10 +1233,29 @@ begin
   FView.GotoProgress(ProgressTrack.Position / ProgressScale);
 end;
 
+{ Minor 8: auto turning waits while the track is pressed or dragged: SyncProgress would move the
+  thumb under the pointer. }
+procedure TMainForm.ProgressTrackMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if Button = mbLeft then
+    FView.PauseAutoTurn(apDrag);
+end;
+
 procedure TMainForm.ProgressTrackMouseUp(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 begin
+  if Button = mbLeft then
+    FView.ResumeAutoTurn(apDrag);
   FocusView;   // the keys page the book, not the track
+end;
+
+{ A drag whose release went to another window (the track lost the mouse) ends here, at the next
+  tick of the clock: nothing holds the track or the thumb any more. }
+procedure TMainForm.EndLostDrag;
+begin
+  if (GetCaptureControl <> ProgressTrack) and not ReadScroll.Dragging then
+    FView.ResumeAutoTurn(apDrag);
 end;
 
 procedure TMainForm.ReadScrollChange(Sender: TObject);
@@ -1232,7 +1270,15 @@ end;
 procedure TMainForm.ReadScrollScroll(Sender: TObject; ScrollCode: TScrollCode;
   var ScrollPos: Integer);
 begin
-  if (FView = nil) or not FView.HasDoc then
+  if FView = nil then
+    Exit;
+  // Minor 8: auto turning waits while the thumb is dragged; the bar ends every press with
+  // scEndScroll, a drag that lost the mouse too
+  if ScrollCode = scTrack then
+    FView.PauseAutoTurn(apDrag)
+  else if ScrollCode = scEndScroll then
+    FView.ResumeAutoTurn(apDrag);
+  if not FView.HasDoc then
     Exit;
   case ScrollCode of
     scLineUp: FView.PrevLine;
@@ -1461,11 +1507,16 @@ begin
   if FFullScreen then
   begin
     if SidePanel.Visible then
-      HideOverlay(eoLeft)
+    begin
+      HideOverlay(eoLeft);
+      // the pointer may be at the left edge, which would bring it straight back
+      Include(FEdgeWaits, eoLeft);
+    end
     else if OverlayAllowed(eoLeft) then
     begin
       ShowOverlay(eoLeft);
       Include(FOverlayHeld, eoLeft);
+      Exclude(FEdgeWaits, eoLeft);
     end;
     Exit;
   end;
@@ -1749,11 +1800,18 @@ end;
 procedure TMainForm.RenameBookmarkQuery(AIndex: Integer);
 var
   Value: string;
+  Asked: Boolean;
 begin
   if (AIndex < 0) or (AIndex > High(FMarks)) then
     Exit;
   Value := FMarks[AIndex].Name;
-  if TyInputQuery(rsRenameBookmarkTitle, rsRenameBookmarkPrompt, Value) then
+  BeginDialog;
+  try
+    Asked := AskText(rsRenameBookmarkTitle, rsRenameBookmarkPrompt, Value);
+  finally
+    EndDialog;
+  end;
+  if Asked then
     RenameBookmarkAt(AIndex, Trim(Value));
 end;
 
@@ -1765,9 +1823,16 @@ end;
 procedure TMainForm.actJumpExecute(Sender: TObject);
 var
   Value: string;
+  Asked: Boolean;
 begin
   Value := '';
-  if TyInputQuery(rsJumpTitle, rsJumpPrompt, Value) and JumpTo(Value) then
+  BeginDialog;
+  try
+    Asked := AskText(rsJumpTitle, rsJumpPrompt, Value);
+  finally
+    EndDialog;
+  end;
+  if Asked and JumpTo(Value) then
     FocusView;
 end;
 
@@ -2271,11 +2336,16 @@ end;
 
 function TMainForm.Confirm(const AText: string): Boolean;
 begin
-  if Assigned(FOnConfirm) then
-    Result := FOnConfirm(AText)
-  else
-    // "No" is the default: Del followed by Enter must not remove the book
-    Result := TyMessageDlg(AText, mtConfirmation, [mbYes, mbNo], 0, mbNo) = mrYes;
+  BeginDialog;
+  try
+    if Assigned(FOnConfirm) then
+      Result := FOnConfirm(AText)
+    else
+      // "No" is the default: Del followed by Enter must not remove the book
+      Result := TyMessageDlg(AText, mtConfirmation, [mbYes, mbNo], 0, mbNo) = mrYes;
+  finally
+    EndDialog;
+  end;
 end;
 
 procedure TMainForm.RecentListDblClick(Sender: TObject);
@@ -2443,9 +2513,37 @@ begin
 end;
 
 procedure TMainForm.actOpenExecute(Sender: TObject);
+var
+  Chosen: string;
+  Asked: Boolean;
 begin
-  if OpenDlg.Execute then
-    OpenBookFile(OpenDlg.FileName);
+  BeginDialog;
+  try
+    Asked := ChooseOpenFile(Chosen);
+  finally
+    EndDialog;
+  end;
+  if Asked then
+    OpenBookFile(Chosen);
+end;
+
+function TMainForm.ChooseOpenFile(out AFileName: string): Boolean;
+begin
+  Result := OpenDlg.Execute;
+  if Result then
+    AFileName := OpenDlg.FileName
+  else
+    AFileName := '';
+end;
+
+function TMainForm.RunModal(ADialog: TCustomForm): Integer;
+begin
+  Result := ADialog.ShowModal;
+end;
+
+function TMainForm.AskText(const ATitle, APrompt: string; var AValue: string): Boolean;
+begin
+  Result := TyInputQuery(ATitle, APrompt, AValue);
 end;
 
 procedure TMainForm.actCloseBookExecute(Sender: TObject);
@@ -2471,7 +2569,7 @@ var
 begin
   Dialog := CreateSettingsDialog;
   try
-    Dialog.ShowModal;
+    RunModal(Dialog);
   finally
     Dialog.Free;
   end;
@@ -2480,12 +2578,19 @@ end;
 procedure TMainForm.actTocRulesExecute(Sender: TObject);
 var
   Dialog: TTocRulesForm;
+  Answer: Integer;
 begin
   if not FSession.IsOpen then
     Exit;
   Dialog := CreateTocRulesDialog;
   try
-    if Dialog.ShowModal = mrOk then
+    BeginDialog;
+    try
+      Answer := RunModal(Dialog);
+    finally
+      EndDialog;
+    end;
+    if Answer = mrOk then
       ApplyTocPattern(Dialog.Pattern);
   finally
     Dialog.Free;
@@ -2584,6 +2689,7 @@ end;
 procedure TMainForm.ClockTimerTimer(Sender: TObject);
 begin
   UpdateClock;
+  EndLostDrag;
   AccrueReading(Application.Active, Now);
 end;
 
@@ -3194,7 +3300,30 @@ begin
   if AboutDialog.AppIcon.Graphic = nil then
     if not Application.Icon.Empty then
       AboutDialog.AppIcon.Assign(Application.Icon);
-  ExecuteAboutDialog;
+  BeginDialog;
+  try
+    ExecuteAboutDialog;
+  finally
+    EndDialog;
+  end;
+end;
+
+{ Minor 8: auto turning waits while a modal window of the page is open -- the copy window, the
+  jump and rename questions, the TOC rules, a confirmation, the file dialogs, About -- not the
+  settings dialog, whose changes show on the page as they are made. They may nest (a question
+  from a dialog). }
+procedure TMainForm.BeginDialog;
+begin
+  Inc(FDialogs);
+  FView.PauseAutoTurn(apDialog);
+end;
+
+procedure TMainForm.EndDialog;
+begin
+  if FDialogs > 0 then
+    Dec(FDialogs);
+  if FDialogs = 0 then
+    FView.ResumeAutoTurn(apDialog);
 end;
 
 procedure TMainForm.ExecuteAboutDialog;
@@ -3396,6 +3525,7 @@ begin
   for O := Low(TEdgeOverlay) to High(TEdgeOverlay) do
     FOverlaySeen[O] := 0;
   FOverlayHeld := [];
+  FEdgeWaits := [];
   FLastCursor := Point(Low(Integer), Low(Integer));   // the first tick counts as a move
   FCursorMoved := 0;
   EdgeTimer.Enabled := True;
@@ -3613,7 +3743,9 @@ procedure TMainForm.EdgeTick(const ACursor: TPoint; ANow: TDateTime);
 var
   O: TEdgeOverlay;
 begin
-  if not FFullScreen then
+  // Minor 9: under a modal window the bars stay as they are: one taken away would take the list
+  // the dialog came from, and the focus would go to a disabled window
+  if not FFullScreen or ModalOpen then
     Exit;
   if (ACursor.X <> FLastCursor.X) or (ACursor.Y <> FLastCursor.Y) then
   begin
@@ -3626,13 +3758,18 @@ begin
       HideOverlay(O)
     else if AtEdge(O, ACursor) then
     begin
+      if O in FEdgeWaits then
+        Continue;   // its key took it away with the pointer here: it waits for the pointer to go
       if not OverlayBar(O).Visible then
         ShowOverlay(O);
       FOverlaySeen[O] := ANow;
       Exclude(FOverlayHeld, O);   // the pointer's from now on
     end
-    else if OverlayBar(O).Visible then
+    else
     begin
+      Exclude(FEdgeWaits, O);   // the pointer left the edge: it brings the bar again
+      if not OverlayBar(O).Visible then
+        Continue;
       if OnOverlay(O, ACursor) then
       begin
         FOverlaySeen[O] := ANow;
@@ -3708,12 +3845,19 @@ end;
 procedure TMainForm.actCopyPageExecute(Sender: TObject);
 var
   Dialog: TCopyPageForm;
+  Answer: Integer;
 begin
   if not FView.HasDoc then
     Exit;
   Dialog := CreateCopyPageDialog;
   try
-    if Dialog.ShowModal = mrOk then
+    BeginDialog;
+    try
+      Answer := RunModal(Dialog);
+    finally
+      EndDialog;
+    end;
+    if Answer = mrOk then
       CopyText(Dialog.TextToCopy);
   finally
     Dialog.Free;
@@ -3741,11 +3885,18 @@ end;
 procedure TMainForm.actSaveAsExecute(Sender: TObject);
 var
   Target: string;
+  Asked: Boolean;
 begin
   if not FSession.IsOpen then
     Exit;
   Target := ChangeFileExt(FSession.Book.Path, '') + '-UTF8.txt';
-  if ChooseSaveFile(Target) then
+  BeginDialog;
+  try
+    Asked := ChooseSaveFile(Target);
+  finally
+    EndDialog;
+  end;
+  if Asked then
     SaveBookAs(Target);
 end;
 
@@ -3766,6 +3917,12 @@ begin
   if not FSession.IsOpen then
     Exit;
   Target := ExpandFileName(AFileName);
+  // Minor 7: the replace would clear a read-only file's protection (and leave a read-only backup)
+  if FileExists(Target) and (FileGetAttr(Target) and faReadOnly <> 0) then
+  begin
+    ShowNotice(Format(rsSaveReadOnly, [ExtractFileName(Target)]));
+    Exit;
+  end;
   try
     SaveTextAtomic(Target, UTF8Encode(WithLineEndings(FSession.Doc.Text)));
   except

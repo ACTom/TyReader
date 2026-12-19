@@ -108,6 +108,7 @@ resourcestring
   rsSaveAsTitle = '另存为 UTF-8 文本';
   rsSaveAsFilter = '文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*';
   rsSavedAs = '已另存为 %s';
+  rsSaveReadOnly = '“%s”是只读文件，没有保存。';   // %s: the file's name
   rsHintSpeakStart = '开始朗读';
   rsHintSpeakStop = '停止朗读';
   rsSpeechEnded = '朗读到了书末。';
@@ -153,7 +154,8 @@ resourcestring
   rsShortcutSeparator = '、' + '';   // between a command's keys in the list
   // the second sentence: tyreader.commands.ShortcutAllowedFor
   rsShortcutHelp = '在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。' +
-    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24。';
+    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24，' +
+    '但不能用 Ctrl+C、Ctrl+V 这类编辑键。';
 
 { The command's name: rsCmdOpen ... rsCmdGotoEnd; the simplified/traditional settings combo
   box's rows are the three conversion commands' names. }

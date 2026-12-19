@@ -846,7 +846,8 @@ begin
   AssertFalse('Space alone', BossKeyAllowed(VK_SPACE));
   AssertFalse('no key', BossKeyAllowed(0));
   AssertFalse('modifiers without a key', BossKeyAllowed(scCtrl or scAlt));
-  AssertFalse('a key the file cannot name', BossKeyAllowed(scCtrl or $BA));
+  // the keypad's separator; Ctrl+; ($BA) has a name since phase 4
+  AssertFalse('a key the file cannot name', BossKeyAllowed(scCtrl or $6C));
   WriteFixture('{"bossKey": "Q"}');
   AssertTrue(LoadSettings(FFile, T) = jlOk);
   AssertEquals('a letter alone: the default', 'Ctrl+Q', ShortcutToText(T.BossKey));

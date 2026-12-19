@@ -76,6 +76,7 @@ type
     procedure BossKeyNeedsAModifier;
     procedure BossKeyRowFollowsSupport;
     procedure GeneralPageHasRestReminder;
+    procedure PunctuationAndKeypadKeysCanBeAdded;
   end;
 
 implementation
@@ -864,8 +865,8 @@ begin
   AssertTrue('whole rows', F.ShortcutList.RowSelect);
   AssertTrue('bare keys too', F.HotKeyEdit.InvalidKeys = []);
   AssertEquals('在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。' +
-    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24。',
-    rsShortcutHelp);
+    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24，' +
+    '但不能用 Ctrl+C、Ctrl+V 这类编辑键。', rsShortcutHelp);
   AssertEquals(rsShortcutHelp, F.ShortcutHelp.Caption);
   // the selected command's keys, one a row
   F.ShortcutList.ItemIndex := Ord(cmNextPage);
@@ -939,12 +940,11 @@ begin
 end;
 
 { Esc, Enter, Tab and Backspace on their own are the dialog's and the field's (rsShortcutHelp);
-  a key the settings file has no name for would be lost when it is written. }
+  a key the settings file has no name for would be lost when it is written (the punctuation and
+  keypad keys have names since phase 4). }
 procedure TSettingsFormTest.KeysThatCannotBeAdded;
 const
-  VK_OEM_1 = $BA;   // ';'
-  Refused: array[0..5] of Word = (VK_ESCAPE, VK_RETURN, VK_TAB, VK_BACK,
-    scCtrl or VK_OEM_1, 0);
+  Refused: array[0..4] of Word = (VK_ESCAPE, VK_RETURN, VK_TAB, VK_BACK, 0);
 var
   I: Integer;
 begin
@@ -980,9 +980,9 @@ end;
 procedure TSettingsFormTest.TypingKeysOnlyForReadingCommands;
 const
   KeyK = VK_A + 10;
-  Refused: array[0..9] of Word = (KeyK, scShift or KeyK, VK_0, VK_SPACE, VK_DELETE, VK_HOME,
-    VK_LEFT, VK_NEXT, scShift or VK_INSERT, scShift or VK_DELETE);
-  Allowed: array[0..5] of Word = (scCtrl or VK_DELETE, scAlt or KeyK, scCtrl or scShift or KeyK,
+  Refused: array[0..10] of Word = (KeyK, scShift or KeyK, VK_0, VK_SPACE, VK_DELETE, VK_HOME,
+    VK_LEFT, VK_NEXT, scShift or VK_INSERT, scShift or VK_DELETE, scCtrl or VK_DELETE);
+  Allowed: array[0..5] of Word = (scAlt or VK_DELETE, scAlt or KeyK, scCtrl or scShift or KeyK,
     KeyF6, scShift or KeyF6, VK_INSERT);
 var
   S: TReaderSettings;
@@ -1592,6 +1592,35 @@ begin
   AssertFalse('back to the defaults', FLast.RestReminder);
   AssertEquals(1, FLast.RestHours);
   AssertEquals(1, F.RestHoursEdit.Value);
+end;
+
+{ Phase 3 Minor 11: the punctuation and keypad keys have names now, so the page records them;
+  a global command still needs Ctrl or Alt with them, and never takes an editing chord. }
+procedure TSettingsFormTest.PunctuationAndKeypadKeysCanBeAdded;
+const
+  VK_OEM_COMMA = $BC;
+  VK_ADD = $6B;
+  KeyCtrlC = scCtrl or (VK_A + 2);
+begin
+  F.LoadFrom(DefaultSettings);
+  F.ShortcutList.ItemIndex := Ord(cmNextPage);
+  F.HotKeyEdit.HotKey := VK_OEM_COMMA;
+  AssertTrue('the page takes a comma', F.AddKeyButton.Enabled);
+  F.AddKeyButton.Click;
+  AssertEquals(1, FEvents);
+  AssertEquals('PgDn,Right,Space,Comma', KeysOf(FLast.Shortcuts[cmNextPage]));
+  F.ShortcutList.ItemIndex := Ord(cmSettings);
+  F.HotKeyEdit.HotKey := scCtrl or VK_ADD;
+  AssertTrue('Ctrl and the keypad''s plus', F.AddKeyButton.Enabled);
+  F.AddKeyButton.Click;
+  AssertEquals('Ctrl+NumAdd', KeysOf(FLast.Shortcuts[cmSettings]));
+  F.ShortcutList.ItemIndex := Ord(cmFind);
+  F.HotKeyEdit.HotKey := VK_OEM_COMMA;
+  AssertFalse('a comma alone types', F.AddKeyButton.Enabled);
+  F.HotKeyEdit.HotKey := KeyCtrlC;
+  AssertFalse('Ctrl+C copies in the find box', F.AddKeyButton.Enabled);
+  F.ShortcutList.ItemIndex := Ord(cmNextLine);
+  AssertTrue('a reading command may (the copy''s: it would ask)', F.AddKeyButton.Enabled);
 end;
 
 initialization

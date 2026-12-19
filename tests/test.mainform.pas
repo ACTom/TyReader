@@ -29,7 +29,9 @@ type
     FCopied: string;      // what the clipboard stub was given last
     FCopyCount: Integer;
     FFake: TFakeSpeech;   // the speech engine of a form made by UseFakeSpeech; the form owns it
+    FConfirmWaited: Boolean;   // auto turning waited while ConfirmWhileTurning was asked
     function Confirm(const AText: string): Boolean;
+    function ConfirmWhileTurning(const AText: string): Boolean;
     function InFront: Boolean;
     procedure Copied(const AText: string);
     procedure WriteFile(const AName: string; const ABytes: RawByteString);
@@ -234,6 +236,11 @@ type
     procedure RestReminderAfterTheHours;
     procedure WritesMenuSamples;
     procedure WritesAboutSample;
+    procedure SaveAsOverAReadOnlyFileIsRefused;
+    procedure DialogsPauseAutoTurn;
+    procedure DragsPauseAutoTurn;
+    procedure EdgesWaitForADialog;
+    procedure SidebarKeyAtTheLeftEdgeWaitsForThePointer;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -274,7 +281,14 @@ type
     function ModalOpen: Boolean; override;
     function PersistState: string; override;
     procedure ExecuteAboutDialog; override;
+    function RunModal(ADialog: TCustomForm): Integer; override;
+    function AskText(const ATitle, APrompt: string; var AValue: string): Boolean; override;
+    function ChooseOpenFile(out AFileName: string): Boolean; override;
+    function ChooseSaveFile(var AFileName: string): Boolean; override;
   public
+    { 'TCopyPageForm paused;ask paused;': the dialogs asked for, which none shows (each is
+      cancelled), and whether auto turning waited while each was open. }
+    DialogLog: string;
     AboutShown: Integer;   // ExecuteAboutDialog's calls; what the dialog had, the last time:
     AboutAppName, AboutVersion, AboutDescription, AboutLicense, AboutLicenseText: string;
     AboutCopyright, AboutHomepage: string;
@@ -285,6 +299,9 @@ type
     RunningAtSave: string; // the timers (and auto turning, reading aloud) going at the last save
     function SettingsDialog: TSettingsForm;
     function FakeHotKey: TFakeHotKey;
+    { Auto turning, on, moves the page in a long step: False; it waits (paused): True. }
+    function AutoTurnWaits: Boolean;
+    procedure NoteDialog(const AName: string);
   end;
 
 var
@@ -372,8 +389,51 @@ begin
   Result := inherited PersistState;
 end;
 
+function TSpeechMainForm.AutoTurnWaits: Boolean;
+var
+  Before: Integer;
+begin
+  Before := View.Position;
+  View.AutoTurnStep(100000);
+  Result := View.Position = Before;
+end;
+
+procedure TSpeechMainForm.NoteDialog(const AName: string);
+begin
+  if AutoTurnWaits then
+    DialogLog := DialogLog + AName + ' paused;'
+  else
+    DialogLog := DialogLog + AName + ' running;';
+end;
+
+function TSpeechMainForm.RunModal(ADialog: TCustomForm): Integer;
+begin
+  NoteDialog(ADialog.ClassName);
+  Result := mrCancel;
+end;
+
+function TSpeechMainForm.AskText(const ATitle, APrompt: string; var AValue: string): Boolean;
+begin
+  NoteDialog('ask');
+  Result := False;
+end;
+
+function TSpeechMainForm.ChooseOpenFile(out AFileName: string): Boolean;
+begin
+  NoteDialog('open');
+  AFileName := '';
+  Result := False;
+end;
+
+function TSpeechMainForm.ChooseSaveFile(var AFileName: string): Boolean;
+begin
+  NoteDialog('save');
+  Result := False;
+end;
+
 procedure TSpeechMainForm.ExecuteAboutDialog;
 begin
+  NoteDialog('about');
   Inc(AboutShown);
   AboutAppName := AboutDialog.AppName;
   AboutVersion := AboutDialog.Version;
@@ -447,6 +507,12 @@ begin
   FAsked := AText;
   Inc(FAskCount);
   Result := FAnswer;
+end;
+
+function TMainFormTest.ConfirmWhileTurning(const AText: string): Boolean;
+begin
+  FConfirmWaited := (F as TSpeechMainForm).AutoTurnWaits;
+  Result := False;
 end;
 
 function TMainFormTest.InFront: Boolean;
@@ -2456,7 +2522,7 @@ end;
 procedure TMainFormTest.DuplicateKeysAreResolved;
 var
   S: TReaderSettings;
-  CtrlK, CtrlO, CtrlC: Word;
+  CtrlK, CtrlO, CtrlDown: Word;
   C: TCommand;
   All: array of Word;
   I, J: Integer;
@@ -2475,10 +2541,10 @@ var
     AssertEquals(AWhen + ': and loses Ctrl+O', 0, F.actFindPrev.SecondaryShortCuts.Count);
     AssertEquals(AWhen + ': jump keeps F5', VK_F5, F.actJump.SecondaryShortCuts.ShortCuts[0]);
     AssertEquals(AWhen + ': auto turn loses it', 0, F.actAutoTurn.ShortCut);
-    AssertEquals(AWhen + ': save as keeps Ctrl+C', CtrlC,
+    AssertEquals(AWhen + ': save as keeps Ctrl+Down', CtrlDown,
       F.actSaveAs.SecondaryShortCuts.ShortCuts[0]);
-    AssertEquals(AWhen + ': copy page has no key left', rsCmdCopyPage,
-      F.ShortcutHint(cmCopyPage));
+    AssertEquals(AWhen + ': next paragraph has no key left', rsCmdNextParagraph,
+      F.ShortcutHint(cmNextParagraph));
     AssertEquals(AWhen + ': auto turn''s hint has no key', rsHintAutoTurnStart,
       F.ShortcutHint(cmAutoTurn));
   end;
@@ -2486,12 +2552,13 @@ var
 begin
   CtrlK := ShortCut(VK_K, [ssCtrl]);
   CtrlO := ShortCut(VK_O, [ssCtrl]);
-  CtrlC := ShortCut(VK_C, [ssCtrl]);
+  CtrlDown := ShortCut(VK_DOWN, [ssCtrl]);
   S := F.Settings;
   S.Shortcuts[cmFind] := Keys([CtrlK, CtrlK, VK_F3]);            // F3 is find next's, later
   S.Shortcuts[cmFindPrev] := Keys([ShortCut(VK_F3, [ssShift]), CtrlO]);   // open's, earlier
   S.Shortcuts[cmJump] := Keys([ShortCut(VK_G, [ssCtrl]), VK_F5]);   // auto turn's, later
-  S.Shortcuts[cmSaveAs] := Keys([ShortCut(VK_S, [ssCtrl]), CtrlC]); // copy page's, a page key
+  // next paragraph's, a page key (Ctrl+C, the copy's, is an editing chord no global command takes)
+  S.Shortcuts[cmSaveAs] := Keys([ShortCut(VK_S, [ssCtrl]), CtrlDown]);
   S.Shortcuts[cmPrevPage] := Keys([VK_SPACE, VK_PRIOR, VK_PRIOR]);  // next page's, earlier
   F.ApplySettings(S);
   CheckActions('applied');
@@ -2522,7 +2589,7 @@ begin
   AssertEquals(0, PressOnPage(VK_PRIOR, []));
   AssertEquals('PgUp, listed twice, is the previous page''s', Expected, F.View.Position);
   F.View.GotoPos(5000);
-  AssertEquals('Ctrl+C is not the page''s any more', VK_C, PressOnPage(VK_C, [ssCtrl]));
+  AssertEquals('Ctrl+Down is not the page''s any more', VK_DOWN, PressOnPage(VK_DOWN, [ssCtrl]));
   // the same settings, the same keys
   F.ApplyShortcuts;
   CheckActions('again');
@@ -5373,6 +5440,157 @@ begin
     Dlg.Free;
   end;
   AssertTrue(FileExists(LookSampleDir + 'about-light.png'));
+end;
+
+{ --- phase 3's leftovers (phase 4, Task 10) --- }
+
+{ Minor 7: a read-only target is not written over (the replace would clear the attribute and
+  leave a read-only backup): a notice says so. }
+procedure TMainFormTest.SaveAsOverAReadOnlyFileIsRefused;
+var
+  Target: string;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  Target := FDir + 'locked.txt';
+  WriteFile(Target, 'old');
+  if FileSetAttr(Target, faReadOnly) <> 0 then
+    Ignore('this platform cannot mark a file read-only');
+  try
+    AssertFalse('not saved', F.SaveBookAs(Target));
+    AssertTrue('a notice', F.NoticeBar.Visible);
+    AssertEquals(Format(rsSaveReadOnly, ['locked.txt']), F.NoticeBar.Message);
+    AssertEquals('“locked.txt”是只读文件，没有保存。', F.NoticeBar.Message);
+    AssertEquals('the file is as it was', 'old', ReadFileToString(Target));
+    AssertTrue('and read-only still', FileGetAttr(Target) and faReadOnly <> 0);
+  finally
+    FileSetAttr(Target, 0);
+  end;
+  AssertTrue('writable: saved', F.SaveBookAs(Target));
+  AssertTrue('written over', ReadFileToString(Target) <> 'old');
+end;
+
+{ Minor 8: auto turning waits while a modal window of the page is open -- the copy window, the
+  jump and rename questions, the TOC rules, a confirmation, the file dialogs, About -- and goes on
+  once it closes; the settings dialog lets it run, for its live preview. }
+procedure TMainFormTest.DialogsPauseAutoTurn;
+var
+  G: TSpeechMainForm;
+  Dlg: TSettingsForm;
+begin
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(1000);
+  AssertTrue(F.AddBookmarkHere);
+  F.actAutoTurn.Execute;
+  AssertFalse('it turns', G.AutoTurnWaits);
+  F.actCopyPage.Execute;
+  F.actJump.Execute;
+  F.BookmarkList.ItemIndex := 0;
+  F.MenuBookmarkRename.Click;
+  F.actTocRules.Execute;
+  F.actOpen.Execute;
+  F.actSaveAs.Execute;
+  F.actAbout.Execute;
+  AssertEquals('TCopyPageForm paused;ask paused;ask paused;TTocRulesForm paused;open paused;' +
+    'save paused;about paused;', G.DialogLog);
+  AssertTrue('still on', F.View.AutoTurning);
+  AssertFalse('and turning again', G.AutoTurnWaits);
+  G.DialogLog := '';
+  F.actSettings.Execute;
+  AssertEquals('the settings dialog: it runs', 'TSettingsForm running;', G.DialogLog);
+  // a confirmation, here the one the shortcuts page asks before it moves a key
+  Dlg := G.SettingsDialog;
+  try
+    F.OnConfirm := @ConfirmWhileTurning;
+    Dlg.ShortcutList.ItemIndex := Ord(cmFind);
+    Dlg.HotKeyEdit.HotKey := scCtrl or (VK_A + 1);   // Ctrl+B, the bookmark command's
+    FConfirmWaited := False;
+    Dlg.AddKeyButton.Click;
+    AssertTrue('the question pauses it', FConfirmWaited);
+    AssertFalse('the settings dialog alone does not', G.AutoTurnWaits);
+  finally
+    Dlg.Free;
+  end;
+end;
+
+{ Minor 8: pressing or dragging on the progress track, or dragging the scroll bar's thumb, pauses
+  auto turning until it is let go of; a release that went elsewhere ends it at the next tick of
+  the clock. }
+procedure TMainFormTest.DragsPauseAutoTurn;
+var
+  G: TSpeechMainForm;
+  P: Integer;
+begin
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actAutoTurn.Execute;
+  F.ProgressTrack.OnMouseDown(F.ProgressTrack, mbLeft, [ssLeft], 10, 5);
+  AssertTrue('pressed on the track', G.AutoTurnWaits);
+  F.ProgressTrack.OnMouseUp(F.ProgressTrack, mbLeft, [], 10, 5);
+  AssertFalse('let go of', G.AutoTurnWaits);
+  F.ProgressTrack.OnMouseDown(F.ProgressTrack, mbRight, [ssRight], 10, 5);
+  AssertFalse('the right button drags nothing', G.AutoTurnWaits);
+  P := F.ReadScroll.Position;
+  F.ReadScroll.OnScroll(F.ReadScroll, scTrack, P);
+  AssertTrue('the thumb dragged', G.AutoTurnWaits);
+  F.ReadScroll.OnScroll(F.ReadScroll, scEndScroll, P);
+  AssertFalse('let go of', G.AutoTurnWaits);
+  F.ProgressTrack.OnMouseDown(F.ProgressTrack, mbLeft, [ssLeft], 10, 5);
+  F.ClockTimer.OnTimer(F.ClockTimer);
+  AssertFalse('nothing held any more at the clock''s tick', G.AutoTurnWaits);
+  AssertTrue(F.View.AutoTurning);
+end;
+
+{ Minor 9: in full screen the bars neither come nor go while a modal window is open. }
+procedure TMainFormTest.EdgesWaitForADialog;
+var
+  G: TSpeechMainForm;
+  T: TDateTime;
+begin
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.SetFullScreen(True);
+  LayOut(F);
+  T := Now;
+  G.FakeModal := True;
+  F.EdgeTick(Point(300, 0), T);
+  AssertFalse('the top edge brings nothing under a dialog', F.WindowBar.Visible);
+  G.FakeModal := False;
+  F.EdgeTick(Point(300, 0), T);
+  AssertTrue(F.WindowBar.Visible);
+  G.FakeModal := True;
+  F.EdgeTick(Point(300, 300), After(T, 2));
+  AssertTrue('nor takes a bar away', F.WindowBar.Visible);
+  G.FakeModal := False;
+  F.EdgeTick(Point(300, 300), After(T, 2));
+  AssertFalse('the dialog closed: it goes', F.WindowBar.Visible);
+end;
+
+{ The sidebar's key in full screen takes the sidebar away even with the pointer at the left edge;
+  the edge brings it back only once the pointer has left it. }
+procedure TMainFormTest.SidebarKeyAtTheLeftEdgeWaitsForThePointer;
+var
+  T: TDateTime;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.SetFullScreen(True);
+  LayOut(F);
+  T := Now;
+  F.EdgeTick(Point(1, 300), T);
+  AssertTrue('the left edge brings it', F.SidePanel.Visible);
+  F.actToggleSidebar.Execute;
+  AssertFalse('the key takes it away', F.SidePanel.Visible);
+  F.EdgeTick(Point(1, 300), After(T, 0.1));
+  F.EdgeTick(Point(1, 310), After(T, 0.2));
+  AssertFalse('the pointer still at the edge: it stays away', F.SidePanel.Visible);
+  F.EdgeTick(Point(200, 310), After(T, 0.3));
+  F.EdgeTick(Point(1, 310), After(T, 0.4));
+  AssertTrue('the pointer left and came back: it comes', F.SidePanel.Visible);
+  // the key brings it back at once, wherever the pointer is
+  F.actToggleSidebar.Execute;
+  AssertFalse(F.SidePanel.Visible);
+  F.actToggleSidebar.Execute;
+  AssertTrue(F.SidePanel.Visible);
 end;
 
 initialization

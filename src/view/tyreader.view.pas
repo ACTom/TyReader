@@ -10,8 +10,9 @@ uses
   tyreader.textdoc, tyreader.layout, tyreader.pager, tyreader.settings;
 
 type
-  { Why auto turning waits: a mouse button held on the page, the window minimized. }
-  TAutoTurnPause = (apMouse, apMinimized);
+  { Why auto turning waits: a mouse button held on the page, the window minimized, a modal window
+  of the page open, the progress track or the scroll bar's thumb dragged. }
+  TAutoTurnPause = (apMouse, apMinimized, apDialog, apDrag);
   { The picture a frame drew: none, the quick stretch drawn while the size is still changing,
     or the picture at its final quality. }
   TPictureQuality = (pqNone, pqFast, pqFine);
@@ -237,7 +238,7 @@ type
     procedure StartAutoTurn;
     procedure StopAutoTurn;
     { Auto turning waits while any reason is given and goes on once none is left. A mouse
-      button held on the page is the view's own reason; minimizing is the form's. }
+      button held on the page is the view's own reason; the others are the form's. }
     procedure PauseAutoTurn(AReason: TAutoTurnPause);
     procedure ResumeAutoTurn(AReason: TAutoTurnPause);
     { Moves the page by what auto turning does in AElapsedMs; the timer's work, public for the

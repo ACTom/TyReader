@@ -300,6 +300,7 @@ object MainForm: TMainForm
       Max = 10000
       Frequency = 0
       OnChange = ProgressTrackChange
+      OnMouseDown = ProgressTrackMouseDown
       OnMouseUp = ProgressTrackMouseUp
     end
   end

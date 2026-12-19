@@ -26,6 +26,8 @@ type
     procedure SpeechAndConversionCommands;
     procedure OldSettingsFileGetsTheNewDefaults;
     procedure AboutCommand;
+    procedure EditingChordsAreNoGlobalKeys;
+    procedure PunctuationAndKeypadHaveNames;
   end;
 
 implementation
@@ -277,8 +279,8 @@ const
     VK_ESCAPE, scShift or VK_DELETE, scShift or VK_INSERT, scShift or VK_HOME,
     scShift or VK_LEFT, scShift or VK_NEXT, scShift or VK_RETURN, scMeta or VK_A);
   Global: array[0..13] of Word = (
-    scCtrl or VK_A, scAlt or VK_A, scCtrl or scShift or VK_A, scCtrl or VK_0,
-    scAlt or VK_RETURN, scCtrl or VK_SPACE, scCtrl or VK_DELETE, scAlt or VK_LEFT,
+    scCtrl or (VK_A + 1), scAlt or VK_A, scCtrl or scShift or VK_A, scCtrl or VK_0,
+    scAlt or VK_RETURN, scCtrl or VK_SPACE, scAlt or VK_DELETE, scAlt or VK_LEFT,
     scCtrl or VK_OEM_1, VK_F1, VK_F1 + 23, scShift or (VK_F1 + 2), scMeta or (VK_F1 + 4),
     VK_INSERT);
 var
@@ -419,6 +421,64 @@ begin
   AssertEquals('no key by default', 0, Length(DefaultShortcuts(cmAbout)));
   AssertTrue('the reading commands are where they were',
     ReadingCommands = [cmCopyPage .. cmGotoEnd]);
+end;
+
+{ Phase 3 Minor 10: a global command acts wherever the focus is, the find box included, so it
+  gets none of the standard editing chords either; a reading command, whose keys act on the page
+  only, may have them. }
+procedure TCommandsTest.EditingChordsAreNoGlobalKeys;
+const
+  VK_C = VK_A + 2;  VK_V = VK_A + 21;  VK_X = VK_A + 23;  VK_Y = VK_A + 24;  VK_Z = VK_A + 25;
+  Chords: array[0..16] of Word = (
+    scCtrl or VK_A, scCtrl or VK_C, scCtrl or VK_V, scCtrl or VK_X, scCtrl or VK_Z,
+    scCtrl or VK_Y, scCtrl or VK_INSERT, scCtrl or VK_LEFT, scCtrl or VK_RIGHT,
+    scCtrl or scShift or VK_LEFT, scCtrl or scShift or VK_RIGHT, scCtrl or VK_BACK,
+    scCtrl or VK_DELETE, scCtrl or VK_HOME, scCtrl or VK_END, scCtrl or scShift or VK_HOME,
+    scCtrl or scShift or VK_END);
+  Others: array[0..6] of Word = (
+    scCtrl or (VK_A + 1), scCtrl or scShift or VK_C, scCtrl or scAlt or VK_V, scAlt or VK_LEFT,
+    scCtrl or VK_UP, scAlt or VK_BACK, scCtrl or scShift or VK_DELETE);
+var
+  I: Integer;
+  C: TCommand;
+begin
+  for I := 0 to High(Chords) do
+    for C := Low(TCommand) to High(TCommand) do
+      AssertEquals(CommandKey(C) + ': ' + ShortcutToText(Chords[I]), C in ReadingCommands,
+        ShortcutAllowedFor(C, Chords[I]));
+  for I := 0 to High(Others) do
+    for C := Low(TCommand) to High(TCommand) do
+      AssertTrue(CommandKey(C) + ': ' + ShortcutToText(Others[I]),
+        ShortcutAllowedFor(C, Others[I]));
+end;
+
+{ Phase 3 Minor 11: the punctuation keys (US layout positions) and the numeric keypad have
+  names the settings file can hold. }
+procedure TCommandsTest.PunctuationAndKeypadHaveNames;
+const
+  Names: array[0..26] of string = ('Semicolon', 'Equals', 'Comma', 'Minus', 'Period', 'Slash',
+    'Backquote', 'LBracket', 'Backslash', 'RBracket', 'Quote', 'Num0', 'Num1', 'Num2', 'Num3',
+    'Num4', 'Num5', 'Num6', 'Num7', 'Num8', 'Num9', 'NumMul', 'NumAdd', 'NumSub', 'NumDecimal',
+    'NumDiv', 'Ctrl+Shift+Comma');
+  Keys: array[0..26] of Word = ($BA, $BB, $BC, $BD, $BE, $BF, $C0, $DB, $DC, $DD, $DE,
+    $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $6A, $6B, $6D, $6E, $6F,
+    scCtrl or scShift or $BC);
+var
+  I: Integer;
+  V: Word;
+begin
+  for I := 0 to High(Names) do
+  begin
+    AssertEquals(Names[I], ShortcutToText(Keys[I]));
+    AssertTrue(Names[I], TextToShortcut(Names[I], V));
+    AssertEquals(Names[I], Keys[I], V);
+    AssertTrue('any case: ' + Names[I], TextToShortcut(LowerCase(Names[I]), V));
+    AssertEquals(Keys[I], V);
+  end;
+  AssertEquals('the keypad''s separator has none', '', ShortcutToText($6C));
+  AssertFalse(TextToShortcut('Num10', V));
+  AssertFalse(TextToShortcut('Num', V));
+  AssertFalse(TextToShortcut(';', V));
 end;
 
 initialization
