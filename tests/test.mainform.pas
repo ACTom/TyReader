@@ -52,7 +52,10 @@ type
     procedure DeleteKeyAsksToo;
     procedure RecentRightPressSelectsTheRow;
     procedure StartupWithABookDoesNotBuildTheList;
+    procedure StartupBookHasTheKeys;
+    procedure RecentPageHasTheKeys;
     procedure RecentListShowsAnotherCopysProgress;
+    procedure DamagedLibraryOnTheRecentPageIsRewritten;
     procedure FormCloseSavesThePlace;
     procedure FindNextWithAChangedQuerySearchesAgain;
     procedure WritesWindowSample;
@@ -215,7 +218,8 @@ begin
   if (TestName <> 'UnreadableLibraryIsReported') and
     (TestName <> 'UnreadableSettingsAreNotOverwritten') and
     (TestName <> 'StartupBookPathIsOpened') and
-    (TestName <> 'StartupWithABookDoesNotBuildTheList') then
+    (TestName <> 'StartupWithABookDoesNotBuildTheList') and
+    (TestName <> 'StartupBookHasTheKeys') then
     F := TMainForm.Create(nil);
 end;
 
@@ -492,9 +496,12 @@ end;
 procedure TMainFormTest.DestroyStopsTimersFirst;
 begin
   AssertTrue(F.OpenBookFile(FBook));
+  F.ShowStatus('x');
+  AssertTrue('a message is showing', F.StatusTimer.Enabled);
   F.FormDestroy(F);   // what freeing the form runs first
   AssertFalse('save timer stopped', F.SaveTimer.Enabled);
   AssertFalse('clock stopped', F.ClockTimer.Enabled);
+  AssertFalse('status timer stopped', F.StatusTimer.Enabled);
   AssertFalse('the view no longer reports resizes', Assigned(F.View.OnResize));
   AssertFalse('nor moves', Assigned(F.View.OnPositionChanged));
 end;
@@ -619,6 +626,32 @@ begin
   end;
 end;
 
+{ Final review I2: the window is not shown yet when the start-up book opens, so the view
+  cannot take the focus then; it must be the control the window focuses when it shows, not
+  the first tab stop (the chapter list in the sidebar). }
+procedure TMainFormTest.StartupBookHasTheKeys;
+begin
+  StartupBookPath := FBook;
+  try
+    F := TMainForm.Create(nil);
+    AssertTrue(F.View.HasDoc);
+    AssertTrue('the sidebar shows', F.SidePanel.Visible);
+    AssertTrue('the page has the keys', F.ActiveControl = F.View);
+  finally
+    StartupBookPath := '';
+  end;
+end;
+
+procedure TMainFormTest.RecentPageHasTheKeys;
+begin
+  AssertTrue(F.RecentList.Visible);
+  AssertTrue('the recent list has the keys', F.ActiveControl = F.RecentList);
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue('then the page', F.ActiveControl = F.View);
+  F.CloseBook;
+  AssertTrue('then the recent list again', F.ActiveControl = F.RecentList);
+end;
+
 procedure TMainFormTest.RecentListShowsAnotherCopysProgress;
 var
   Other: TLibrary;
@@ -637,6 +670,36 @@ begin
   end;
   F.OnActivate(F);
   AssertTrue(F.RecentList.Items[0], Pos('50%', F.RecentList.Items[0]) > 0);
+end;
+
+{ Final review I1, the reviewer's probe: the recent page's reload finds the library damaged
+  and sets it aside. The notice says so, and the library this window holds is written back
+  by the time the program ends, so the next start finds the book and its bookmark. }
+procedure TMainFormTest.DamagedLibraryOnTheRecentPageIsRewritten;
+var
+  Other: TLibrary;
+  Rec: TBookRecord;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  AssertTrue(F.AddBookmarkHere);
+  F.CloseBook;
+  AssertTrue('the recent page', F.RecentList.Visible);
+  AssertFalse('nothing to say yet', F.NoticeBar.Visible);
+  WriteFile(LibraryFileName, '{{{');
+  F.OnActivate(F);
+  AssertTrue('a notice', F.NoticeBar.Visible);
+  AssertEquals(rsLibrarySetAside, F.NoticeBar.Message);
+  FreeAndNil(F);   // the end of the program
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    AssertEquals('the book', 1, Other.Count);
+    Rec := Other.Recent(1)[0];
+    AssertEquals('book', Rec.Title);
+    AssertEquals('its bookmark', 1, Length(Other.Bookmarks(Rec)));
+  finally
+    Other.Free;
+  end;
 end;
 
 procedure TMainFormTest.FormCloseSavesThePlace;

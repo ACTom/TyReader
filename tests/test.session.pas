@@ -8,7 +8,7 @@ interface
 uses
   Classes, SysUtils, fpcunit, testregistry, LConvEncoding,
   tyreader.encoding, tyreader.formats, tyreader.textdoc, tyreader.layout, tyreader.pager,
-  tyreader.bookshelf, tyreader.toc, tyreader.session;
+  tyreader.bookshelf, tyreader.toc, tyreader.session, test.support;
 
 type
   TSessionTest = class(TTestCase)
@@ -46,6 +46,7 @@ type
     procedure LargeBooksOpenQuickly;
     procedure FailedOpenKeepsTheCurrentBook;
     procedure FailedLoadOfAKnownBookKeepsItsRecord;
+    procedure FailedLoadAfterADamagedReadRewritesTheLibrary;
     procedure FailedEncodingChangeKeepsTheBook;
     procedure OpenWhenSavingThePreviousFails;
     procedure OpenSavesAtOnce;
@@ -53,6 +54,7 @@ type
     procedure OpeningTheSameBookAgainKeepsThePlace;
     procedure TocIsBuiltOnOpen;
     procedure TocPatternIsRememberedPerBook;
+    procedure TocPatternFailingWhileMatchingChangesNothing;
     procedure AppendedTextKeepsThePlaceAndBookmarks;
     procedure AppendedTextAddsNoDuplicateBookmark;
     procedure AppendedTextAllowsABookmarkAtTheScaledPlace;
@@ -576,6 +578,49 @@ begin
   AssertEquals(500, RecordOf(L2, FLong).Position);
 end;
 
+{ An importer that always fails: a file the fingerprint can read but LoadBook cannot. }
+function FailingImporter(const AFileName: string; AEncoding: TBookEncoding;
+  out AContent: TBookContent; out AError: string): Boolean;
+begin
+  AContent.Text := '';
+  AContent.Encoding := AEncoding;
+  AError := 'cannot import ' + AFileName;
+  Result := False;
+end;
+
+{ Final review I1: Open's read of the library found it damaged and set it aside, then the
+  load failed. Memory still holds the library: it is dirty, and the next flush writes it
+  back instead of leaving no library on disk. }
+procedure TSessionTest.FailedLoadAfterADamagedReadRewritesTheLibrary;
+var
+  Broken: string;
+  Rec: TBookRecord;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  S.NotePosition(1234);
+  AssertTrue(S.AddBookmark(3000, T1) <> '');
+  S.Flush;
+  AssertFalse(Lib.Dirty);
+  Broken := FDir + 'broken.fail';
+  WriteFile(Broken, 'x');
+  RegisterImporter('.fail', @FailingImporter);
+  WriteFile(FLibFile, '{{{');
+  AssertFalse(S.Open(Broken, T2, Err));
+  AssertTrue('the reason', Err <> '');
+  AssertEquals('the damaged file was set aside', 1, Lib.SetAsideCount);
+  AssertTrue('the book being read stays open', S.IsOpen);
+  AssertTrue('the library is dirty', Lib.Dirty);
+  S.Flush;
+  AssertFalse('written', Lib.Dirty);
+  L2 := TLibrary.Create(FLibFile);
+  AssertEquals('one book', 1, L2.Count);
+  Rec := RecordOf(L2, FLong);
+  AssertNotNull('the book being read', Rec);
+  AssertEquals('its place', 1234, Rec.Position);
+  AssertEquals('its bookmark', 1, Length(L2.Bookmarks(Rec)));
+  AssertEquals(3000, L2.Bookmarks(Rec)[0].Position);
+end;
+
 procedure TSessionTest.FailedEncodingChangeKeepsTheBook;
 var
   Doc: TTextDoc;
@@ -710,6 +755,31 @@ begin
   AssertEquals('the rule is unchanged', '^Part', S.Book.TocPattern);
   L2 := TLibrary.Create(FLibFile);
   AssertEquals('the rule is in the file', '^Part', RecordOf(L2, Path).TocPattern);
+end;
+
+{ A rule that compiles but makes the engine raise while matching changes nothing. }
+procedure TSessionTest.TocPatternFailingWhileMatchingChangesNothing;
+var
+  Path: string;
+  Before: TTocEntries;
+  I: Integer;
+begin
+  Path := FDir + 'toc.txt';
+  WriteFile(Path, cTocBook);   // every line holds characters above U+00FF: run there
+  AssertTrue(S.Open(Path, T1, Err));
+  Before := Copy(S.Toc);
+  AssertEquals(3, Length(Before));
+  AssertFalse(Lib.Dirty);
+  AssertFalse(S.SetTocPattern(LoopStackPattern, Err));
+  AssertTrue('failed while matching: ' + Err, Pos('loop stack', Err) > 0);
+  AssertEquals('the TOC is unchanged', Length(Before), Length(S.Toc));
+  for I := 0 to High(Before) do
+  begin
+    AssertEquals(Before[I].Position, S.Toc[I].Position);
+    AssertTrue(Before[I].Title = S.Toc[I].Title);
+  end;
+  AssertEquals('the rule is unchanged', '', S.Book.TocPattern);
+  AssertFalse('nothing to save', Lib.Dirty);
 end;
 
 procedure TSessionTest.AppendedTextKeepsThePlaceAndBookmarks;

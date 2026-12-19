@@ -60,6 +60,8 @@ type
     procedure RebuiltLibraryDoesNotDropBooks;
     procedure RemovedElsewhereStillDropsWithTheSameId;
     procedure CorruptMidRunCountsASetAside;
+    procedure CorruptFileFoundByAReloadIsRewritten;
+    procedure MissingFileFoundByAReloadIsRewritten;
     procedure ReloadPicksUpAnotherCopysPosition;
     procedure FindPathPrefersTheNewest;
     procedure RebuildAfterAMissingReadIsStillSeen;
@@ -874,6 +876,66 @@ begin
   L2 := Reload;
   AssertTrue(L2.LoadResult = jlCorrupt);
   AssertEquals('not counted', 0, L2.SetAsideCount);
+end;
+
+{ Final review I1: a read that is not part of a save finds the file damaged and sets it
+  aside. Memory still holds the library, so it is dirty and the next save writes it back:
+  the same outcome as damage found by a save. }
+procedure TLibraryTest.CorruptFileFoundByAReloadIsRewritten;
+var
+  A: TBookRecord;
+  Id: string;
+begin
+  A := L.OpenBook(FA, T1);
+  L.SetPlace(A, 5, 1000, 'text');
+  Id := L.AddBookmark(A, 7, 1000, 'text', T1);
+  L.SetPlace(L.OpenBook(FB, T2), 3, 1000, '');
+  L.Save;
+  AssertFalse(L.Dirty);
+  WriteFile(FLibFile, '{{{');
+  L.Reload;
+  AssertEquals('set aside', 1, L.SetAsideCount);
+  AssertTrue('memory is to be written back', L.Dirty);
+  AssertEquals('nothing dropped', 2, L.Count);
+  L.Save;
+  AssertFalse('saved', L.Dirty);
+  L2 := Reload;
+  AssertTrue('valid again', L2.LoadResult = jlOk);
+  AssertEquals('every book', 2, L2.Count);
+  AssertEquals(5, PositionIn(L2, 'a'));
+  AssertEquals(3, PositionIn(L2, 'b'));
+  AssertEquals('the bookmark', Id, MarkIds(L2, 'a'));
+end;
+
+{ The same for a file deleted while this copy idles: recreated as one deleted while
+  reading would be by the next save of the place. A read with nothing in memory has
+  nothing to write back. }
+procedure TLibraryTest.MissingFileFoundByAReloadIsRewritten;
+var
+  A: TBookRecord;
+  Id: string;
+begin
+  L.Reload;
+  AssertFalse('nothing in memory, nothing to write', L.Dirty);
+  A := L.OpenBook(FA, T1);
+  L.SetPlace(A, 5, 1000, 'text');
+  Id := L.AddBookmark(A, 7, 1000, 'text', T1);
+  L.SetPlace(L.OpenBook(FB, T2), 3, 1000, '');
+  L.Save;
+  AssertFalse(L.Dirty);
+  AssertTrue(DeleteFile(FLibFile));
+  L.Reload;
+  AssertEquals('nothing set aside', 0, L.SetAsideCount);
+  AssertTrue('memory is to be written back', L.Dirty);
+  L.Save;
+  AssertFalse('saved', L.Dirty);
+  AssertTrue('recreated', FileExists(FLibFile));
+  L2 := Reload;
+  AssertTrue(L2.LoadResult = jlOk);
+  AssertEquals('every book', 2, L2.Count);
+  AssertEquals(5, PositionIn(L2, 'a'));
+  AssertEquals(3, PositionIn(L2, 'b'));
+  AssertEquals('the bookmark', Id, MarkIds(L2, 'a'));
 end;
 
 procedure TLibraryTest.ReloadPicksUpAnotherCopysPosition;

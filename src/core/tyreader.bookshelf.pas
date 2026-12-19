@@ -30,10 +30,13 @@ type
   TBookRecord = class
   private
     type
-      { A bookmark as the library keeps it, with its merge state. }
+      { A bookmark as the library keeps it, with its merge state. Changed: it wins over the
+        file's copy and is written back, until the next successful save. Set when this run
+        adds or renames it, and when a read keeps it although the file lacks it: the file is
+        a rebuild (MergeMarks), or its record is kept although the file lacks it (KeepMarks). }
       TMarkEntry = record
         Mark: TBookmark;
-        Changed: Boolean;   // added or renamed by this run since its last save: wins
+        Changed: Boolean;
       end;
     var
       // changed by this run since its last save, so they win over the file's:
@@ -63,39 +66,58 @@ type
   TBookRecords = array of TBookRecord;
 
   { Every book the user has opened, recognised by a fingerprint of its content, or, when
-    the content changed (an edited file), by its path. Owns its records. Other running
-    copies may share the file: every read of it brings the records this run has not
-    changed up to date, and a save writes the file as it is now with this run's changes
-    and removals laid over it; after a read the records in memory are the file's plus
-    this run's unsaved changes. A record dropped by a read stays allocated until Destroy
-    (callers may still hold it); only Remove frees one at once.
-    The file carries a library id: a copy whose last read found the file missing, corrupt
-    or without an id saves under a new one. A read that finds an id other than the last
-    one this run saw or created takes the file for another copy's rebuild, not a record
-    of removals, and keeps everything of this run's that the file lacks; a read that finds
-    no id at all does not make this run forget the one it knew.
-    A record's own values merge in two groups, each on its own: the place (Position,
-    TextLength, PlaceExcerpt), which only SetPlace changes, and the details (Path, Title,
-    LastRead, Encoding, TocPattern), which OpenBook, SetEncoding and SetTocPattern change.
-    A group this run changed wins over the file's as a whole; a group it did not change
-    follows the file, so changing a detail never writes this run's old place over another
-    copy's, nor a new place another copy's details. A record counts as this run's (kept
-    although the file lacks it) when either group changed; a record kept for a rebuild or
-    for being read is marked changed in both. A successful save clears both marks.
-    Reading time adds up instead: AddReadingTime makes the library dirty without marking
-    the record changed; every read takes the file's time as the base of every record,
-    changed or not; a save writes the base plus the time this run added since its last
-    save, so the time of several copies is summed and accruing it never writes this run's
-    place over another copy's.
-    Bookmarks merge one by one, by Id, whether or not their record is changed: a bookmark
-    added, renamed or removed by this run wins over the file; the file's others are taken
-    as the file has them; one this run has not changed that the file no longer has was
-    removed elsewhere and goes. A rebuild drops no bookmark either, nor does a record kept
-    although the file lacks it. A bookmark change makes the library dirty without marking
-    its record changed: adding a bookmark never writes this run's place over another
-    copy's. Bookmarks are values: callers hold copies and name them by Id (from a GUID, so
-    two copies never give theirs the same one), so a merge never leaves anyone holding a
-    freed object. }
+    the content changed (an edited file), by its path. Owns its records; a record dropped
+    by a read stays allocated until Destroy (callers may still hold it); only Remove frees
+    one at once.
+    Every running copy shares the file. Every read of it (Create, Reload, OpenBook, Save)
+    merges it into memory, and a save writes the file as it is then with this run's changes
+    and removals laid over it: after a read, memory holds the file's records plus this
+    run's unsaved changes. The merge rules:
+    - Two groups. A record's own values merge in two groups, each on its own: the place
+      (Position, TextLength, PlaceExcerpt), which only SetPlace changes, and the details
+      (Path, Title, LastRead, Encoding, TocPattern), which OpenBook, SetEncoding and
+      SetTocPattern change. A group this run changed wins over the file's as a whole; a
+      group it did not change follows the file. So changing a detail never writes this
+      run's old place over another copy's, nor a new place another copy's details.
+    - Records. A record only the file has is added, unless this run removed it (it stays
+      removed until saved). A record the file lacks is kept when this run changed either
+      group, when it is the book being read (Reading) or when the file is a rebuild
+      (below); otherwise another copy removed it and it is dropped. A kept record is
+      written back: one that was untouched gets both groups marked; one already marked
+      keeps its one group (the other group keeps the values memory has).
+    - Bookmarks merge one by one, by Id, whether or not their record changed: one added,
+      renamed or removed by this run wins over the file's; the file's others are taken as
+      the file has them; one this run has not changed that the file no longer has was
+      removed elsewhere and goes, except in a rebuild and in a record kept although the
+      file lacks it: there every bookmark is kept and marked changed. A bookmark change
+      makes the library dirty without marking its record changed, so adding one never
+      writes this run's place over another copy's. Bookmarks are values: callers hold
+      copies and name them by Id (from a GUID, so two copies never give theirs the same
+      one), so a merge never leaves anyone holding a freed object.
+    - Reading time adds up: AddReadingTime makes the library dirty without marking the
+      record changed; every read takes the file's time as the base of every record,
+      changed or not; a save writes the base plus what this run added since its last save.
+      So the time of several copies is summed, and accruing it never writes this run's
+      place over another copy's.
+    - Identity and rebuilds. The file carries a library id. A read that finds an id other
+      than the last one this run saw or created takes the file for another copy's rebuild
+      (that copy found the file damaged and wrote its own records), not for a record of
+      removals: nothing of this run's that the file lacks is dropped. A read that finds the
+      file missing, corrupt or without an id makes the next save write under a new id, but
+      this run keeps the id it knew for later reads to compare with; a file without an id
+      is never a rebuild.
+    - Damage. A read that finds the file corrupt renames it aside (SetAsideCount counts
+      those after Create). A read that finds the file corrupt or missing while memory holds
+      records makes the library dirty, so the next save writes memory back as a new
+      library, just as a save that finds the damage itself does: a file damaged or deleted
+      while this copy idles is recreated from what it holds, not only one damaged while it
+      saves. A file that cannot be read now leaves memory alone, and no save writes over
+      it.
+    - Newer format. A read that sees a "version" above LibraryFormat sets NewerFormat:
+      memory still merges what this build understands, but no save writes the file for the
+      rest of the run, since this build would drop what the newer one added.
+    A successful save clears every mark: the place and details groups, the bookmarks'
+    Changed flags, the removals and the time added. }
   TLibrary = class
   private
     FFileName: string;
@@ -148,7 +170,8 @@ type
     function RestoredPosition(ABook: TBookRecord; ANewLength: Integer): Integer;
     function Recent(AMax: Integer): TBookRecords;
     procedure Remove(ABook: TBookRecord);
-    { Reads the file again as a save does, without writing. }
+    { Reads the file again as a save does, without writing. A file found missing or corrupt
+      while memory holds records makes the library dirty: the next save writes it back. }
     procedure Reload;
     { Reads the file again and writes it merged with this run's changes. No-op when
       nothing changed, when the file cannot be read now (it may be intact on disk; Dirty
@@ -505,7 +528,9 @@ end;
   its base, keeping the time this run added, and its bookmarks merge one by one
   (MergeMarks); the bookmarks of a record kept although the file lacks it are all marked
   changed. The first of two records with the same fingerprint wins.
-  Memory is left alone unless the result is jlOk. }
+  Memory is left alone unless the result is jlOk; a file found missing, or corrupt (and
+  set aside), while memory holds records makes the library dirty, so the next save writes
+  memory back. }
 function TLibrary.ReadFile: TJsonLoadResult;
 var
   Root, Item: TJSONObject;
@@ -522,7 +547,12 @@ begin
   // no library on disk: the next save starts a new one; the id known so far stays the
   // one a later read compares with
   if Result in [jlMissing, jlCorrupt] then
+  begin
     FNeedsNewId := True;
+    // what memory holds is all that is left of the library: the next save writes it back
+    if Length(FBooks) > 0 then
+      FDirty := True;
+  end;
   if Root = nil then
     Exit;
   try

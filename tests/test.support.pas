@@ -10,6 +10,12 @@ interface
   directory. }
 function TestDataRoot: string;
 
+{ A valid regex that FPC 3.2.2's uregexpr compiles and then fails to run: 'a' nested 11
+  times in (...){1,2} enters more loops than its loop stack holds (10), so the first attempt
+  to match it where a match could start (an 'a', or any character above U+00FF) raises
+  "loop stack exceeded". }
+function LoopStackPattern: UnicodeString;
+
 implementation
 
 uses
@@ -27,6 +33,15 @@ begin
     ForceDirectories(GRoot);
   end;
   Result := GRoot;
+end;
+
+function LoopStackPattern: UnicodeString;
+var
+  I: Integer;
+begin
+  Result := 'a';
+  for I := 1 to 11 do
+    Result := '(' + Result + '){1,2}';
 end;
 
 finalization

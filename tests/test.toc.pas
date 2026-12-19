@@ -6,7 +6,8 @@ unit test.toc;
 interface
 
 uses
-  Classes, SysUtils, DateUtils, fpcunit, testregistry, tyreader.textdoc, tyreader.toc;
+  Classes, SysUtils, DateUtils, fpcunit, testregistry, tyreader.textdoc, tyreader.toc,
+  test.support;
 
 type
   TTocTest = class(TTestCase)
@@ -24,6 +25,7 @@ type
     procedure NumberTitlesAreTheFallback;
     procedure CustomPattern;
     procedure InvalidPatternReportsError;
+    procedure MatchTimeFailureReportsError;
     procedure TooManyMatchesAreCapped;
     procedure EmptyDocHasNoToc;
     procedure TocIndexAtFindsTheChapter;
@@ -204,6 +206,27 @@ begin
     AssertFalse(BuildToc(D, '(', T, Trunc, Err));
     AssertTrue(Err <> '');
     AssertEquals(0, Length(T));
+  finally
+    D.Free;
+  end;
+end;
+
+{ A pattern that compiles but makes the engine raise while matching: no TOC, no exception. }
+procedure TTocTest.MatchTimeFailureReportsError;
+var
+  D: TTextDoc;
+  T: TTocEntries;
+  Trunc: Boolean;
+  Err: string;
+begin
+  // 'a' is a short line where a match can start: the engine runs the pattern there
+  D := TTextDoc.Create('x'#10'a'#10'y');
+  try
+    SetLength(T, 3);
+    AssertFalse(BuildToc(D, LoopStackPattern, T, Trunc, Err));
+    AssertTrue('failed while matching: ' + Err, Pos('loop stack', Err) > 0);
+    AssertEquals(0, Length(T));
+    AssertFalse(Trunc);
   finally
     D.Free;
   end;

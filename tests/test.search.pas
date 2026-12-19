@@ -6,7 +6,7 @@ unit test.search;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, tyreader.search;
+  Classes, SysUtils, fpcunit, testregistry, tyreader.search, test.support;
 
 type
   TSearchTest = class(TTestCase)
@@ -22,6 +22,7 @@ type
     procedure RegexLinesAreParagraphs;
     procedure EmptyMatchesAreSkipped;
     procedure InvalidRegexReportsError;
+    procedure MatchTimeRegexFailureReportsError;
     procedure EmptyQueryFindsNothing;
     procedure HitsAreCapped;
     procedure NextAndPrevWrap;
@@ -130,6 +131,20 @@ var
 begin
   AssertFalse(FindAll('abc', '(', True, H, Trunc, Err));
   AssertTrue(Err <> '');
+end;
+
+{ A pattern that compiles but makes the engine raise while matching: no hits, no exception. }
+procedure TSearchTest.MatchTimeRegexFailureReportsError;
+var
+  H: TSearchHits;
+  Trunc: Boolean;
+  Err: string;
+begin
+  // the engine skips 'x' and 'y' (no match can start there) and runs the pattern at the 'a'
+  AssertFalse(FindAll('xy' + #10 + 'xay', LoopStackPattern, True, H, Trunc, Err));
+  AssertTrue('failed while matching: ' + Err, Pos('loop stack', Err) > 0);
+  AssertEquals(0, Length(H));
+  AssertFalse(Trunc);
 end;
 
 procedure TSearchTest.EmptyQueryFindsNothing;

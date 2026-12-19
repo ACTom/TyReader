@@ -213,6 +213,7 @@ type
     procedure RefreshEncodingMenu;
     procedure UpdateModeButton;
     procedure UpdateClock;
+    procedure GiveKeysTo(AControl: TWinControl);
     procedure FocusView;
     procedure OpenRecent(AIndex: Integer);
     procedure RemoveRecent(AIndex: Integer);
@@ -776,8 +777,8 @@ begin
   UpdateSidebar;
   RefreshEncodingMenu;
   SyncProgress;
-  if not AReading and RecentList.CanSetFocus then
-    RecentList.SetFocus;
+  if not AReading then
+    GiveKeysTo(RecentList);
 end;
 
 { The sidebar and its splitter show while a book is open and the setting says so; the
@@ -1438,6 +1439,7 @@ begin
   except
     on Exception do ;
   end;
+  ReportLibraryState;   // the read may have found the file damaged and set it aside
   Inc(FRecentRefreshes);
   Selected := RecentList.ItemIndex;
   FRecent := FLibrary.Recent(MaxRecent);
@@ -1503,10 +1505,20 @@ begin
   ClockLabel.Caption := FormatDateTime('hh:nn', Now);
 end;
 
+{ Gives AControl the keys: at once when it can take the focus; while the window is not shown
+  yet (at start-up), as the control the window focuses when it shows, which would otherwise be
+  its first tab stop (the chapter list when the sidebar shows). }
+procedure TMainForm.GiveKeysTo(AControl: TWinControl);
+begin
+  if AControl.CanSetFocus then
+    AControl.SetFocus
+  else if not Visible then
+    ActiveControl := AControl;
+end;
+
 procedure TMainForm.FocusView;
 begin
-  if FView.CanSetFocus then
-    FView.SetFocus;
+  GiveKeysTo(FView);
 end;
 
 procedure TMainForm.OpenRecent(AIndex: Integer);
@@ -1546,7 +1558,8 @@ begin
   if Assigned(FOnConfirm) then
     Result := FOnConfirm(AText)
   else
-    Result := TyMessageDlg(AText, mtConfirmation, [mbYes, mbNo], 0) = mrYes;
+    // "No" is the default: Del followed by Enter must not remove the book
+    Result := TyMessageDlg(AText, mtConfirmation, [mbYes, mbNo], 0, mbNo) = mrYes;
 end;
 
 procedure TMainForm.RecentListDblClick(Sender: TObject);
