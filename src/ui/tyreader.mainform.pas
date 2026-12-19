@@ -11,6 +11,7 @@ uses
   tyControls.TyLabel, tyControls.TrackBar, tyControls.ScrollBar, tyControls.ListBox,
   tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint, tyControls.Alert,
   tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
+  tyControls.Dialogs.About,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
   tyreader.search, tyreader.settingsform, tyreader.tocrulesform, tyreader.copyform,
   tyreader.speech, tyreader.hanconv, tyreader.platform.hotkey,
@@ -85,6 +86,7 @@ type
     actConvertNone: TAction;
     actConvertSimplified: TAction;
     actConvertTraditional: TAction;
+    actAbout: TAction;
     actCopyPage: TAction;
     actNextLine: TAction;
     actPrevLine: TAction;
@@ -95,21 +97,23 @@ type
     actGotoEnd: TAction;
     ViewMenu: TTyPopupMenu;
     MenuOpen: TMenuItem;
-    MenuCloseBook: TMenuItem;
-    MenuSaveAs: TMenuItem;
-    MenuToggleSidebar: TMenuItem;
+    MenuRecentBooks: TMenuItem;
+    MenuRecentNone: TMenuItem;
+    MenuBookmarks: TMenuItem;
     MenuAddBookmark: TMenuItem;
-    MenuJump: TMenuItem;
-    MenuFind: TMenuItem;
-    MenuFindNext: TMenuItem;
-    MenuFindPrev: TMenuItem;
-    MenuCopyPage: TMenuItem;
-    MenuTocRules: TMenuItem;
+    MenuBookmarkLine: TMenuItem;
     MenuSpeak: TMenuItem;
     ConvertMenu: TMenuItem;
     MenuConvertNone: TMenuItem;
     MenuConvertSimplified: TMenuItem;
     MenuConvertTraditional: TMenuItem;
+    MenuFind: TMenuItem;
+    MenuCopyPage: TMenuItem;
+    OtherMenu: TMenuItem;
+    MenuFullScreen: TMenuItem;
+    MenuAutoTurn: TMenuItem;
+    MenuJump: TMenuItem;
+    MenuTocRules: TMenuItem;
     EncodingMenu: TMenuItem;
     EncAuto: TMenuItem;
     EncUTF8: TMenuItem;
@@ -117,6 +121,10 @@ type
     EncBig5: TMenuItem;
     EncUTF16LE: TMenuItem;
     EncUTF16BE: TMenuItem;
+    MenuSaveAs: TMenuItem;
+    MenuCloseBook: TMenuItem;
+    MenuToggleSidebar: TMenuItem;
+    MenuAbout: TMenuItem;
     MenuSeparator: TMenuItem;
     MenuSettings: TMenuItem;
     MenuExit: TMenuItem;
@@ -141,6 +149,7 @@ type
     MenuTraySpeak: TMenuItem;
     MenuTraySeparator: TMenuItem;
     MenuTrayExit: TMenuItem;
+    AboutDialog: TTyAboutDialog;
     TrayIcon: TTrayIcon;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
@@ -218,6 +227,8 @@ type
     procedure actConvertTraditionalExecute(Sender: TObject);
     procedure TrayIconClick(Sender: TObject);
     procedure MenuTrayShowClick(Sender: TObject);
+    procedure actAboutExecute(Sender: TObject);
+    procedure PageContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
   private
     type
       { Whether a book's file was there when the recent page last learned of it. }
@@ -277,6 +288,10 @@ type
     FExiting: Boolean;            // a real exit is under way: the close is no trip to the tray
     FWindowHidden: Boolean;       // in the tray, or hidden by the boss key
     FTrayShown: Boolean;          // what SetTrayIconShown was last told
+    FMenuBooks: array of string;  // the paths behind 最近阅读's rows (FillRecentMenu), by Tag
+    FMenuMarks: array of Integer; // the places behind 书签's bookmark rows (FillBookmarkMenu), by Tag
+    FRestSeconds: Integer;        // reading time counted towards the rest reminder (CountRestSecond)
+    FRestCounted: TDateTime;      // when its last second was counted; 0 never
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -387,6 +402,13 @@ type
     procedure PutInTray;
     procedure HideWindow;
     procedure StopForExit;
+    function BookmarkRowText(const AMark: TBookmark): string;
+    procedure FillRecentMenu;
+    procedure FillBookmarkMenu;
+    procedure RecentMenuItemClick(Sender: TObject);
+    procedure BookmarkMenuItemClick(Sender: TObject);
+    procedure ShowReadingKeysInMenu(AItem: TMenuItem);
+    procedure CountRestSecond(ANow: TDateTime);
   protected
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
@@ -432,6 +454,9 @@ type
       failure as status text, '' when everything was saved (or the library's save skipped).
       Virtual so that a test can see what still runs when it starts. }
     function PersistState: string; virtual;
+    { Shows the About dialog, AboutDialog, which actAbout has filled. Virtual so that a test can
+      see what it says without showing it. }
+    procedure ExecuteAboutDialog; virtual;
   public
     { The warning strip above the page; it stays until the user closes it. Text said while
       it shows is added to it, once. '' says nothing. }
@@ -573,10 +598,17 @@ type
       the platform has global keys), and while the window is hidden; never once exiting. }
     property TrayIconShown: Boolean read FTrayShown;
     property GlobalHotKey: TGlobalHotKey read FHotKey;
+    { The reading time counted towards the rest reminder since it last spoke: a second counted as
+      reading (AccrueReading) adds one while RestReminder is on; RestHours hours of them show
+      rsRestReminder once and start it again, and so do ten minutes with no second counted, or
+      the reminder turned off. }
+    property RestSeconds: Integer read FRestSeconds;
   end;
 
 { How long a book has been read, for the status bar. }
 function ReadTimeText(ASeconds: Integer): string;
+{ The license's whole text, from the file AFileName; 'Apache-2.0' when it cannot be read. }
+function LicenseText(const AFileName: string): string;
 
 var
   MainForm: TMainForm;
@@ -590,7 +622,7 @@ uses
   Clipbrd,
   tyControls.Controller,
   tyreader.paths, tyreader.encoding, tyreader.toc, tyreader.textdoc, tyreader.platform.speech,
-  tyreader.strings;
+  tyreader.version, tyreader.strings;
 
 {$R *.lfm}
 
@@ -624,6 +656,12 @@ const
   ClickMs = 400;           // a press on the page held longer is a hold, not a click
   SearchTab = 2;           // the sidebar's search results: shown for a search, never kept
   DefaultCloseWaitMs = 10000;   // closing waits this long for another copy's save (CloseWaitMs)
+  MaxMenuBooks = 10;       // 最近阅读's rows
+  MaxMenuBookmarks = 20;   // 书签's bookmark rows
+  RestIdleSeconds = 600;   // this long with no reading time counted starts the rest count again
+  LicenseName = 'Apache-2.0';
+  LicenseResource = 'LICENSE';   // the LICENSE file, put in the program by TyReader.lpi
+  RCDataResource = PChar(PtrUInt(10));   // RT_RCDATA, a resource type of raw bytes
 
 function PercentText(AProgress: Double): string;
 var
@@ -632,6 +670,58 @@ begin
   Fmt := DefaultFormatSettings;
   Fmt.DecimalSeparator := '.';
   Result := FormatFloat('0.00', AProgress * 100, Fmt) + '%';
+end;
+
+function LicenseText(const AFileName: string): string;
+var
+  S: TFileStream;
+begin
+  Result := '';
+  try
+    S := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
+    try
+      SetLength(Result, S.Size);
+      if S.Size > 0 then
+        S.ReadBuffer(Result[1], S.Size);
+    finally
+      S.Free;
+    end;
+  except
+    on Exception do
+      Result := '';
+  end;
+  if Trim(Result) = '' then
+    Result := LicenseName;
+end;
+
+{ The LICENSE file the build put in the program's resources; '' when it is not there (a test
+  runner, a build without it). }
+function ResourceLicenseText: string;
+var
+  S: TResourceStream;
+begin
+  Result := '';
+  if System.FindResource(HInstance, LicenseResource, RCDataResource) = 0 then
+    Exit;
+  try
+    S := TResourceStream.Create(HInstance, LicenseResource, RCDataResource);
+    try
+      SetLength(Result, S.Size);
+      if S.Size > 0 then
+        S.ReadBuffer(Result[1], S.Size);
+    finally
+      S.Free;
+    end;
+  except
+    on Exception do
+      Result := '';
+  end;
+end;
+
+{ A caption shown as it is: an '&' in it is no access key. }
+function MenuCaption(const AText: string): string;
+begin
+  Result := StringReplace(AText, '&', '&&', [rfReplaceAll]);
 end;
 
 function ReadTimeText(ASeconds: Integer): string;
@@ -692,7 +782,9 @@ begin
   FView.SetBounds(0, 0, ReadHost.ClientWidth, ReadHost.ClientHeight);
   FView.Align := alClient;
   FView.Parent := ReadHost;
-  FView.PopupMenu := ViewMenu;
+  // the page menu is no control's PopupMenu: LCL asks a control's menu for shortcuts, and the
+  // reading commands' keys shown in it must act on the page only (ViewKeyDown)
+  FView.OnContextPopup := @PageContextPopup;
   FView.OnPositionChanged := @ViewPositionChanged;
   FView.OnResize := @ViewResized;
   FView.OnKeyDown := @ViewKeyDown;
@@ -981,6 +1073,8 @@ begin
   ApplyConversion(HanConversionFromKey(FSettings.HanConversion));
   ApplyBossKey;
   UpdateTrayIcon;
+  if not FSettings.RestReminder then
+    FRestSeconds := 0;
   SyncProgress;
 end;
 
@@ -1514,7 +1608,6 @@ end;
 procedure TMainForm.FillBookmarkList;
 var
   I: Integer;
-  Shown: string;
 begin
   FMarks := nil;
   if FSession.IsOpen then
@@ -1525,15 +1618,7 @@ begin
     if FSession.IsOpen then
     begin
       for I := 0 to High(FMarks) do
-      begin
-        Shown := BookmarkLabel(BookmarkWords(FMarks[I]));
-        if FMarks[I].TextLength > 0 then
-          Shown := Format(rsBookmarkRow, [Shown,
-            PercentText(FMarks[I].Position / FMarks[I].TextLength)])
-        else
-          Shown := Format(rsBookmarkRow, [Shown, PercentText(0)]);
-        BookmarkList.Items.Add(Shown);
-      end;
+        BookmarkList.Items.Add(BookmarkRowText(FMarks[I]));
       if Length(FMarks) = 0 then
         BookmarkList.Items.Add(BookmarksEmptyText);
     end;
@@ -1541,6 +1626,16 @@ begin
     BookmarkList.Items.EndUpdate;
   end;
   BookmarkList.ItemIndex := -1;
+end;
+
+{ A bookmark's row, in the sidebar and in the page menu: its words and how far into the book. }
+function TMainForm.BookmarkRowText(const AMark: TBookmark): string;
+begin
+  if AMark.TextLength > 0 then
+    Result := Format(rsBookmarkRow, [BookmarkLabel(BookmarkWords(AMark)),
+      PercentText(AMark.Position / AMark.TextLength)])
+  else
+    Result := Format(rsBookmarkRow, [BookmarkLabel(BookmarkWords(AMark)), PercentText(0)]);
 end;
 
 procedure TMainForm.SelectBookmark(AIndex: Integer);
@@ -1969,13 +2064,33 @@ end;
 
 procedure TMainForm.AccrueReading(AActive: Boolean; ANow: TDateTime);
 begin
+  if (FRestSeconds > 0)
+    and (Round((ANow - FRestCounted) * MSecsPerDay) >= RestIdleSeconds * 1000) then
+    FRestSeconds := 0;
   if not FSession.IsOpen then
     Exit;
   if AActive and (WindowState <> wsMinimized) and (FView.AutoTurning or ReadingAloud
     or ((FLastActivity > 0)
     and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000))) then
+  begin
     FSession.AddReadingTime(1);
+    CountRestSecond(ANow);
+  end;
   UpdateReadTime;   // another copy's time comes in with a save, too
+end;
+
+{ A second of reading time towards the rest reminder, while it is on; at RestHours hours the
+  notice, and the count starts again. }
+procedure TMainForm.CountRestSecond(ANow: TDateTime);
+begin
+  if not FSettings.RestReminder then
+    Exit;
+  Inc(FRestSeconds);
+  FRestCounted := ANow;
+  if FRestSeconds < FSettings.RestHours * 3600 then
+    Exit;
+  FRestSeconds := 0;
+  ShowNotice(Format(rsRestReminder, [FSettings.RestHours]));
 end;
 
 procedure TMainForm.UpdateReadTime;
@@ -2203,6 +2318,100 @@ end;
 procedure TMainForm.ViewMenuPopup(Sender: TObject);
 begin
   RefreshEncodingMenu;
+  FillRecentMenu;
+  FillBookmarkMenu;
+end;
+
+{ The page and the recent page pop the page menu up themselves (it is no control's PopupMenu),
+  where the pointer is, or at the control's corner for the keyboard's menu key, as LCL does. }
+procedure TMainForm.PageContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+var
+  P: TPoint;
+begin
+  Handled := True;
+  P := MousePos;
+  if P.X = -1 then
+    P := Point(0, 0);
+  P := (Sender as TControl).ClientToScreen(P);
+  ViewMenu.PopupComponent := TComponent(Sender);
+  ViewMenu.PopUp(P.X, P.Y);
+end;
+
+{ 最近阅读: the library's MaxMenuBooks latest books, latest first; the placeholder (none) alone
+  when it has none. The rows of the last pop-up go first. }
+procedure TMainForm.FillRecentMenu;
+var
+  Books: TBookRecords;
+  Item: TMenuItem;
+  I: Integer;
+begin
+  for I := MenuRecentBooks.Count - 1 downto 0 do
+    if MenuRecentBooks.Items[I] <> MenuRecentNone then
+      MenuRecentBooks.Items[I].Free;
+  Books := FLibrary.Recent(MaxMenuBooks);
+  SetLength(FMenuBooks, Length(Books));
+  for I := 0 to High(Books) do
+  begin
+    FMenuBooks[I] := Books[I].Path;
+    Item := TMenuItem.Create(ViewMenu);
+    Item.Caption := MenuCaption(Books[I].Title);
+    Item.Tag := I;
+    Item.OnClick := @RecentMenuItemClick;
+    MenuRecentBooks.Insert(I, Item);
+  end;
+  MenuRecentNone.Visible := Length(Books) = 0;
+end;
+
+{ 书签: add and the line, then the open book's first MaxMenuBookmarks bookmarks in position order,
+  as the sidebar shows them; nothing to choose without a book. }
+procedure TMainForm.FillBookmarkMenu;
+var
+  Marks: TBookmarks;
+  Item: TMenuItem;
+  I, N: Integer;
+begin
+  while MenuBookmarks.Count > MenuBookmarkLine.MenuIndex + 1 do
+    MenuBookmarks.Items[MenuBookmarks.Count - 1].Free;
+  MenuBookmarks.Enabled := FSession.IsOpen;
+  Marks := nil;
+  if FSession.IsOpen then
+    Marks := FSession.Bookmarks;
+  N := Min(Length(Marks), MaxMenuBookmarks);
+  SetLength(FMenuMarks, N);
+  for I := 0 to N - 1 do
+  begin
+    FMenuMarks[I] := Marks[I].Position;
+    Item := TMenuItem.Create(ViewMenu);
+    Item.Caption := MenuCaption(BookmarkRowText(Marks[I]));
+    Item.Tag := I;
+    Item.OnClick := @BookmarkMenuItemClick;
+    MenuBookmarks.Add(Item);
+  end;
+end;
+
+{ The open book's row leaves it as it is; another opens its book. }
+procedure TMainForm.RecentMenuItemClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  I := (Sender as TMenuItem).Tag;
+  if (I < 0) or (I > High(FMenuBooks)) then
+    Exit;
+  if FSession.IsOpen and SameFileName(FMenuBooks[I], FSession.Book.Path) then
+    FocusView
+  else
+    OpenBookFile(FMenuBooks[I]);
+end;
+
+procedure TMainForm.BookmarkMenuItemClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  I := (Sender as TMenuItem).Tag;
+  if not FView.HasDoc or (I < 0) or (I > High(FMenuMarks)) then
+    Exit;
+  FView.GotoPos(FMenuMarks[I]);
+  FocusView;
 end;
 
 procedure TMainForm.EncodingClick(Sender: TObject);
@@ -2486,6 +2695,7 @@ begin
     cmConvertNone: Result := actConvertNone;
     cmConvertSimplified: Result := actConvertSimplified;
     cmConvertTraditional: Result := actConvertTraditional;
+    cmAbout: Result := actAbout;
     cmCopyPage: Result := actCopyPage;
     cmNextLine: Result := actNextLine;
     cmPrevLine: Result := actPrevLine;
@@ -2526,11 +2736,35 @@ begin
     end;
   end;
   UpdateHints;
+  ShowReadingKeysInMenu(ViewMenu.Items);
   // the rows of the empty lists say how to fill them
   if (Length(FRecent) = 0) and (RecentList.Count = 1) then
     RecentList.Items[0] := RecentEmptyText;
   if FSession.IsOpen and (Length(FMarks) = 0) and (BookmarkList.Count = 1) then
     BookmarkList.Items[0] := BookmarksEmptyText;
+end;
+
+{ A reading command's row in the page menu shows the command's first key in effect, as a global
+  command's row shows its action's. Its action has no ShortCut, and the page menu is no control's
+  PopupMenu (PageContextPopup), so the key on the row only shows: it acts on the page alone
+  (ViewKeyDown). }
+procedure TMainForm.ShowReadingKeysInMenu(AItem: TMenuItem);
+var
+  I: Integer;
+  C: TCommand;
+  Child: TMenuItem;
+begin
+  for I := 0 to AItem.Count - 1 do
+  begin
+    Child := AItem.Items[I];
+    for C := Low(TCommand) to High(TCommand) do
+      if (C in ReadingCommands) and (Child.Action = ActionOf(C)) then
+        if Length(FKeys[C]) > 0 then
+          Child.ShortCut := FKeys[C][0]
+        else
+          Child.ShortCut := 0;
+    ShowReadingKeysInMenu(Child);
+  end;
 end;
 
 { The first shortcut of ACommand in effect, as text; '' when it has none. }
@@ -2943,6 +3177,29 @@ begin
     Exit;
   FExiting := True;
   Close;
+end;
+
+{ --- about --- }
+
+procedure TMainForm.actAboutExecute(Sender: TObject);
+var
+  License: string;
+begin
+  AboutDialog.Version := AppVersion;
+  AboutDialog.Description := rsAboutDescription;
+  License := ResourceLicenseText;
+  if License = '' then
+    License := LicenseText(ExtractFilePath(ParamStr(0)) + LicenseResource);
+  AboutDialog.LicenseText := License;
+  if AboutDialog.AppIcon.Graphic = nil then
+    if not Application.Icon.Empty then
+      AboutDialog.AppIcon.Assign(Application.Icon);
+  ExecuteAboutDialog;
+end;
+
+procedure TMainForm.ExecuteAboutDialog;
+begin
+  AboutDialog.Execute;
 end;
 
 procedure TMainForm.TrayIconClick(Sender: TObject);

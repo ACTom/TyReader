@@ -524,8 +524,8 @@ object MainForm: TMainForm
       Width = 683
       Height = 576
       Align = alClient
-      PopupMenu = ViewMenu
       TabOrder = 1
+      OnContextPopup = PageContextPopup
       StyleOverride = 'background: var(--input-bg); border-width: 0; border-radius: 0; padding: 0;'
       object RecentTitle: TTyLabel
         Left = 28
@@ -601,7 +601,7 @@ object MainForm: TMainForm
       OnExecute = actJumpExecute
     end
     object actFind: TAction
-      Caption = '查找'
+      Caption = '查找…'
       OnExecute = actFindExecute
     end
     object actTocRules: TAction
@@ -651,6 +651,10 @@ object MainForm: TMainForm
       GroupIndex = 1
       OnExecute = actConvertTraditionalExecute
     end
+    object actAbout: TAction
+      Caption = '关于…'
+      OnExecute = actAboutExecute
+    end
     object actCopyPage: TAction
       Caption = '复制当前页…'
       OnExecute = actCopyPageExecute
@@ -691,38 +695,25 @@ object MainForm: TMainForm
     object MenuOpen: TMenuItem
       Action = actOpen
     end
-    object MenuCloseBook: TMenuItem
-      Action = actCloseBook
+    object MenuRecentBooks: TMenuItem
+      Caption = '最近阅读'
+      object MenuRecentNone: TMenuItem
+        Caption = '（无）'
+        Enabled = False
+      end
     end
-    object MenuSaveAs: TMenuItem
-      Action = actSaveAs
-    end
-    object MenuToggleSidebar: TMenuItem
-      Action = actToggleSidebar
-    end
-    object MenuAddBookmark: TMenuItem
-      Action = actAddBookmark
-    end
-    object MenuJump: TMenuItem
-      Action = actJump
-    end
-    object MenuFind: TMenuItem
-      Action = actFind
-    end
-    object MenuFindNext: TMenuItem
-      Action = actFindNext
-    end
-    object MenuFindPrev: TMenuItem
-      Action = actFindPrev
-    end
-    object MenuCopyPage: TMenuItem
-      Action = actCopyPage
-    end
-    object MenuTocRules: TMenuItem
-      Action = actTocRules
+    object MenuBookmarks: TMenuItem
+      Caption = '书签'
+      object MenuAddBookmark: TMenuItem
+        Action = actAddBookmark
+      end
+      object MenuBookmarkLine: TMenuItem
+        Caption = '-'
+      end
     end
     object MenuSpeak: TMenuItem
       Action = actSpeak
+      ShowAlwaysCheckable = True
     end
     object ConvertMenu: TMenuItem
       Caption = '简繁'
@@ -742,49 +733,83 @@ object MainForm: TMainForm
         RadioItem = True
       end
     end
-    object EncodingMenu: TMenuItem
-      Caption = '编码'
-      object EncAuto: TMenuItem
-        Tag = 0
-        Caption = '自动'
-        GroupIndex = 1
-        RadioItem = True
-        OnClick = EncodingClick
+    object MenuFind: TMenuItem
+      Action = actFind
+    end
+    object MenuCopyPage: TMenuItem
+      Action = actCopyPage
+    end
+    object OtherMenu: TMenuItem
+      Caption = '其他功能'
+      object MenuFullScreen: TMenuItem
+        Action = actFullScreen
       end
-      object EncUTF8: TMenuItem
-        Tag = 1
-        Caption = 'UTF-8'
-        GroupIndex = 1
-        RadioItem = True
-        OnClick = EncodingClick
+      object MenuAutoTurn: TMenuItem
+        Action = actAutoTurn
       end
-      object EncGBK: TMenuItem
-        Tag = 4
-        Caption = 'GBK'
-        GroupIndex = 1
-        RadioItem = True
-        OnClick = EncodingClick
+      object MenuJump: TMenuItem
+        Action = actJump
       end
-      object EncBig5: TMenuItem
-        Tag = 5
-        Caption = 'Big5'
-        GroupIndex = 1
-        RadioItem = True
-        OnClick = EncodingClick
+      object MenuTocRules: TMenuItem
+        Action = actTocRules
       end
-      object EncUTF16LE: TMenuItem
-        Tag = 2
-        Caption = 'UTF-16 LE'
-        GroupIndex = 1
-        RadioItem = True
-        OnClick = EncodingClick
+      object EncodingMenu: TMenuItem
+        Caption = '编码'
+        object EncAuto: TMenuItem
+          Tag = 0
+          Caption = '自动'
+          GroupIndex = 1
+          RadioItem = True
+          OnClick = EncodingClick
+        end
+        object EncUTF8: TMenuItem
+          Tag = 1
+          Caption = 'UTF-8'
+          GroupIndex = 1
+          RadioItem = True
+          OnClick = EncodingClick
+        end
+        object EncGBK: TMenuItem
+          Tag = 4
+          Caption = 'GBK'
+          GroupIndex = 1
+          RadioItem = True
+          OnClick = EncodingClick
+        end
+        object EncBig5: TMenuItem
+          Tag = 5
+          Caption = 'Big5'
+          GroupIndex = 1
+          RadioItem = True
+          OnClick = EncodingClick
+        end
+        object EncUTF16LE: TMenuItem
+          Tag = 2
+          Caption = 'UTF-16 LE'
+          GroupIndex = 1
+          RadioItem = True
+          OnClick = EncodingClick
+        end
+        object EncUTF16BE: TMenuItem
+          Tag = 3
+          Caption = 'UTF-16 BE'
+          GroupIndex = 1
+          RadioItem = True
+          OnClick = EncodingClick
+        end
       end
-      object EncUTF16BE: TMenuItem
-        Tag = 3
-        Caption = 'UTF-16 BE'
-        GroupIndex = 1
-        RadioItem = True
-        OnClick = EncodingClick
+      object MenuSaveAs: TMenuItem
+        Action = actSaveAs
+      end
+      object MenuCloseBook: TMenuItem
+        Action = actCloseBook
+      end
+      object MenuToggleSidebar: TMenuItem
+        Action = actToggleSidebar
+        ShowAlwaysCheckable = True
+      end
+      object MenuAbout: TMenuItem
+        Action = actAbout
       end
     end
     object MenuSeparator: TMenuItem
@@ -891,6 +916,13 @@ object MainForm: TMainForm
     object MenuTrayExit: TMenuItem
       Action = actExit
     end
+  end
+  object AboutDialog: TTyAboutDialog
+    AppName = 'TyReader'
+    Copyright = '版权所有 (C) 2008-2026 Awaysoft.com'
+    License = 'Apache-2.0'
+    Left = 920
+    Top = 120
   end
   object TrayIcon: TTrayIcon
     PopUpMenu = TrayMenu

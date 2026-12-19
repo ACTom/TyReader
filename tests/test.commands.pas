@@ -25,6 +25,7 @@ type
     procedure EffectiveShortcutsDropTypingKeys;
     procedure SpeechAndConversionCommands;
     procedure OldSettingsFileGetsTheNewDefaults;
+    procedure AboutCommand;
   end;
 
 implementation
@@ -171,7 +172,8 @@ begin
   Check(cmAutoTurn, 'F5');          Check(cmSaveAs, 'Ctrl+S');
   Check(cmExit, '');                Check(cmSpeak, 'F8');
   Check(cmConvertNone, '');         Check(cmConvertSimplified, '');
-  Check(cmConvertTraditional, '');  Check(cmCopyPage, 'Ctrl+C');
+  Check(cmConvertTraditional, '');  Check(cmAbout, '');
+  Check(cmCopyPage, 'Ctrl+C');
   Check(cmNextLine, 'Down');        Check(cmPrevLine, 'Up');
   Check(cmNextPage, 'PgDn,Right,Space');
   Check(cmPrevPage, 'PgUp,Left');   Check(cmNextParagraph, 'Ctrl+Down');
@@ -401,6 +403,22 @@ begin
   finally
     DeleteFile(FileName);
   end;
+end;
+
+{ Task 9: 关于 is a global command with no key of its own; a settings file without it gives it
+  none. }
+procedure TCommandsTest.AboutCommand;
+var
+  C: TCommand;
+begin
+  AssertEquals('about', CommandKey(cmAbout));
+  AssertTrue(CommandFromKey('about', C));
+  AssertTrue('reads back', C = cmAbout);
+  AssertFalse('global', cmAbout in ReadingCommands);
+  AssertTrue('before the reading commands', cmAbout < cmCopyPage);
+  AssertEquals('no key by default', 0, Length(DefaultShortcuts(cmAbout)));
+  AssertTrue('the reading commands are where they were',
+    ReadingCommands = [cmCopyPage .. cmGotoEnd]);
 end;
 
 initialization

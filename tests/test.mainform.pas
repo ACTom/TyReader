@@ -9,10 +9,11 @@ uses
   ActnList, Dialogs, FileUtil,
   fpcunit, testregistry,
   tyControls.Controller, tyControls.Base, tyControls.Form, tyControls.ScrollBar, tyControls.ListBox,
+  tyControls.Menu, tyControls.Dialogs.About,
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
   tyreader.commands, tyreader.view, tyreader.copyform, tyreader.encoding, tyreader.formats, tyreader.session,
   tyreader.textdoc, tyreader.speech, tyreader.hanconv, tyreader.settingsform,
-  tyreader.platform.speech, tyreader.platform.hotkey,
+  tyreader.platform.speech, tyreader.platform.hotkey, tyreader.version,
   test.view, test.support, test.speech;
 
 type
@@ -224,6 +225,15 @@ type
     procedure TakenBossKeySaysSo;
     procedure BossKeyWaitsForTheDialog;
     procedure NoGlobalKeysNoBossKey;
+    procedure PageMenuIsLikeTheOldOne;
+    procedure RecentSubmenuFollowsTheLibrary;
+    procedure BookmarkSubmenuGoesThere;
+    procedure ReadingCommandItemShowsItsKey;
+    procedure AboutShowsTheVersion;
+    procedure LicenseTextComesFromTheFile;
+    procedure RestReminderAfterTheHours;
+    procedure WritesMenuSamples;
+    procedure WritesAboutSample;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -263,7 +273,11 @@ type
     procedure SetTrayIconShown(AShown: Boolean); override;
     function ModalOpen: Boolean; override;
     function PersistState: string; override;
+    procedure ExecuteAboutDialog; override;
   public
+    AboutShown: Integer;   // ExecuteAboutDialog's calls; what the dialog had, the last time:
+    AboutAppName, AboutVersion, AboutDescription, AboutLicense, AboutLicenseText: string;
+    AboutCopyright, AboutHomepage: string;
     Events: string;        // 'hide;tray on;save;' in the order they happened
     WindowGone: Boolean;   // the window was hidden and not shown since
     TrayIconOn: Boolean;
@@ -356,6 +370,18 @@ begin
   if (View <> nil) and View.AutoTurning then RunningAtSave := RunningAtSave + 'auto turning ';
   if (Speech <> nil) and Speech.Active then RunningAtSave := RunningAtSave + 'reading aloud ';
   Result := inherited PersistState;
+end;
+
+procedure TSpeechMainForm.ExecuteAboutDialog;
+begin
+  Inc(AboutShown);
+  AboutAppName := AboutDialog.AppName;
+  AboutVersion := AboutDialog.Version;
+  AboutDescription := AboutDialog.Description;
+  AboutLicense := AboutDialog.License;
+  AboutLicenseText := AboutDialog.LicenseText;
+  AboutCopyright := AboutDialog.Copyright;
+  AboutHomepage := AboutDialog.Homepage;
 end;
 
 function TSpeechMainForm.FakeHotKey: TFakeHotKey;
@@ -2143,8 +2169,6 @@ begin
   AssertTrue('between the sidebar and bookmark buttons',
     (F.SidebarButton.Left < F.FindButton.Left) and (F.FindButton.Left < F.BookmarkButton.Left));
   AssertTrue('the view menu', F.MenuFind.Action = F.actFind);
-  AssertTrue(F.MenuFindNext.Action = F.actFindNext);
-  AssertTrue(F.MenuFindPrev.Action = F.actFindPrev);
   AssertFalse(F.RunSearch('x', False));
   AssertTrue(F.OpenBookFile(FBook));
   AssertTrue(F.actFind.Enabled);
@@ -4973,6 +4997,382 @@ begin
     Dlg.Free;
   end;
   F.BossKeyPressed;   // cannot come, but does no harm
+end;
+
+
+{ --- the page menu, about, the rest reminder (phase 4, Task 9) --- }
+
+type
+  TMenuViewAccess = class(TTyMenuView);
+  TMenuPopupAccess = class(TTyMenuPopup);
+
+{ AItem's rows that show. }
+function ShownRows(AItem: TMenuItem): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to AItem.Count - 1 do
+    if AItem.Items[I].Visible then
+      Inc(Result);
+end;
+
+{ The old reader's page menu (design 6.5), every row bound to its action. }
+procedure TMainFormTest.PageMenuIsLikeTheOldOne;
+
+  procedure CheckRow(AItem: TMenuItem; AAction: TAction; const AName: string);
+  begin
+    AssertTrue(AName + ' is bound to its action', AItem.Action = AAction);
+    AssertEquals(AName, AAction.Caption, AItem.Caption);
+  end;
+
+var
+  M, Other, Marks, Conv: TMenuItem;
+begin
+  M := F.ViewMenu.Items;
+  AssertEquals('the rows', 11, M.Count);
+  CheckRow(M[0], F.actOpen, '打开…');
+  AssertEquals('打开…', M[0].Caption);
+  AssertTrue(M[1] = F.MenuRecentBooks);
+  AssertEquals('最近阅读', M[1].Caption);
+  Marks := M[2];
+  AssertTrue(Marks = F.MenuBookmarks);
+  AssertEquals('书签', Marks.Caption);
+  CheckRow(M[3], F.actSpeak, '朗读');
+  AssertTrue('a toggle', M[3].ShowAlwaysCheckable);
+  Conv := M[4];
+  AssertTrue(Conv = F.ConvertMenu);
+  AssertEquals('简繁', Conv.Caption);
+  CheckRow(M[5], F.actFind, '查找…');
+  AssertEquals('查找…', M[5].Caption);
+  CheckRow(M[6], F.actCopyPage, '复制当前页…');
+  Other := M[7];
+  AssertTrue(Other = F.OtherMenu);
+  AssertEquals('其他功能', Other.Caption);
+  AssertTrue(M[8].IsLine);
+  CheckRow(M[9], F.actSettings, '设置…');
+  CheckRow(M[10], F.actExit, '退出');
+  // 最近阅读: filled when the menu pops up; the placeholder until then
+  AssertEquals(1, F.MenuRecentBooks.Count);
+  AssertTrue(F.MenuRecentBooks[0] = F.MenuRecentNone);
+  // 书签: add, a line, then the book's bookmarks
+  AssertEquals(2, Marks.Count);
+  CheckRow(Marks[0], F.actAddBookmark, '加书签');
+  AssertTrue(Marks[1].IsLine);
+  // 简繁: one of three
+  AssertEquals(3, Conv.Count);
+  CheckRow(Conv[0], F.actConvertNone, '不转换');
+  CheckRow(Conv[1], F.actConvertSimplified, '转为简体');
+  CheckRow(Conv[2], F.actConvertTraditional, '转为繁体');
+  AssertTrue(Conv[0].RadioItem and Conv[1].RadioItem and Conv[2].RadioItem);
+  // 其他功能
+  AssertEquals(9, Other.Count);
+  CheckRow(Other[0], F.actFullScreen, '全屏');
+  CheckRow(Other[1], F.actAutoTurn, '自动翻页');
+  CheckRow(Other[2], F.actJump, '跳转…');
+  CheckRow(Other[3], F.actTocRules, '目录规则…');
+  AssertTrue(Other[4] = F.EncodingMenu);
+  AssertEquals('编码', Other[4].Caption);
+  AssertEquals(6, Other[4].Count);
+  CheckRow(Other[5], F.actSaveAs, '另存为…');
+  CheckRow(Other[6], F.actCloseBook, '关闭本书');
+  CheckRow(Other[7], F.actToggleSidebar, '侧栏');
+  AssertTrue('a toggle', Other[7].ShowAlwaysCheckable);
+  CheckRow(Other[8], F.actAbout, '关于…');
+  AssertEquals('关于…', Other[8].Caption);
+  // the speech row goes with its command
+  F.actSpeak.Visible := False;
+  AssertFalse('no engine, no row', M[3].Visible);
+  F.actSpeak.Visible := True;
+  AssertTrue(M[3].Visible);
+end;
+
+{ 最近阅读: the library's ten latest books, read again each time the menu pops up; a row opens its
+  book. With none, one row that does nothing. }
+procedure TMainFormTest.RecentSubmenuFollowsTheLibrary;
+var
+  I: Integer;
+  Name, Books: string;
+begin
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertEquals('nothing read yet: the placeholder alone', 1, F.MenuRecentBooks.Count);
+  AssertTrue(F.MenuRecentNone.Visible);
+  AssertFalse('it does nothing', F.MenuRecentNone.Enabled);
+  AssertEquals('（无）', F.MenuRecentNone.Caption);
+  // twelve books read a minute apart (the library keeps whole seconds)
+  Books := '';
+  for I := 1 to 12 do
+  begin
+    Name := FDir + Format('b%.2d.txt', [I]);
+    WriteFile(Name, BookText(20 + I));   // a text of its own: the library knows a book by it
+    if Books <> '' then
+      Books := Books + ',';
+    Books := Books + Format('{"fingerprint": "%s", "path": "%s", "title": "b%.2d", ' +
+      '"lastRead": "2026-12-01T10:%.2d:00"}', [TLibrary.FingerprintOf(Name),
+      StringReplace(Name, '\', '\\', [rfReplaceAll]), I, I]);
+  end;
+  FreeAndNil(F);
+  WriteFile(FDir + 'library.json', Format('{"version": %d, "books": [%s]}',
+    [LibraryFormat, Books]));
+  F := TSpeechMainForm.Create(nil);
+  AssertEquals('not before the menu pops up', 1, F.MenuRecentBooks.Count);
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertFalse(F.MenuRecentNone.Visible);
+  AssertEquals('the ten latest', 10, ShownRows(F.MenuRecentBooks));
+  AssertEquals('and the placeholder, hidden', 11, F.MenuRecentBooks.Count);
+  for I := 0 to 9 do
+  begin
+    AssertEquals('latest first', Format('b%.2d', [12 - I]), F.MenuRecentBooks[I].Caption);
+    AssertTrue(F.MenuRecentBooks[I].Enabled);
+  end;
+  F.MenuRecentBooks[4].Click;   // b08
+  AssertEquals('the row opens its book', FDir + 'b08.txt', F.Session.Book.Path);
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertEquals('read again: it is the latest now', 'b08', F.MenuRecentBooks[0].Caption);
+  AssertEquals('b12', F.MenuRecentBooks[1].Caption);
+  AssertEquals('still ten', 10, ShownRows(F.MenuRecentBooks));
+  AssertEquals('b03', F.MenuRecentBooks[9].Caption);
+  // the open book's row leaves it as it is
+  F.View.GotoPos(500);
+  I := F.View.Position;
+  F.MenuRecentBooks[0].Click;
+  AssertEquals(FDir + 'b08.txt', F.Session.Book.Path);
+  AssertEquals('not opened again', I, F.View.Position);
+end;
+
+{ 书签: add, then the open book's bookmarks (twenty at most), each row as the sidebar's; a row
+  goes there. Nothing to mark without a book. }
+procedure TMainFormTest.BookmarkSubmenuGoesThere;
+var
+  I: Integer;
+  Places: array[1..22] of Integer;
+begin
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertFalse('no book, no bookmarks', F.MenuBookmarks.Enabled);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertTrue(F.MenuBookmarks.Enabled);
+  AssertEquals('none yet: add and the line', 2, F.MenuBookmarks.Count);
+  for I := 1 to 22 do
+  begin
+    F.View.GotoPos(I * 800);
+    Places[I] := F.View.Position;
+    AssertTrue(F.AddBookmarkHere);
+  end;
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertEquals('twenty at most', 22, F.MenuBookmarks.Count);
+  AssertTrue(F.MenuBookmarks[0].Action = F.actAddBookmark);
+  AssertTrue(F.MenuBookmarks[1].IsLine);
+  for I := 0 to 19 do
+    AssertEquals('as the sidebar shows it', F.BookmarkList.Items[I], F.MenuBookmarks[I + 2].Caption);
+  F.View.GotoPos(0);
+  F.MenuBookmarks[2 + 4].Click;
+  AssertEquals('the row goes there', Places[5], F.View.Position);
+  F.CloseBook;
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertEquals('the book''s rows go with it', 2, F.MenuBookmarks.Count);
+  AssertFalse(F.MenuBookmarks.Enabled);
+end;
+
+{ A reading command's row shows its first key in effect, as a global command's does; the key does
+  not act through the menu (no control has the menu as its own, so LCL never asks it for keys):
+  it acts on the page only, as before. }
+procedure TMainFormTest.ReadingCommandItemShowsItsKey;
+begin
+  AssertEquals('Ctrl+C on the row', ShortCut(VK_C, [ssCtrl]), F.MenuCopyPage.ShortCut);
+  AssertEquals('not on the action', 0, F.actCopyPage.ShortCut);
+  AssertEquals('a global command''s row as before', ShortCut(VK_O, [ssCtrl]), F.MenuOpen.ShortCut);
+  SetShortcuts(cmCopyPage, [scCtrl or scShift or VK_C, scCtrl or VK_C]);
+  AssertEquals('the first key', ShortCut(VK_C, [ssCtrl, ssShift]), F.MenuCopyPage.ShortCut);
+  AssertEquals(0, F.actCopyPage.ShortCut);
+  SetShortcuts(cmCopyPage, []);
+  AssertEquals('none', 0, F.MenuCopyPage.ShortCut);
+  AssertTrue('the page has no menu of its own', F.View.PopupMenu = nil);
+  AssertTrue(F.ReadHost.PopupMenu = nil);
+  AssertTrue('it pops the menu up itself', Assigned(F.View.OnContextPopup));
+  AssertTrue(Assigned(F.ReadHost.OnContextPopup));
+end;
+
+procedure TMainFormTest.AboutShowsTheVersion;
+var
+  G: TSpeechMainForm;
+begin
+  G := F as TSpeechMainForm;
+  AssertEquals('4.0.0', AppVersion);
+  AssertEquals('关于…', F.actAbout.Caption);
+  AssertEquals('no key', 0, F.actAbout.ShortCut);
+  AssertTrue('the page menu has it', F.MenuAbout.Action = F.actAbout);
+  F.actAbout.Execute;
+  AssertEquals('shown once', 1, G.AboutShown);
+  AssertEquals('TyReader', G.AboutAppName);
+  AssertEquals(AppVersion, G.AboutVersion);
+  AssertEquals(rsAboutDescription, G.AboutDescription);
+  AssertEquals('本地小说阅读器，AwayReader 的新版。', rsAboutDescription);
+  AssertEquals('Apache-2.0', G.AboutLicense);
+  AssertEquals('版权所有 (C) 2008-2026 Awaysoft.com', G.AboutCopyright);
+  AssertEquals('no homepage', '', G.AboutHomepage);
+  // the runner has no LICENSE beside it, nor in its resources
+  AssertEquals('the name alone', 'Apache-2.0', G.AboutLicenseText);
+end;
+
+{ The license's text from the program's resources or its folder; 'Apache-2.0' when neither has
+  it. }
+procedure TMainFormTest.LicenseTextComesFromTheFile;
+var
+  Repo: string;
+begin
+  AssertEquals('no file', 'Apache-2.0', LicenseText(FDir + 'no-such-file'));
+  Repo := ExpandFileName(ExtractFilePath(ParamStr(0)) + '..' + PathDelim + 'LICENSE');
+  AssertTrue('the repository''s', FileExists(Repo));
+  AssertTrue('the whole text', Pos('Apache License', LicenseText(Repo)) > 0);
+  AssertTrue(Pos('END OF TERMS AND CONDITIONS', LicenseText(Repo)) > 0);
+end;
+
+{ With the reminder on, every RestHours hours of time counted as reading a notice says to rest,
+  once, and the count starts again; so it does after ten minutes with no time counted. }
+procedure TMainFormTest.RestReminderAfterTheHours;
+var
+  S: TReaderSettings;
+  T: TDateTime;
+
+  procedure ReadFor(ASeconds: Integer);
+  var
+    J: Integer;
+  begin
+    for J := 1 to ASeconds do
+    begin
+      T := T + 1 / SecsPerDay;
+      F.LastActivity := T;
+      F.AccrueReading(True, T);
+    end;
+  end;
+
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  T := Now;
+  ReadFor(10);
+  AssertEquals('off by default: not counted', 0, F.RestSeconds);
+  S := F.Settings;
+  S.RestReminder := True;
+  S.RestHours := 1;
+  F.ApplySettings(S);
+  ReadFor(3599);
+  AssertFalse('not yet', F.NoticeBar.Visible);
+  AssertEquals(3599, F.RestSeconds);
+  ReadFor(1);
+  AssertTrue('an hour of reading', F.NoticeBar.Visible);
+  AssertEquals(Format(rsRestReminder, [1]), F.NoticeBar.Message);
+  AssertEquals('已经读了 1 小时，休息一下眼睛吧。', F.NoticeBar.Message);
+  AssertEquals('the count starts again', 0, F.RestSeconds);
+  F.NoticeBar.Visible := False;
+  ReadFor(1800);
+  AssertEquals(1800, F.RestSeconds);
+  // away: no time counted
+  F.AccrueReading(True, T + 599 / SecsPerDay);
+  AssertEquals('under ten minutes away', 1800, F.RestSeconds);
+  F.AccrueReading(True, T + 600 / SecsPerDay);
+  AssertEquals('ten minutes away start it again', 0, F.RestSeconds);
+  T := T + 600 / SecsPerDay;
+  ReadFor(3599);
+  AssertFalse('the half hour before is forgotten', F.NoticeBar.Visible);
+  // two hours: said as two
+  S.RestHours := 2;
+  F.ApplySettings(S);
+  ReadFor(3601);
+  AssertTrue(F.NoticeBar.Visible);
+  AssertEquals(Format(rsRestReminder, [2]), F.NoticeBar.Message);
+  // turned off: the count goes
+  ReadFor(5);
+  S.RestReminder := False;
+  F.ApplySettings(S);
+  AssertEquals(0, F.RestSeconds);
+end;
+
+{ The page menu and its 其他功能 submenu as the themed popup draws them, off-screen. }
+procedure TMainFormTest.WritesMenuSamples;
+
+  procedure SaveView(APopup: TTyMenuPopup; const AName: string);
+  var
+    View: TTyMenuView;
+    Bmp: TBitmap;
+    Png: TPortableNetworkGraphic;
+    W, H: Integer;
+  begin
+    View := APopup.ViewForTest;
+    W := TMenuViewAccess(View).MeasureWidth(96);
+    H := TMenuViewAccess(View).MeasureHeight(96);
+    Bmp := TBitmap.Create;
+    Png := TPortableNetworkGraphic.Create;
+    try
+      Bmp.PixelFormat := pf24bit;
+      Bmp.SetSize(W, H);
+      Bmp.Canvas.Brush.Color := clWhite;
+      Bmp.Canvas.FillRect(0, 0, W, H);
+      TMenuViewAccess(View).RenderTo(Bmp.Canvas, Rect(0, 0, W, H), 96);
+      Png.Assign(Bmp);
+      Png.SaveToFile(LookSampleDir + AName);
+    finally
+      Png.Free;
+      Bmp.Free;
+    end;
+  end;
+
+  { The row of AItem among ViewMenu's rows that show. }
+  function RowOf(AItem: TMenuItem): Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to AItem.MenuIndex - 1 do
+      if AItem.Parent.Items[I].Visible then
+        Inc(Result);
+  end;
+
+var
+  Popup: TTyMenuPopup;
+begin
+  UseFakeSpeech(True, []);
+  WriteFile(FDir + 'other.txt', BookText(50));
+  AssertTrue(F.OpenBookFile(FDir + 'other.txt'));
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(3000);
+  AssertTrue(F.AddBookmarkHere);
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  Popup := F.ViewMenu.RendererForTest;
+  SaveView(Popup, 'menu-page-light.png');
+  Popup.ActivateRowForTest(RowOf(F.OtherMenu));
+  AssertNotNull('the submenu opened', TMenuPopupAccess(Popup).ChildForTest);
+  SaveView(TMenuPopupAccess(Popup).ChildForTest, 'menu-other-light.png');
+  Popup.ActivateRowForTest(RowOf(F.MenuRecentBooks));
+  SaveView(TMenuPopupAccess(Popup).ChildForTest, 'menu-recent-light.png');
+  Popup.ActivateRowForTest(RowOf(F.MenuBookmarks));
+  SaveView(TMenuPopupAccess(Popup).ChildForTest, 'menu-bookmarks-light.png');
+  AssertTrue(FileExists(LookSampleDir + 'menu-other-light.png'));
+end;
+
+{ The About dialog with what actAbout gives it, laid out and drawn off-screen. }
+procedure TMainFormTest.WritesAboutSample;
+var
+  Info: TTyAboutInfo;
+  Dlg: TTyAboutForm;
+begin
+  F.actAbout.Execute;   // fills AboutDialog; the seam shows nothing
+  Info := Default(TTyAboutInfo);
+  Info.AppName := F.AboutDialog.AppName;
+  Info.Version := F.AboutDialog.Version;
+  Info.Description := F.AboutDialog.Description;
+  Info.Copyright := F.AboutDialog.Copyright;
+  Info.License := F.AboutDialog.License;
+  Info.LicenseText := LicenseText(ExpandFileName(ExtractFilePath(ParamStr(0)) + '..' + PathDelim +
+    'LICENSE'));
+  Info.AppIcon := F.AboutDialog.AppIcon.Graphic;
+  Dlg := TyBuildAboutDialog('', Info);
+  try
+    SaveWindowSample(Dlg, 'about-light.png');
+  finally
+    Dlg.Free;
+  end;
+  AssertTrue(FileExists(LookSampleDir + 'about-light.png'));
 end;
 
 initialization

@@ -31,6 +31,7 @@ resourcestring
   rsCmdConvertNone = '不转换';
   rsCmdConvertSimplified = '转为简体';
   rsCmdConvertTraditional = '转为繁体';
+  rsCmdAbout = '关于';
   rsCmdCopyPage = '复制当前页';
   rsCmdNextLine = '下一行';
   rsCmdPrevLine = '上一行';
@@ -113,6 +114,8 @@ resourcestring
   rsSpeechFailed = '朗读没有出声，已停止。';
   rsSpeechSample = '这是朗读的试听。';
   rsBossKeyTaken = '老板键 %s 已被别的程序占用，没有生效。';   // %s: the key
+  rsAboutDescription = '本地小说阅读器，AwayReader 的新版。';
+  rsRestReminder = '已经读了 %d 小时，休息一下眼睛吧。';   // %d: the settings' hours
 
   // TOC rules dialog
   rsTocPresetAuto = '自动识别';
@@ -180,6 +183,7 @@ begin
     cmConvertNone: Result := rsCmdConvertNone;
     cmConvertSimplified: Result := rsCmdConvertSimplified;
     cmConvertTraditional: Result := rsCmdConvertTraditional;
+    cmAbout: Result := rsCmdAbout;
     cmCopyPage: Result := rsCmdCopyPage;
     cmNextLine: Result := rsCmdNextLine;
     cmPrevLine: Result := rsCmdPrevLine;

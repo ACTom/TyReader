@@ -121,6 +121,10 @@ type
     BossKeyCheck: TTyCheckBox;
     BossKeyEdit: TTyHotKey;
     BossKeyHelp: TTyLabel;
+    RestReminderCheck: TTyCheckBox;
+    RestHoursLabel: TTyLabel;
+    RestHoursEdit: TTySpinEdit;
+    RestHoursUnit: TTyLabel;
     DefaultsButton: TTyButton;
     CloseButton: TTyButton;
     FontDlg: TTyFontDialog;
@@ -275,6 +279,8 @@ begin
   ADest.CloseToTray := ASrc.CloseToTray;
   ADest.BossKeyEnabled := ASrc.BossKeyEnabled;
   ADest.BossKey := ASrc.BossKey;
+  ADest.RestReminder := ASrc.RestReminder;
+  ADest.RestHours := ASrc.RestHours;
 end;
 
 { The row whose text is exactly AName, -1 when there is none. }
@@ -473,6 +479,8 @@ begin
     BossKeyCheck.Checked := ASettings.BossKeyEnabled;
     FBossKey := ASettings.BossKey;
     BossKeyEdit.HotKey := FBossKey;
+    RestReminderCheck.Checked := ASettings.RestReminder;
+    RestHoursEdit.Value := ASettings.RestHours;
     ShowVoice(ASettings.SpeechVoice);
     RateTrack.Position := ASettings.SpeechRate;
     VolumeTrack.Position := ASettings.SpeechVolume;
@@ -531,6 +539,8 @@ begin
   Result.CloseToTray := CloseToTrayCheck.Checked;
   Result.BossKeyEnabled := BossKeyCheck.Checked;
   Result.BossKey := FBossKey;
+  Result.RestReminder := RestReminderCheck.Checked;
+  Result.RestHours := RestHoursEdit.Value;
 end;
 
 function TSettingsForm.Current: TReaderSettings;
@@ -605,6 +615,9 @@ begin
   RateValue.Caption := IntToStr(RateTrack.Position);
   VolumeValue.Caption := IntToStr(VolumeTrack.Position);
   BossKeyEdit.Enabled := BossKeyCheck.Checked;
+  RestHoursLabel.Enabled := RestReminderCheck.Checked;
+  RestHoursEdit.Enabled := RestReminderCheck.Checked;
+  RestHoursUnit.Enabled := RestReminderCheck.Checked;
 end;
 
 { The page's colours under the chosen scheme; the theme's own reading page under 'theme'. }

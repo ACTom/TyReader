@@ -929,6 +929,46 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
         StyleOverride = 'color: var(--muted);'
       end
+      object RestReminderCheck: TTyCheckBox
+        Left = 84
+        Top = 300
+        Width = 96
+        Height = 28
+        Caption = '休息提醒'
+        TabOrder = 7
+        OnChange = ControlChanged
+      end
+      object RestHoursLabel: TTyLabel
+        Left = 188
+        Top = 300
+        Width = 20
+        Height = 28
+        AutoSize = False
+        Caption = '每'
+        FocusControl = RestHoursEdit
+        ShowAccelChar = False
+      end
+      object RestHoursEdit: TTySpinEdit
+        Left = 212
+        Top = 300
+        Width = 72
+        Height = 28
+        TabOrder = 8
+        MinValue = 1
+        MaxValue = 8
+        Value = 1
+        OnValueChange = ControlChanged
+      end
+      object RestHoursUnit: TTyLabel
+        Left = 290
+        Top = 300
+        Width = 40
+        Height = 28
+        AutoSize = False
+        Caption = '小时'
+        StyleOverride = 'color: var(--muted);'
+        ShowAccelChar = False
+      end
     end
   end
   object DefaultsButton: TTyButton

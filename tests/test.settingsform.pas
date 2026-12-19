@@ -75,6 +75,7 @@ type
     procedure GeneralPageRoundTrips;
     procedure BossKeyNeedsAModifier;
     procedure BossKeyRowFollowsSupport;
+    procedure GeneralPageHasRestReminder;
   end;
 
 implementation
@@ -102,7 +103,7 @@ const
     'ReadingScheme SchemeBackColor SchemeTextColor BackgroundImage BackgroundMode ClickToTurn ' +
     'AutoTurnMode AutoLineSeconds AutoPageSeconds AutoScrollSpeed Shortcuts RestoreLastBook ' +
     'HanConversion SpeechVoice SpeechRate SpeechVolume ShowTrayIcon CloseToTray BossKeyEnabled ' +
-    'BossKey';
+    'BossKey RestReminder RestHours';
   { Every other field. }
   OtherFields = 'WindowLeft WindowTop WindowWidth WindowHeight WindowMaximized ' +
     'SidebarVisible SidebarWidth SidebarTab';
@@ -224,6 +225,8 @@ begin
   Check(A.CloseToTray <> B.CloseToTray, 'CloseToTray');
   Check(A.BossKeyEnabled <> B.BossKeyEnabled, 'BossKeyEnabled');
   Check(A.BossKey <> B.BossKey, 'BossKey');
+  Check(A.RestReminder <> B.RestReminder, 'RestReminder');
+  Check(A.RestHours <> B.RestHours, 'RestHours');
   Result := Names;
 end;
 
@@ -284,6 +287,8 @@ begin
   F.CloseToTrayCheck.Checked := True;
   F.BossKeyCheck.Checked := True;
   F.BossKeyEdit.HotKey := KeyCtrlAltB;
+  F.RestReminderCheck.Checked := True;
+  F.RestHoursEdit.Value := 3;
 end;
 
 function TSettingsFormTest.NewDataDir: string;
@@ -1284,6 +1289,8 @@ begin
   // the general page with every row in use
   S.ShowTrayIcon := True;
   S.BossKeyEnabled := True;
+  S.RestReminder := True;
+  S.RestHours := 2;
   Ctrl := TTyStyleController.Create(nil);
   try
     Ctrl.ThemeName := 'default';
@@ -1541,6 +1548,50 @@ begin
   AssertTrue(F.BossKeyEdit.Visible);
   AssertTrue(F.BossKeyHelp.Visible);
   AssertEquals(0, FEvents);
+end;
+
+{ Task 9: the rest reminder's box and its hours, under the boss key's rows; the hours are for a
+  reminder that is on. }
+procedure TSettingsFormTest.GeneralPageHasRestReminder;
+var
+  S: TReaderSettings;
+begin
+  AssertTrue(F.RestReminderCheck.Parent = F.GeneralPage);
+  AssertTrue(F.RestHoursEdit.Parent = F.GeneralPage);
+  AssertEquals('休息提醒', F.RestReminderCheck.Caption);
+  AssertTrue('below the boss key''s help',
+    F.RestReminderCheck.Top >= F.BossKeyHelp.Top + F.BossKeyHelp.Height);
+  AssertEquals('the hours beside the box', F.RestReminderCheck.Top, F.RestHoursEdit.Top);
+  AssertTrue(F.RestHoursEdit.Left >= F.RestReminderCheck.Left + F.RestReminderCheck.Width);
+  AssertEquals(1, F.RestHoursEdit.MinValue);
+  AssertEquals(8, F.RestHoursEdit.MaxValue);
+  AssertEquals('every', '每', F.RestHoursLabel.Caption);
+  AssertEquals('小时', F.RestHoursUnit.Caption);
+  F.LoadFrom(DefaultSettings);
+  AssertFalse(F.RestReminderCheck.Checked);
+  AssertEquals(1, F.RestHoursEdit.Value);
+  AssertFalse('the hours are for a reminder that is on', F.RestHoursEdit.Enabled);
+  S := DefaultSettings;
+  S.RestReminder := True;
+  S.RestHours := 4;
+  F.LoadFrom(S);
+  AssertEquals('loading fires nothing', 0, FEvents);
+  AssertTrue(F.RestReminderCheck.Checked);
+  AssertEquals(4, F.RestHoursEdit.Value);
+  AssertTrue(F.RestHoursEdit.Enabled);
+  AssertTrue(F.Current.RestReminder);
+  AssertEquals(4, F.Current.RestHours);
+  F.RestHoursEdit.Value := 6;           AssertEquals('hours', 1, FEvents);
+  AssertEquals(6, FLast.RestHours);
+  F.RestReminderCheck.Checked := False; AssertEquals('reminder off', 2, FEvents);
+  AssertFalse(FLast.RestReminder);
+  AssertFalse(F.RestHoursEdit.Enabled);
+  AssertEquals('the hours stay', 6, FLast.RestHours);
+  F.LoadFrom(S);
+  F.DefaultsButton.Click;
+  AssertFalse('back to the defaults', FLast.RestReminder);
+  AssertEquals(1, FLast.RestHours);
+  AssertEquals(1, F.RestHoursEdit.Value);
 end;
 
 initialization

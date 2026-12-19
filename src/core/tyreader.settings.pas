@@ -51,6 +51,8 @@ type
     CloseToTray: Boolean;     // the close button puts the window in the tray; else it exits
     BossKeyEnabled: Boolean;  // the global boss key (where the platform has global keys)
     BossKey: Word;            // a TShortCut BossKeyAllowed allows; stored as ShortcutToText
+    RestReminder: Boolean;    // a notice to rest after RestHours hours of reading time
+    RestHours: Integer;       // 1..8
   end;
 
 function DefaultSettings: TReaderSettings;
@@ -208,6 +210,8 @@ begin
   Result.CloseToTray := False;
   Result.BossKeyEnabled := False;
   Result.BossKey := scCtrl or (VK_A + 16);   // Ctrl+Q
+  Result.RestReminder := False;
+  Result.RestHours := 1;
 end;
 
 function LoadSettings(const AFileName: string; out ASettings: TReaderSettings): TJsonLoadResult;
@@ -285,6 +289,8 @@ begin
     ASettings.CloseToTray := JsonBool(O, 'closeToTray', D.CloseToTray);
     ASettings.BossKeyEnabled := JsonBool(O, 'bossKeyEnabled', D.BossKeyEnabled);
     ASettings.BossKey := ReadBossKey(O, D.BossKey);
+    ASettings.RestReminder := JsonBool(O, 'restReminder', D.RestReminder);
+    ASettings.RestHours := JsonInt(O, 'restHours', D.RestHours, 1, 8);
   finally
     O.Free;
   end;
@@ -340,6 +346,8 @@ begin
     O.Add('closeToTray', ASettings.CloseToTray);
     O.Add('bossKeyEnabled', ASettings.BossKeyEnabled);
     O.Add('bossKey', ShortcutToText(ASettings.BossKey));
+    O.Add('restReminder', ASettings.RestReminder);
+    O.Add('restHours', ASettings.RestHours);
     Sc := nil;
     for C := Low(TCommand) to High(TCommand) do
       if not SameShortcuts(ASettings.Shortcuts[C], DefaultShortcuts(C)) then

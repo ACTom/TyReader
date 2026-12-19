@@ -36,7 +36,7 @@ const
 type
   TCommand = (cmOpen, cmCloseBook, cmToggleSidebar, cmToggleMode, cmSettings, cmAddBookmark,
     cmJump, cmFind, cmFindNext, cmFindPrev, cmTocRules, cmFullScreen, cmAutoTurn, cmSaveAs,
-    cmExit, cmSpeak, cmConvertNone, cmConvertSimplified, cmConvertTraditional,
+    cmExit, cmSpeak, cmConvertNone, cmConvertSimplified, cmConvertTraditional, cmAbout,
     cmCopyPage, cmNextLine, cmPrevLine, cmNextPage, cmPrevPage, cmNextParagraph,
     cmGotoStart, cmGotoEnd);
   TShortcuts = array of Word;           // TShortCut values
@@ -81,7 +81,7 @@ const
   CommandKeys: array[TCommand] of string = (
     'open', 'closeBook', 'toggleSidebar', 'toggleMode', 'settings', 'addBookmark',
     'jump', 'find', 'findNext', 'findPrev', 'tocRules', 'fullScreen', 'autoTurn', 'saveAs',
-    'exit', 'speak', 'convertNone', 'convertSimplified', 'convertTraditional',
+    'exit', 'speak', 'convertNone', 'convertSimplified', 'convertTraditional', 'about',
     'copyPage', 'nextLine', 'prevLine', 'nextPage', 'prevPage', 'nextParagraph',
     'gotoStart', 'gotoEnd');
 
@@ -167,7 +167,7 @@ begin
     cmGotoStart: Result := Shortcuts1(scCtrl or VK_HOME);
     cmGotoEnd: Result := Shortcuts1(scCtrl or VK_END);
   else
-    SetLength(Result, 0);   // toggleMode, settings, tocRules, exit, convert*: none by default
+    SetLength(Result, 0);   // toggleMode, settings, tocRules, exit, convert*, about: none
   end;
 end;
 

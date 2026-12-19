@@ -49,6 +49,7 @@ type
     procedure TrayAndBossKeyFieldsRoundTrip;
     procedure BossKeyIsStoredAsText;
     procedure BossKeyNeedsCtrlAltOrMeta;
+    procedure RestReminderFieldsRoundTripAndClamp;
     procedure RecoversFromBakWhenTargetMissing;
     procedure RecoversFromCompleteTmpWhenTargetMissing;
     procedure IgnoresBrokenTmpWhenTargetMissing;
@@ -781,6 +782,32 @@ begin
   AssertFalse('wrong type: off', T.ShowTrayIcon);
   AssertFalse(T.CloseToTray);
   AssertFalse(T.BossKeyEnabled);
+end;
+
+{ Task 9: the rest reminder, off by default, every 1..8 hours. }
+procedure TSettingsTest.RestReminderFieldsRoundTripAndClamp;
+begin
+  S := DefaultSettings;
+  AssertFalse('off by default', S.RestReminder);
+  AssertEquals('every hour by default', 1, S.RestHours);
+  S.RestReminder := True;
+  S.RestHours := 5;
+  SaveSettings(FFile, S);
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertTrue(T.RestReminder);
+  AssertEquals(5, T.RestHours);
+  WriteFixture('{"restReminder": true, "restHours": 0}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertTrue(T.RestReminder);
+  AssertEquals('at least an hour', 1, T.RestHours);
+  WriteFixture('{"restHours": 20}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertFalse(T.RestReminder);
+  AssertEquals('at most eight', 8, T.RestHours);
+  WriteFixture('{"restReminder": "yes", "restHours": "two"}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertFalse('wrong type: off', T.RestReminder);
+  AssertEquals('wrong type: the default', 1, T.RestHours);
 end;
 
 procedure TSettingsTest.BossKeyIsStoredAsText;
