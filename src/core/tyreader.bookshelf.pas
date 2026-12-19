@@ -38,8 +38,11 @@ type
     var
       Touched: Boolean;      // changed by this run since its last save: wins over the file's
       OnDisk: Boolean;       // found in the file at the last read
+      ReadBase: Integer;     // reading time as the file had it at the last read or save
+      ReadPending: Integer;  // reading time added by this run since its last save
       Marks: array of TMarkEntry;
       RemovedMarks: array of string;   // ids of bookmarks removed by this run, until saved
+    function GetReadSeconds: Integer;
   public
     Fingerprint: string;   // '<size>-<md5 of the first 65536 bytes, 32 lower-case hex>'
     Path: string;
@@ -50,7 +53,9 @@ type
     Encoding: string;      // an EncodingToName value; 'auto' by default
     LastRead: TDateTime;
     TocPattern: string;    // UTF-8; '' = automatic
-    ReadSeconds: Integer;  // total reading time of the book
+    { Total reading time of the book: the file's, plus what this run added and has not
+      saved yet. }
+    property ReadSeconds: Integer read GetReadSeconds;
   end;
   TBookRecords = array of TBookRecord;
 
@@ -66,16 +71,22 @@ type
     one this run saw or created takes the file for another copy's rebuild, not a record
     of removals, and keeps everything of this run's that the file lacks; a read that finds
     no id at all does not make this run forget the one it knew.
-    A record's own values (place, PlaceExcerpt, Encoding, TocPattern, ReadSeconds, ...)
-    merge as a whole: changing any of them marks the record changed, and a changed record's
-    values win over the file's. Bookmarks merge one by one, by Id, whether or not their
-    record is changed: a bookmark added, renamed or removed by this run wins over the file;
-    the file's others are taken as the file has them; one this run has not changed that the
-    file no longer has was removed elsewhere and goes. A rebuild drops no bookmark either,
-    nor does a record kept although the file lacks it. A bookmark change makes the library
-    dirty without marking its record changed: adding a bookmark never writes this run's
-    place over another copy's. Bookmarks are values: callers hold copies and name them by
-    Id, so a merge never leaves anyone holding a freed object. }
+    A record's own values (place, PlaceExcerpt, Encoding, TocPattern, ...) merge as a
+    whole: changing any of them marks the record changed, and a changed record's values
+    win over the file's. Reading time adds up instead: AddReadingTime makes the library
+    dirty without marking the record changed; every read takes the file's time as the base
+    of every record, changed or not; a save writes the base plus the time this run added
+    since its last save, so the time of several copies is summed and accruing it never
+    writes this run's place over another copy's.
+    Bookmarks merge one by one, by Id, whether or not their record is changed: a bookmark
+    added, renamed or removed by this run wins over the file; the file's others are taken
+    as the file has them; one this run has not changed that the file no longer has was
+    removed elsewhere and goes. A rebuild drops no bookmark either, nor does a record kept
+    although the file lacks it. A bookmark change makes the library dirty without marking
+    its record changed: adding a bookmark never writes this run's place over another
+    copy's. Bookmarks are values: callers hold copies and name them by Id (from a GUID, so
+    two copies never give theirs the same one), so a merge never leaves anyone holding a
+    freed object. }
   TLibrary = class
   private
     FFileName: string;
@@ -110,12 +121,14 @@ type
     procedure SetPlace(ABook: TBookRecord; APos, ATextLength: Integer; const AExcerpt: string);
     procedure SetEncoding(ABook: TBookRecord; const AEncoding: string);
     procedure SetTocPattern(ABook: TBookRecord; const APattern: string);
+    { Adds to ABook's reading time (nothing for ASeconds <= 0). Makes the library dirty
+      without marking the record changed. }
     procedure AddReadingTime(ABook: TBookRecord; ASeconds: Integer);
     { Copies of ABook's bookmarks, sorted by Position, then Created. }
     function Bookmarks(ABook: TBookRecord): TBookmarks;
     { The new bookmark's id; '' (and nothing added) when a bookmark of ABook already sits
       at APos, comparing each existing one at ScalePosition(its Position, its TextLength,
-      ATextLength). }
+      ATextLength). Raises EInOutError when the system gives no GUID for the id. }
     function AddBookmark(ABook: TBookRecord; APos, ATextLength: Integer;
       const AExcerpt: string; ANow: TDateTime): string;
     { False when ABook has no bookmark AId. }
@@ -183,20 +196,43 @@ begin
     Result := Dt + Tm;
 end;
 
-{ A new GUID as 32 lower-case hex digits: unique even for copies started at once. }
-function NewLibraryId: string;
+{ A new GUID as 32 lower-case hex digits: unique even for copies started at once.
+  AWhat names the id in the exception raised when none can be created. }
+function NewGuidHex(const AWhat: string): string;
 var
   G: TGUID;
 begin
   if CreateGUID(G) <> 0 then
-    raise EInOutError.Create('Cannot create a library id');
+    raise EInOutError.Create('Cannot create ' + AWhat);
   // GUIDToString gives '{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}'
   Result := LowerCase(StringReplace(Copy(GUIDToString(G), 2, 36), '-', '', [rfReplaceAll]));
+end;
+
+function NewLibraryId: string;
+begin
+  Result := NewGuidHex('a library id');
+end;
+
+{ 'm' + 16 lower-case hex digits of a new GUID: not Random, which draws the same sequence
+  in every process, so two running copies would give their bookmarks the same ids. }
+function NewMarkId: string;
+begin
+  Result := 'm' + Copy(NewGuidHex('a bookmark id'), 1, 16);
 end;
 
 function TitleOf(const APath: string): string;
 begin
   Result := ChangeFileExt(ExtractFileName(APath), '');
+end;
+
+function TBookRecord.GetReadSeconds: Integer;
+var
+  V: Int64;
+begin
+  V := Int64(ReadBase) + ReadPending;
+  if V > High(Integer) then
+    V := High(Integer);
+  Result := Integer(V);
 end;
 
 function MarkIndex(ABook: TBookRecord; const AId: string): Integer;
@@ -448,9 +484,10 @@ end;
   file's values, a record only the file has is added (unless this run removed it), and a
   record this run has not changed that the file no longer has (another copy removed it)
   is dropped, unless it is the book being read or the file is a rebuild: such a record
-  is marked changed, so the next save writes it back. The bookmarks of every record the
-  file has merge one by one (MergeMarks); those of a record kept although the file lacks
-  it are all marked changed. The first of two records with the same fingerprint wins.
+  is marked changed, so the next save writes it back. Every record the file has takes the
+  file's reading time as its base, keeping the time this run added, and its bookmarks
+  merge one by one (MergeMarks); those of a record kept although the file lacks it are
+  all marked changed. The first of two records with the same fingerprint wins.
   Memory is left alone unless the result is jlOk. }
 function TLibrary.ReadFile: TJsonLoadResult;
 var
@@ -519,6 +556,8 @@ begin
         MarkItems := TJSONArray(Data);
       if MergeMarks(Rec, MarkItems, Rebuilt) then
         FDirty := True;
+      // reading time adds up: the file's is the base, changed or not; pending stays
+      Rec.ReadBase := JsonInt(Item, 'readSeconds', 0, 0, High(Integer));
       if Rec.Touched then
         Continue;
       Rec.Path := JsonStr(Item, 'path', '');
@@ -529,7 +568,6 @@ begin
       Rec.Encoding := JsonStr(Item, 'encoding', 'auto');
       Rec.LastRead := ParseStamp(JsonStr(Item, 'lastRead', ''));
       Rec.TocPattern := JsonStr(Item, 'tocPattern', '');
-      Rec.ReadSeconds := JsonInt(Item, 'readSeconds', 0, 0, High(Integer));
     end;
   finally
     Root.Free;
@@ -669,19 +707,19 @@ begin
   FDirty := True;
 end;
 
+{ Pending, not a change of the record: the save adds it to the file's time. }
 procedure TLibrary.AddReadingTime(ABook: TBookRecord; ASeconds: Integer);
 var
   V: Int64;
 begin
   if ASeconds <= 0 then
     Exit;
-  V := Int64(ABook.ReadSeconds) + ASeconds;
+  V := Int64(ABook.ReadPending) + ASeconds;
   if V > High(Integer) then
     V := High(Integer);
-  if V = ABook.ReadSeconds then
+  if V = ABook.ReadPending then
     Exit;
-  ABook.ReadSeconds := Integer(V);
-  ABook.Touched := True;
+  ABook.ReadPending := Integer(V);
   FDirty := True;
 end;
 
@@ -709,7 +747,7 @@ begin
       ATextLength) = APos then
       Exit('');
   repeat
-    Result := LowerCase(Format('m%.8x%.8x', [Random($7FFFFFFF), Random($7FFFFFFF)]));
+    Result := NewMarkId;
   until (MarkIndex(ABook, Result) < 0) and not IsMarkRemoved(ABook, Result);
   Entry.Mark.Id := Result;
   Entry.Mark.Position := APos;
@@ -881,11 +919,14 @@ begin
   finally
     Root.Free;
   end;
-  // written: the file's values win again until this run changes a record or a bookmark
+  // written: the file's values win again until this run changes a record or a bookmark,
+  // and the time added so far is in the file's
   for I := 0 to High(FBooks) do
   begin
     Rec := FBooks[I];
     Rec.Touched := False;
+    Rec.ReadBase := Rec.ReadSeconds;
+    Rec.ReadPending := 0;
     for K := 0 to High(Rec.Marks) do
       Rec.Marks[K].Changed := False;
     Rec.RemovedMarks := nil;

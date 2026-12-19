@@ -78,6 +78,10 @@ type
     procedure Version1RecordsHaveDefaults;
     procedure SameValuesDoNotDirty;
     procedure BadBookmarksAreSkippedOnLoad;
+    procedure BookmarkIdsDoNotRepeatAcrossCopies;
+    procedure TwoCopiesAddTheirReadingTime;
+    procedure ReadingTimeDoesNotTouchThePlace;
+    procedure ReadingTimeSurvivesAFailedSave;
   end;
 
 implementation
@@ -1287,6 +1291,125 @@ begin
   AssertEquals('the first of two with one id', 100, Marks[1].Position);
   AssertEquals('text', Marks[1].Excerpt);
   AssertEquals('not an array', 0, Length(L.Bookmarks(Titled(L, 'b'))));
+end;
+
+{ Every process starts drawing from RandSeed 0, so ids drawn from Random would repeat in
+  every running copy. Putting the generator back at its start before each add stands in
+  for two processes (assigning RandSeed reseeds it at the next draw, unless the value is
+  the one RandSeed holds after a draw). }
+procedure TLibraryTest.BookmarkIdsDoNotRepeatAcrossCopies;
+var
+  IdA, IdB: string;
+  Marks: TBookmarks;
+  L3: TLibrary;
+begin
+  L.OpenBook(FA, T1);
+  L.Save;
+  L2 := Reload;
+  RandSeed := 0;
+  IdA := L.AddBookmark(Titled(L, 'a'), 100, 1000, 'x', T2);
+  RandSeed := 0;
+  IdB := L2.AddBookmark(Titled(L2, 'a'), 500, 1000, 'y', T2);
+  L.Save;
+  L2.Save;
+  L3 := Reload;
+  try
+    Marks := L3.Bookmarks(Titled(L3, 'a'));
+    AssertEquals('both kept', 2, Length(Marks));
+    AssertEquals(100, Marks[0].Position);
+    AssertEquals(500, Marks[1].Position);
+  finally
+    L3.Free;
+  end;
+  AssertTrue('distinct ids', IdA <> IdB);
+end;
+
+procedure TLibraryTest.TwoCopiesAddTheirReadingTime;
+var
+  L3: TLibrary;
+begin
+  L.OpenBook(FA, T1);
+  L.Save;
+  L2 := Reload;
+  L.AddReadingTime(Titled(L, 'a'), 30);
+  L.Save;
+  L2.AddReadingTime(Titled(L2, 'a'), 15);
+  L2.Save;
+  L3 := Reload;
+  try
+    AssertEquals('the sum', 45, Titled(L3, 'a').ReadSeconds);
+  finally
+    L3.Free;
+  end;
+  AssertEquals('the second copy sees the sum', 45, Titled(L2, 'a').ReadSeconds);
+  L.Reload;
+  AssertEquals('the first after a reload', 45, Titled(L, 'a').ReadSeconds);
+  // saved time is not added a second time
+  L.AddReadingTime(Titled(L, 'a'), 5);
+  L.Save;
+  L3 := Reload;
+  try
+    AssertEquals(50, Titled(L3, 'a').ReadSeconds);
+  finally
+    L3.Free;
+  end;
+end;
+
+{ As BookmarkChangesDoNotTouchThePlace: accruing time never writes this copy's old place. }
+procedure TLibraryTest.ReadingTimeDoesNotTouchThePlace;
+var
+  A: TBookRecord;
+  L3: TLibrary;
+begin
+  A := L.OpenBook(FA, T1);
+  L.SetPlace(A, 100, 20000, '');
+  L.Save;
+  L2 := Reload;
+  L2.SetPlace(Titled(L2, 'a'), 5000, 20000, '');
+  L2.Save;
+  L.AddReadingTime(A, 10);
+  AssertTrue(L.Dirty);
+  L.Save;
+  AssertFalse('saved', L.Dirty);
+  L3 := Reload;
+  try
+    AssertEquals('the other copy''s place', 5000, PositionIn(L3, 'a'));
+    AssertEquals('this copy''s time', 10, Titled(L3, 'a').ReadSeconds);
+  finally
+    L3.Free;
+  end;
+  AssertEquals('this copy''s record follows the file', 5000, A.Position);
+end;
+
+{ Time not yet written stays to be written: a failed save neither loses nor doubles it. }
+procedure TLibraryTest.ReadingTimeSurvivesAFailedSave;
+var
+  A: TBookRecord;
+  Raised: Boolean;
+begin
+  A := L.OpenBook(FA, T1);
+  L.AddReadingTime(A, 10);
+  L.Save;
+  L.AddReadingTime(A, 20);
+  ForceDirectories(FLibFile + '.bak');
+  WriteFile(FLibFile + '.bak' + PathDelim + 'x.txt', 'x');
+  Raised := False;
+  try
+    L.Save;
+  except
+    on Exception do
+      Raised := True;
+  end;
+  AssertTrue('save raised', Raised);
+  AssertEquals('still counted', 30, A.ReadSeconds);
+  AssertTrue(DeleteFile(FLibFile + '.bak' + PathDelim + 'x.txt'));
+  AssertTrue(RemoveDir(FLibFile + '.bak'));
+  L.Reload;
+  AssertEquals('kept across a read', 30, A.ReadSeconds);
+  L.Save;
+  AssertFalse('saved', L.Dirty);
+  L2 := Reload;
+  AssertEquals('written once', 30, Titled(L2, 'a').ReadSeconds);
 end;
 
 initialization
