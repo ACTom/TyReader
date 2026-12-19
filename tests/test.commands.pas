@@ -20,6 +20,9 @@ type
     procedure FindShortcutOwnerFindsIt;
     procedure SameShortcutsComparesInOrder;
     procedure EffectiveShortcutsGiveAKeyOneCommand;
+    procedure TypingKeysOnlyForReadingCommands;
+    procedure DefaultsPassTheTypingRule;
+    procedure EffectiveShortcutsDropTypingKeys;
   end;
 
 implementation
@@ -250,6 +253,90 @@ begin
   AssertEquals('into the map given', 'Ctrl+B,Ctrl+O', KeysText(Map[cmOpen]));
   AssertEquals('Ctrl+F', KeysText(Map[cmFind]));
   AssertEquals('', KeysText(Map[cmCopyPage]));
+end;
+
+{ Controller's ruling (Task 11): a command that is not a reading command works wherever the
+  focus is, so a key that types or edits in the find box or a dialog's field is not its key. }
+procedure TCommandsTest.TypingKeysOnlyForReadingCommands;
+const
+  VK_OEM_1 = $BA;      // ';'
+  VK_OEM_COMMA = $BC;
+  VK_NUMPAD1 = $61;
+  Typing: array[0..23] of Word = (
+    VK_A, VK_A + 25, VK_0, VK_0 + 9, VK_SPACE, VK_OEM_1, VK_OEM_COMMA, VK_NUMPAD1,
+    scShift or VK_A, scShift or VK_0, scShift or VK_SPACE, scShift or VK_OEM_1,
+    VK_DELETE, VK_BACK, VK_HOME, VK_END, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_PRIOR, VK_NEXT,
+    VK_RETURN, VK_TAB);
+  Editing: array[0..7] of Word = (
+    VK_ESCAPE, scShift or VK_DELETE, scShift or VK_INSERT, scShift or VK_HOME,
+    scShift or VK_LEFT, scShift or VK_NEXT, scShift or VK_RETURN, scMeta or VK_A);
+  Global: array[0..13] of Word = (
+    scCtrl or VK_A, scAlt or VK_A, scCtrl or scShift or VK_A, scCtrl or VK_0,
+    scAlt or VK_RETURN, scCtrl or VK_SPACE, scCtrl or VK_DELETE, scAlt or VK_LEFT,
+    scCtrl or VK_OEM_1, VK_F1, VK_F1 + 23, scShift or (VK_F1 + 2), scMeta or (VK_F1 + 4),
+    VK_INSERT);
+var
+  I: Integer;
+  C: TCommand;
+begin
+  for I := 0 to High(Typing) do
+  begin
+    AssertFalse('find: ' + IntToStr(Typing[I]), ShortcutAllowedFor(cmFind, Typing[I]));
+    AssertFalse('exit: ' + IntToStr(Typing[I]), ShortcutAllowedFor(cmExit, Typing[I]));
+    AssertTrue('next page: ' + IntToStr(Typing[I]), ShortcutAllowedFor(cmNextPage, Typing[I]));
+  end;
+  for I := 0 to High(Editing) do
+  begin
+    AssertFalse('find: ' + IntToStr(Editing[I]), ShortcutAllowedFor(cmFind, Editing[I]));
+    AssertTrue('copy page: ' + IntToStr(Editing[I]), ShortcutAllowedFor(cmCopyPage, Editing[I]));
+  end;
+  for I := 0 to High(Global) do
+    for C := Low(TCommand) to High(TCommand) do
+      AssertTrue(CommandKey(C) + ': ' + IntToStr(Global[I]), ShortcutAllowedFor(C, Global[I]));
+  for C := Low(TCommand) to High(TCommand) do
+  begin
+    AssertFalse(CommandKey(C) + ': 0 is no key', ShortcutAllowedFor(C, 0));
+    AssertFalse(CommandKey(C) + ': nor a modifier alone', ShortcutAllowedFor(C, scCtrl));
+  end;
+end;
+
+procedure TCommandsTest.DefaultsPassTheTypingRule;
+var
+  C: TCommand;
+  L: TShortcuts;
+  I: Integer;
+begin
+  for C := Low(TCommand) to High(TCommand) do
+  begin
+    L := DefaultShortcuts(C);
+    for I := 0 to High(L) do
+      AssertTrue(CommandKey(C) + ': ' + ShortcutToText(L[I]), ShortcutAllowedFor(C, L[I]));
+  end;
+end;
+
+{ A settings file edited by hand can give a command that works everywhere a key that types:
+  it is left out, and then free for a reading command that lists it too. }
+procedure TCommandsTest.EffectiveShortcutsDropTypingKeys;
+var
+  Map, Got: TShortcutMap;
+  C: TCommand;
+  CtrlF, K, ShiftK: Word;
+begin
+  for C := Low(TCommand) to High(TCommand) do
+    Map[C] := DefaultShortcuts(C);
+  AssertTrue(TextToShortcut('Ctrl+F', CtrlF));
+  AssertTrue(TextToShortcut('K', K));
+  AssertTrue(TextToShortcut('Shift+K', ShiftK));
+  Map[cmFind] := [K, CtrlF, ShiftK, VK_DELETE];
+  Map[cmExit] := [VK_SPACE];
+  Map[cmNextPage] := [K, VK_SPACE];
+  Map[cmCopyPage] := [ShiftK];
+  Got := EffectiveShortcuts(Map);
+  AssertEquals('find keeps what does not type', 'Ctrl+F', KeysText(Got[cmFind]));
+  AssertEquals('exit has nothing left', '', KeysText(Got[cmExit]));
+  AssertEquals('the page takes K and Space', 'K,Space', KeysText(Got[cmNextPage]));
+  AssertEquals('and Shift+K', 'Shift+K', KeysText(Got[cmCopyPage]));
+  AssertEquals('the map given is left alone', 'K,Ctrl+F,Shift+K,Del', KeysText(Map[cmFind]));
 end;
 
 initialization

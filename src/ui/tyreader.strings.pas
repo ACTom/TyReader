@@ -45,6 +45,7 @@ resourcestring
   rsRecentEmptyNoKey = '把 txt 文件拖进来，或点标题栏上的打开按钮';
   rsLibraryCount = '书库里有 %d 本书';
   rsOpenDialogTitle = '打开书籍';
+  rsOpenFailed = '打不开这本书：%s';   // %s: what went wrong (out of memory on a very large file)
   rsHintWithShortcut = '%s (%s)';   // a button's hint, its command's first shortcut
   rsHintOpen = '打开书籍';
   rsHintSettings = '设置';
@@ -129,7 +130,9 @@ resourcestring
   // one character alone would be a Char constant, which a resourcestring cannot be
   rsShortcutNone = '—' + '';
   rsShortcutSeparator = '、' + '';   // between a command's keys in the list
-  rsShortcutHelp = '在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。';
+  // the second sentence: tyreader.commands.ShortcutAllowedFor
+  rsShortcutHelp = '在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。' +
+    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24。';
 
 { The command's name: rsCmdOpen ... rsCmdGotoEnd. }
 function CommandName(ACommand: TCommand): string;

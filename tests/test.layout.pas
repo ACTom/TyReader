@@ -40,6 +40,7 @@ type
     procedure HugeParagraphIsLinear;
     procedure SpansCoverTheParagraphInOrder;
     procedure OffsetsAreDocumentRelative;
+    procedure CodePointAtReadsSurrogatePairs;
   end;
 
 implementation
@@ -261,6 +262,33 @@ begin
   L := Spans(#$D840#$DC00#$D840#$DC00#$D840#$DC00, 30, 0);
   AssertEquals(3, Length(L));
   AssertSpan(L[0], 0, 2, 0);  AssertSpan(L[1], 2, 2, 0);  AssertSpan(L[2], 4, 2, 0);
+end;
+
+{ Phase-2 M13: the one copy, which the view reads its glyphs with too. }
+procedure TLayoutTest.CodePointAtReadsSurrogatePairs;
+const
+  Text: UnicodeString = 'a'#$4E2D#$D840#$DC00#$D840'b'#$DC00;
+var
+  N: Integer;
+
+  function At(P, AEnd: Integer): Integer;
+  begin
+    Result := Integer(CodePointAt(Text, P, AEnd, N));
+  end;
+
+begin
+  AssertEquals(Ord('a'), At(0, Length(Text)));
+  AssertEquals(1, N);
+  AssertEquals($4E2D, At(1, Length(Text)));
+  AssertEquals(1, N);
+  AssertEquals('a pair is one character', $20000, At(2, Length(Text)));
+  AssertEquals(2, N);
+  AssertEquals('a pair cut by the end is its first half', $D840, At(2, 3));
+  AssertEquals(1, N);
+  AssertEquals('a lone high half', $D840, At(4, Length(Text)));
+  AssertEquals(1, N);
+  AssertEquals('a lone low half', $DC00, At(6, Length(Text)));
+  AssertEquals(1, N);
 end;
 
 procedure TLayoutTest.LetterSpacingCounts;

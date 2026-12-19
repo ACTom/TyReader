@@ -375,26 +375,6 @@ begin
     and (A.MarginTop = B.MarginTop) and (A.MarginBottom = B.MarginBottom);
 end;
 
-{ The code point at 0-based offset P, read as the layout reads it: a surrogate pair whose two
-  halves are both before AEnd is one character. ALen receives its length in UTF-16 units. }
-function CodePointAt(const AText: UnicodeString; P, AEnd: Integer; out ALen: Integer): Cardinal;
-var
-  Hi, Lo: Cardinal;
-begin
-  Hi := Ord(AText[P + 1]);
-  ALen := 1;
-  Result := Hi;
-  if (Hi >= $D800) and (Hi <= $DBFF) and (P + 1 < AEnd) then
-  begin
-    Lo := Ord(AText[P + 2]);
-    if (Lo >= $DC00) and (Lo <= $DFFF) then
-    begin
-      Result := $10000 + ((Hi - $D800) shl 10) + (Lo - $DC00);
-      ALen := 2;
-    end;
-  end;
-end;
-
 { No pixel of ABmp lets what is under it show through. }
 function AllOpaque(ABmp: TBGRABitmap): Boolean;
 var

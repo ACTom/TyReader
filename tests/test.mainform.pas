@@ -8,7 +8,7 @@ uses
   Classes, SysUtils, Types, Math, Controls, StdCtrls, Graphics, LCLType, LMessages, Menus, Forms,
   ActnList, Dialogs, FileUtil,
   fpcunit, testregistry,
-  tyControls.Controller, tyControls.Base, tyControls.Form, tyControls.ScrollBar,
+  tyControls.Controller, tyControls.Base, tyControls.Form, tyControls.ScrollBar, tyControls.ListBox,
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
   tyreader.commands, tyreader.view, tyreader.copyform,
   test.view, test.support;
@@ -167,6 +167,16 @@ type
     procedure SaveAsOverTheOpenBookKeepsThePlace;
     procedure SaveAsFailureIsANotice;
     procedure CopyAndSaveNeedABook;
+    procedure SearchTabIsNotRemembered;
+    procedure BookmarkGoneElsewhereLeavesTheList;
+    procedure OpenThatRaisesKeepsTheBookOnScreen;
+    procedure RecentFilesAreLookedForOnce;
+    procedure SideListClicksGoToTheRowPressed;
+    procedure StartupWithAFailedBookBuildsTheList;
+    procedure TruncatedCountHasAPlus;
+    procedure SearchWrappingToTheFirstHitSaysSo;
+    procedure SearchShowsTheHourglass;
+    procedure TypingKeysAreNoGlobalShortcuts;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -316,7 +326,8 @@ begin
     (TestName <> 'UnreadableSettingsAreNotOverwritten') and
     (TestName <> 'StartupBookPathIsOpened') and
     (TestName <> 'StartupWithABookDoesNotBuildTheList') and
-    (TestName <> 'StartupBookHasTheKeys') then
+    (TestName <> 'StartupBookHasTheKeys') and
+    (TestName <> 'StartupWithAFailedBookBuildsTheList') then
     F := TMainForm.Create(nil);
 end;
 
@@ -1108,15 +1119,17 @@ begin
   AssertTrue(F.BookmarkList.Visible);
   AssertFalse(F.TocList.Visible);
   AssertFalse(F.SearchList.Visible);
+  AssertEquals(1, F.Settings.SidebarTab);
   F.SideTabs.TabIndex := 2;   // what a click on the tab does
   AssertTrue(F.SearchList.Visible);
   AssertFalse(F.BookmarkList.Visible);
-  AssertEquals(2, F.Settings.SidebarTab);
+  AssertEquals('the search results are not kept (phase-2 M5)', 1, F.Settings.SidebarTab);
   FreeAndNil(F);
   F := TMainForm.Create(nil);
-  AssertEquals(2, F.SideTabs.TabIndex);
-  AssertTrue(F.SearchList.Visible);
+  AssertEquals(1, F.SideTabs.TabIndex);
+  AssertTrue(F.BookmarkList.Visible);
   AssertFalse(F.TocList.Visible);
+  AssertFalse(F.SearchList.Visible);
 end;
 
 procedure TMainFormTest.ClickingAChapterGoesThere;
@@ -1319,7 +1332,7 @@ function ExcerptStart(AForm: TMainForm; APos: Integer): string;
 var
   Text: UnicodeString;
 begin
-  Text := StringReplace(AForm.Session.Doc.Excerpt(APos, 30), '　', '', [rfReplaceAll]);
+  Text := UnicodeStringReplace(AForm.Session.Doc.Excerpt(APos, 30), #$3000, '', [rfReplaceAll]);
   Result := UTF8Encode(Copy(Trim(Text), 1, 4));
 end;
 
@@ -3252,6 +3265,387 @@ begin
   AssertEquals(rsSaveAsFilter, F.SaveDlg.Filter);
   AssertEquals('txt', F.SaveDlg.DefaultExt);
   AssertTrue('asks before replacing a file', ofOverwritePrompt in F.SaveDlg.Options);
+end;
+
+{ --- Phase-3 Task 12: what phase 2's final review left for phase 3 (M5-M8, M13, T9, T11), and
+  the rule that a command working everywhere has no key that types. --- }
+
+const
+  ProbeFailure = 'Out of memory';
+
+type
+  { The main form with two of its steps watched or made to fail: the open it asks the session for
+    raises, as one out of memory would -- before the session has the new book (RaiseOnOpen) or
+    after (RaiseAfterOpen, out of memory building its chapters); the search notes the pointer
+    while it runs. }
+  TProbedMainForm = class(TMainForm)
+  protected
+    function OpenInSession(const APath: string; out AError: string): Boolean; override;
+    function FindHits(const AQuery: UnicodeString; ARegex: Boolean; out AHits: TSearchHits;
+      out ATruncated: Boolean; out AError: string): Boolean; override;
+  public
+    RaiseOnOpen: Boolean;
+    RaiseAfterOpen: Boolean;
+    CursorWhileFinding: TCursor;
+  end;
+
+function TProbedMainForm.OpenInSession(const APath: string; out AError: string): Boolean;
+begin
+  if RaiseOnOpen then
+    raise Exception.Create(ProbeFailure);
+  Result := inherited OpenInSession(APath, AError);
+  if RaiseAfterOpen then
+    raise Exception.Create(ProbeFailure);
+end;
+
+function TProbedMainForm.FindHits(const AQuery: UnicodeString; ARegex: Boolean;
+  out AHits: TSearchHits; out ATruncated: Boolean; out AError: string): Boolean;
+begin
+  CursorWhileFinding := Screen.Cursor;
+  Result := inherited FindHits(AQuery, ARegex, AHits, ATruncated, AError);
+end;
+
+{ M5: a search shows its results in front, but they are never the tab the sidebar keeps: the
+  next start opens on the chapters or the bookmarks, whichever was chosen last. }
+procedure TMainFormTest.SearchTabIsNotRemembered;
+var
+  S: TReaderSettings;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.ShowSideTab(1);
+  AssertEquals(1, F.Settings.SidebarTab);
+  AssertTrue(F.RunSearch('段', False));
+  AssertEquals('a search shows its results', 2, F.SideTabs.TabIndex);
+  AssertTrue(F.SearchList.Visible);
+  AssertEquals('they are not kept', 1, F.Settings.SidebarTab);
+  // the look changing (the settings dialog) leaves them in front
+  S := F.Settings;
+  S.FontSize := S.FontSize + 2;
+  F.ApplySettings(S);
+  AssertEquals('still the results', 2, F.SideTabs.TabIndex);
+  AssertTrue(F.SearchList.Visible);
+  AssertFalse(F.BookmarkList.Visible);
+  F.SideTabs.TabIndex := 0;   // a click on the chapters
+  AssertEquals(0, F.Settings.SidebarTab);
+  F.SideTabs.TabIndex := 2;   // and on the results
+  AssertEquals(0, F.Settings.SidebarTab);
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);
+  AssertTrue(F.View.HasDoc);
+  AssertEquals('the chapters, chosen last', 0, F.SideTabs.TabIndex);
+  AssertTrue(F.TocList.Visible);
+  AssertFalse(F.SearchList.Visible);
+  // a settings file that an older build wrote with the results kept: the chapters
+  FreeAndNil(F);
+  AssertTrue(LoadSettings(SettingsFileName, S) = jlOk);
+  S.SidebarTab := 2;
+  SaveSettings(SettingsFileName, S);
+  F := TMainForm.Create(nil);
+  AssertEquals(0, F.SideTabs.TabIndex);
+  AssertTrue(F.TocList.Visible);
+  AssertFalse(F.SearchList.Visible);
+  AssertEquals(0, F.Settings.SidebarTab);
+  AssertTrue(LoadSettings(SettingsFileName, S) = jlOk);
+  AssertEquals('and the file is put right', 0, S.SidebarTab);
+end;
+
+{ M6: a bookmark another copy removed leaves the list when renaming or deleting it finds it
+  gone, instead of staying there for the key to do nothing. }
+procedure TMainFormTest.BookmarkGoneElsewhereLeavesTheList;
+
+  procedure RemoveElsewhere(APos: Integer);
+  var
+    Other: TLibrary;
+    Rec: TBookRecord;
+    Marks: TBookmarks;
+    I: Integer;
+  begin
+    Other := TLibrary.Create(LibraryFileName);
+    try
+      Rec := Other.Recent(1)[0];
+      Marks := Other.Bookmarks(Rec);
+      for I := 0 to High(Marks) do
+        if Marks[I].Position = APos then
+          AssertTrue(Other.RemoveBookmark(Rec, Marks[I].Id));
+      Other.Save;
+    finally
+      Other.Free;
+    end;
+    // this window's next save reads the file: the bookmark goes from its library
+    F.View.NextPage;
+    F.SaveTimerTimer(F.SaveTimer);
+    Marks := F.Session.Bookmarks;
+    for I := 0 to High(Marks) do
+      AssertTrue('gone from this window''s library', Marks[I].Position <> APos);
+  end;
+
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(1000);  AssertTrue(F.AddBookmarkHere);
+  F.View.GotoPos(5000);  AssertTrue(F.AddBookmarkHere);
+  F.View.GotoPos(9000);  AssertTrue(F.AddBookmarkHere);
+  RemoveElsewhere(1000);
+  AssertEquals('the list does not know yet', 3, F.BookmarkList.Count);
+  AssertFalse('renaming it finds it gone', F.RenameBookmarkAt(0, '雨夜'));
+  AssertEquals('the list follows', 2, F.BookmarkList.Count);
+  AssertEquals(0, F.BookmarkList.ItemIndex);
+  F.GoToBookmarkAt(0);
+  AssertEquals('the first row is the next one', 5000, F.View.Position);
+  RemoveElsewhere(9000);
+  AssertEquals(2, F.BookmarkList.Count);
+  AssertFalse('deleting it finds it gone', F.DeleteBookmarkAt(1));
+  AssertEquals(1, F.BookmarkList.Count);
+  AssertEquals('the row now at that index, or the last', 0, F.BookmarkList.ItemIndex);
+  F.GoToBookmarkAt(0);
+  AssertEquals(5000, F.View.Position);
+end;
+
+{ M7: an open that raises (out of memory on a very large file) is a failed open like any other:
+  the book being read is back on the page where it was, the reason in the status line. }
+procedure TMainFormTest.OpenThatRaisesKeepsTheBookOnScreen;
+var
+  P: TProbedMainForm;
+begin
+  FreeAndNil(F);
+  P := TProbedMainForm.Create(nil);
+  F := P;
+  WriteFile(FDir + 'other.txt', BookText(50));
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  F.View.GotoPos(5000);
+  P.RaiseOnOpen := True;
+  AssertFalse(F.OpenBookFile(FDir + 'other.txt'));
+  AssertTrue('the view still shows the book', F.View.HasDoc);
+  AssertEquals('at its place', 5000, F.View.Position);
+  AssertTrue('on the reading page', F.View.Visible);
+  AssertFalse(F.RecentList.Visible);
+  AssertEquals('the same book', 'book', F.Session.Book.Title);
+  AssertEquals('book · TyReader', F.Caption);
+  AssertEquals('the reason', Format(rsOpenFailed, [ProbeFailure]), F.StatusLabel.Caption);
+  AssertEquals('its hits stay', 300, Length(F.SearchHits));
+  AssertEquals(1, F.View.HighlightLength);
+  // without a book open: the recent page, the book not taken for missing
+  F.CloseBook;
+  AssertFalse(F.OpenBookFile(FBook));
+  AssertFalse(F.View.HasDoc);
+  AssertTrue(F.RecentList.Visible);
+  AssertEquals('TyReader', F.Caption);
+  AssertEquals(Format(rsOpenFailed, [ProbeFailure]), F.StatusLabel.Caption);
+  AssertEquals('its file is there', 0, Pos(rsRecentFileMissing, F.RecentList.Items[0]));
+  P.RaiseOnOpen := False;
+  AssertTrue('the next open works', F.OpenBookFile(FBook));
+  // the session had taken the new book when the error came: that book is the one open, and
+  // the page, the sidebar and the title are its own
+  AssertTrue(F.RunSearch('段', False));
+  P.RaiseAfterOpen := True;
+  AssertFalse(F.OpenBookFile(FDir + 'other.txt'));
+  AssertEquals('other', F.Session.Book.Title);
+  AssertTrue(F.View.HasDoc);
+  AssertEquals('its text', F.Session.Doc.Length, F.View.TextLength);
+  AssertEquals('other · TyReader', F.Caption);
+  AssertEquals('its chapters', Length(F.Session.Toc), F.TocList.Count);
+  AssertEquals('the other book''s hits are gone', 0, Length(F.SearchHits));
+  AssertEquals(0, F.View.HighlightLength);
+  AssertEquals(Format(rsOpenFailed, [ProbeFailure]), F.StatusLabel.Caption);
+end;
+
+{ M8: the window coming to the front reads the library again but looks for no file. A book's file
+  is looked for once, when the recent page first lists it, and then known from opening it. }
+procedure TMainFormTest.RecentFilesAreLookedForOnce;
+var
+  Other: TLibrary;
+  Second: string;
+
+  function Missing(const ATitle: string): Boolean;
+  var
+    I: Integer;
+  begin
+    for I := 0 to F.RecentList.Count - 1 do
+      if Pos(ATitle, F.RecentList.Items[I]) = 1 then   // 'book' and 'second': neither starts the other
+        Exit(Pos(rsRecentFileMissing, F.RecentList.Items[I]) > 0);
+    Fail('no row for ' + ATitle);
+    Result := False;
+  end;
+
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.CloseBook;
+  AssertFalse(Missing('book'));
+  DeleteFile(FBook);
+  F.OnActivate(F);
+  AssertFalse('the window coming to the front looks for no file', Missing('book'));
+  F.RecentList.ItemIndex := 0;
+  F.MenuRecentOpen.Click;
+  AssertFalse(F.Session.IsOpen);
+  AssertTrue('opening it found it gone', Missing('book'));
+  WriteFile(FBook, BookText(300));
+  F.OnActivate(F);
+  AssertTrue('as it was last found', Missing('book'));
+  AssertTrue(F.OpenBookFile(FBook));
+  F.CloseBook;
+  AssertFalse('opened: it is there', Missing('book'));
+  // a book another copy opened: not looked for when the window comes to the front, but when the
+  // page shows next
+  Second := FDir + 'second.txt';
+  WriteFile(Second, BookText(50));
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    AssertNotNull(Other.OpenBook(Second, Now));
+    Other.Save;
+  finally
+    Other.Free;
+  end;
+  DeleteFile(Second);
+  F.OnActivate(F);
+  AssertEquals('listed', 2, F.RecentList.Count);
+  AssertFalse('not looked for at the front', Missing('second'));
+  AssertTrue(F.OpenBookFile(FBook));
+  F.CloseBook;
+  AssertTrue('looked for when the page showed', Missing('second'));
+  AssertFalse(Missing('book'));
+end;
+
+{ M13: the three sidebar lists read a left click alike: the press selected a row, and a release
+  on that row goes there; one on another row, or of another button, goes nowhere. Through the
+  lists' own OnMouseUp. }
+procedure TMainFormTest.SideListClicksGoToTheRowPressed;
+
+  procedure Release(AList: TTyListBox; AButton: TMouseButton; ARow: Integer);
+  var
+    R: TRect;
+  begin
+    R := AList.ItemRect(ARow);
+    AssertTrue(AList.Name + ': row ' + IntToStr(ARow) + ' is in view', R.Bottom > R.Top);
+    AList.OnMouseUp(AList, AButton, [], (R.Left + R.Right) div 2, (R.Top + R.Bottom) div 2);
+  end;
+
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.TocList.ItemIndex := 5;
+  Release(F.TocList, mbLeft, 2);
+  AssertEquals('chapters: released on another row', 0, F.View.Position);
+  Release(F.TocList, mbMiddle, 5);
+  AssertEquals('chapters: another button', 0, F.View.Position);
+  Release(F.TocList, mbLeft, 5);
+  AssertEquals(F.Session.Toc[5].Position, F.View.Position);
+  F.View.GotoPos(1000);  AssertTrue(F.AddBookmarkHere);
+  F.View.GotoPos(5000);  AssertTrue(F.AddBookmarkHere);
+  F.View.GotoStart;
+  F.BookmarkList.ItemIndex := 1;
+  Release(F.BookmarkList, mbLeft, 0);
+  AssertEquals('bookmarks: released on another row', 0, F.View.Position);
+  Release(F.BookmarkList, mbRight, 1);
+  AssertEquals('bookmarks: another button', 0, F.View.Position);
+  Release(F.BookmarkList, mbLeft, 1);
+  AssertEquals(5000, F.View.Position);
+  F.View.GotoStart;
+  AssertTrue(F.RunSearch('段', False));
+  AssertEquals(0, F.CurrentHit);
+  F.SearchList.ItemIndex := 4;
+  Release(F.SearchList, mbLeft, 3);
+  AssertEquals('hits: released on another row', 0, F.CurrentHit);
+  Release(F.SearchList, mbRight, 4);
+  AssertEquals('hits: another button', 0, F.CurrentHit);
+  Release(F.SearchList, mbLeft, 4);
+  AssertEquals(4, F.CurrentHit);
+  AssertEquals(F.SearchHits[4].Position, F.View.Position);
+end;
+
+{ T11: a book given at start-up that cannot be opened leaves the window on the recent page, with
+  its list built. }
+procedure TMainFormTest.StartupWithAFailedBookBuildsTheList;
+begin
+  StartupBookPath := FDir + 'nope.txt';
+  try
+    F := TMainForm.Create(nil);
+    AssertFalse(F.View.HasDoc);
+    AssertTrue(F.RecentList.Visible);
+    AssertTrue('the list was built', F.RecentRefreshes >= 1);
+    AssertEquals(RecentEmptyRow, F.RecentList.Items[0]);
+    AssertTrue('the reason is shown', F.StatusLabel.Caption <> '');
+  finally
+    StartupBookPath := '';
+  end;
+end;
+
+{ T9: a search that stopped at MaxSearchHits says so in its count. }
+procedure TMainFormTest.TruncatedCountHasAPlus;
+begin
+  WriteFile(FDir + 'many.txt', StringOfChar('a', MaxSearchHits + 100));
+  AssertTrue(F.OpenBookFile(FDir + 'many.txt'));
+  AssertTrue(F.RunSearch('a', False));
+  AssertEquals(MaxSearchHits, Length(F.SearchHits));
+  AssertEquals(Format('1 / %d+', [MaxSearchHits]), F.FindCountLabel.Caption);
+  F.FindNext;
+  AssertEquals(Format('2 / %d+', [MaxSearchHits]), F.FindCountLabel.Caption);
+end;
+
+{ T9: the first hit of a new search, reached round the end of the book, says so. }
+procedure TMainFormTest.SearchWrappingToTheFirstHitSaysSo;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('第1段', False));   // in the first paragraph only
+  AssertEquals(1, Length(F.SearchHits));
+  AssertTrue('found ahead: nothing said', F.StatusLabel.Caption <> rsSearchWrapped);
+  F.View.GotoPos(F.View.TextLength div 2);
+  AssertTrue(F.RunSearch('第1段', False));
+  AssertEquals(0, F.CurrentHit);
+  AssertEquals(F.SearchHits[0].Position, F.View.Position);
+  AssertEquals('round the end', rsSearchWrapped, F.StatusLabel.Caption);
+end;
+
+{ T9: the pointer is the hourglass while the search runs, and as it was before once it is done,
+  whether the pattern compiled or not. }
+procedure TMainFormTest.SearchShowsTheHourglass;
+var
+  P: TProbedMainForm;
+begin
+  FreeAndNil(F);
+  P := TProbedMainForm.Create(nil);
+  F := P;
+  AssertTrue(F.OpenBookFile(FBook));
+  Screen.Cursor := crCross;   // whatever it was before
+  try
+    P.CursorWhileFinding := crDefault;
+    AssertTrue(F.RunSearch('段', False));
+    AssertEquals('the hourglass while it ran', Ord(crHourGlass), Ord(P.CursorWhileFinding));
+    AssertEquals('then as it was', Ord(crCross), Ord(Screen.Cursor));
+    P.CursorWhileFinding := crDefault;
+    AssertFalse(F.RunSearch('(', True));
+    AssertEquals('a pattern that does not compile', Ord(crHourGlass), Ord(P.CursorWhileFinding));
+    AssertEquals(Ord(crCross), Ord(Screen.Cursor));
+  finally
+    Screen.Cursor := crDefault;
+  end;
+end;
+
+{ Controller's ruling (Task 11): a command that works wherever the focus is gets no key that
+  types or edits in the find box, even from a settings file edited by hand; a reading command,
+  whose keys act on the page only, may have it. }
+procedure TMainFormTest.TypingKeysAreNoGlobalShortcuts;
+var
+  Msg: TLMKey;
+  Expected: Integer;
+begin
+  SetShortcuts(cmFind, [VK_K, ShortCut(VK_K, [ssCtrl]), VK_DELETE]);
+  AssertEquals('find keeps Ctrl+K', ShortCut(VK_K, [ssCtrl]), F.actFind.ShortCut);
+  AssertEquals('and nothing else', 0, F.actFind.SecondaryShortCuts.Count);
+  AssertEquals('查找 (Ctrl+K)', F.FindButton.Hint);
+  SetShortcuts(tyreader.commands.cmExit, [VK_Q]);
+  AssertEquals('exit has no key', 0, F.actExit.ShortCut);
+  AssertEquals(rsCmdExit, F.ShortcutHint(tyreader.commands.cmExit));
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actFind.Execute;
+  Msg := Default(TLMKey);
+  Msg.Msg := LM_KEYDOWN;
+  Msg.CharCode := VK_K;
+  AssertFalse('K is the find box''s', F.IsShortcut(Msg));
+  Msg.CharCode := VK_DELETE;
+  AssertFalse('so is Del', F.IsShortcut(Msg));
+  SetShortcuts(cmNextPage, [VK_K]);
+  Expected := PageAfter(5000, cmNextPage);
+  AssertEquals('K is free for the page', 0, PressOnPage(VK_K, []));
+  AssertEquals(Expected, F.View.Position);
 end;
 
 initialization

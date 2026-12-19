@@ -193,6 +193,13 @@ type
     procedure actCopyPageExecute(Sender: TObject);
     procedure actSaveAsExecute(Sender: TObject);
   private
+    type
+      { Whether a book's file was there when the recent page last learned of it. }
+      TFileState = record
+        Path: string;
+        Exists: Boolean;
+      end;
+    var
     FFullScreen: Boolean;         // full screen: the bars are hidden or over the page (SetFullScreen)
     FPreFullScreenMaximized: Boolean;   // the window was maximized when full screen began
     FOverlaySeen: array[TEdgeOverlay] of TDateTime;   // the pointer last on or near the bar
@@ -206,6 +213,7 @@ type
     FSession: TReaderSession;
     FView: TTyReaderView;
     FRecent: TBookRecords;     // the books behind RecentList's rows; empty for the hint row
+    FFileStates: array of TFileState;   // the recent books' files looked for, kept for the run
     FUpdatingProgress: Boolean;
     FSettingsReadOnly: Boolean;   // settings.json could not be read: never write it this run
     FChapter: Integer;            // the TOC entry the view's place is in; -1 none
@@ -253,6 +261,7 @@ type
     procedure UpdateChapter;
     procedure FillBookmarkList;
     procedure SelectBookmark(AIndex: Integer);
+    procedure RefillBookmarks(ARow: Integer);
     function SaveNow: Boolean;
     procedure RenameBookmarkQuery(AIndex: Integer);
     procedure GoToChapter(AIndex: Integer);
@@ -265,7 +274,15 @@ type
     function SearchChanged: Boolean;
     procedure UpdateReadTime;
     procedure ShowReadingPage(AReading: Boolean; ARefresh: Boolean = True);
-    procedure RefreshRecentList;
+    { The library read again and the recent page's rows rebuilt from it. A book whose file was
+      not looked for yet this run is looked for now when AProbe, and that is kept for the rest
+      of the run; without AProbe (the window coming to the front) it is shown as there. Only
+      opening a book (OpenBookFile) learns its file's state again. }
+    procedure RefreshRecentList(AProbe: Boolean = True);
+    function FileStateIndex(const APath: string): Integer;
+    procedure NoteFileState(const APath: string; AExists: Boolean);
+    { The recent row's "file missing" mark for APath, as RefreshRecentList says. }
+    function BookFileMissing(const APath: string; AProbe: Boolean): Boolean;
     procedure RefreshEncodingMenu;
     procedure UpdateModeButton;
     procedure UpdateClock;
@@ -317,13 +334,21 @@ type
     { The copy window (actCopyPage), loaded with the text of the page in view (View.PageText);
       the caller shows and frees it. }
     function CreateCopyPageDialog: TCopyPageForm;
+    { The open OpenBookFile asks the session for (APath absolute), at the time now. Virtual so
+      that a test can make it raise, as an open out of memory does. }
+    function OpenInSession(const APath: string; out AError: string): Boolean; virtual;
+    { The search RunSearch runs in the open document, under the hourglass (FindAll). Virtual
+      so that a test can see the pointer while it runs. }
+    function FindHits(const AQuery: UnicodeString; ARegex: Boolean; out AHits: TSearchHits;
+      out ATruncated: Boolean; out AError: string): Boolean; virtual;
   public
     { The warning strip above the page; it stays until the user closes it. Text said while
       it shows is added to it, once. '' says nothing. }
     procedure ShowNotice(const AText: string);
     { A message in the status line; the idle text comes back after five seconds. }
     procedure ShowStatus(const AText: string);
-    { 0 the chapters, 1 the bookmarks, 2 the search results; shows the sidebar. }
+    { 0 the chapters, 1 the bookmarks, 2 the search results; shows the sidebar. The first two
+      are kept for the next run (SidebarTab), the search results never. }
     procedure ShowSideTab(AIndex: Integer);
     { One second of reading, counted when a book is open, AActive (the application has the
       focus), the window is not minimized, and the view is turning its pages by itself or the
@@ -355,7 +380,8 @@ type
     procedure CloseFindBar;
     property SearchHits: TSearchHits read FHits;
     property CurrentHit: Integer read FCurrentHit;
-    function OpenBookFile(const APath: string): Boolean;   // False + status text on failure; never a dialog
+    { False + status text on failure, an exception out of the open included; never a dialog. }
+    function OpenBookFile(const APath: string): Boolean;
     procedure CloseBook;                                    // back to the recent-books page
     { To controller, view, scroll bar (ApplyLook), then saved (StoreSettings). The settings
       dialog applies with ApplyLook alone and has the save done when its edits stop. }
@@ -374,8 +400,9 @@ type
     { The settings' shortcuts put in effect: a global command's on its action (ShortCut, the
       others in SecondaryShortCuts); a reading command's in the page's key table only, its
       action keeping ShortCut = 0, so the find box and the lists keep their keys. A key two
-      commands list is the first one's in TCommand order. The hints and the rows of the empty
-      lists follow. ApplySettings and the settings dialog's changes run it. }
+      commands list is the first one's in TCommand order; a key that types or edits is never a
+      global command's (ShortcutAllowedFor). The hints and the rows of the empty lists follow.
+      ApplySettings and the settings dialog's changes run it. }
     procedure ApplyShortcuts;
     { '查找 (Ctrl+F)': the name the command's button shows as its hint and its first shortcut
       in effect; the name alone when it has none. }
@@ -458,6 +485,7 @@ const
   PointerRestMs = 3000;    // the pointer resting on the page in full screen this long is hidden
   ClickSlop = 4;           // logical px a click on the page may move between press and release
   ClickMs = 400;           // a press on the page held longer is a hold, not a click
+  SearchTab = 2;           // the sidebar's search results: shown for a search, never kept
 
 function PercentText(AProgress: Double): string;
 var
@@ -605,11 +633,12 @@ begin
   ShowNotice(PersistState);
 end;
 
-{ Another copy may have moved a book on while this window was in the background. }
+{ Another copy may have moved a book on while this window was in the background. Its files are
+  not looked for: one on a share out of reach would stall every switch to the window. }
 procedure TMainForm.FormActivate(Sender: TObject);
 begin
   if RecentList.Visible then
-    RefreshRecentList;
+    RefreshRecentList(False);
 end;
 
 { A narrower window narrows the sidebar (UpdateSidebar); in full screen the bars over the page
@@ -646,17 +675,35 @@ end;
 
 function TMainForm.OpenBookFile(const APath: string): Boolean;
 var
-  Error: string;
+  Error, Path: string;
   Place: Integer;
+  Shown: TTextDoc;
 begin
+  // the library keeps the path; a relative one would not be found from elsewhere
+  Path := ExpandFileName(APath);
   // the session frees the current document once the new one has loaded: the view lets go
   // of it first
+  Shown := FSession.Doc;
   Place := FView.Position;
   FView.SetDoc(nil, 0);
-  // the library keeps the path; a relative one would not be found from elsewhere
-  Result := FSession.Open(ExpandFileName(APath), Now, Error);
+  try
+    Result := OpenInSession(Path, Error);
+  except
+    // out of memory on a very large file: a failure like the ones the session reports, so the
+    // page is never left blank
+    on E: Exception do
+    begin
+      Result := False;
+      Error := Format(rsOpenFailed, [E.Message]);
+    end;
+  end;
+  // what the recent page says of the file from now on: there when it opened; else looked for
+  NoteFileState(Path, Result or FileExists(Path));
   ReportLibraryState;   // the open read the library and saved it
-  if Result then
+  // also when the session had taken the new book before an error (out of memory building its
+  // chapters): that book is the open one, and the old document is gone (both were alive at the
+  // swap, so a new one is never at the old one's address)
+  if Result or (FSession.Doc <> Shown) then
   begin
     FView.SetDoc(FSession.Doc, FSession.StartPos);
     ClearSearch;
@@ -668,6 +715,8 @@ begin
     ShowIdleStatus;
     UpdateReadTime;
     FocusView;
+    if not Result then
+      ShowStatus(Error);
   end
   else if FSession.IsOpen then
   begin
@@ -684,6 +733,11 @@ begin
     Caption := rsAppTitle;
     ShowStatus(Error);
   end;
+end;
+
+function TMainForm.OpenInSession(const APath: string; out AError: string): Boolean;
+begin
+  Result := FSession.Open(APath, Now, AError);
 end;
 
 procedure TMainForm.CloseBook;
@@ -725,8 +779,16 @@ begin
   UpdateScrollBar(FView.HasDoc);
   ApplyShortcuts;
   UpdateModeButton;
-  SideTabs.TabIndex := FSettings.SidebarTab;
-  SelectSideList(FSettings.SidebarTab);
+  // the tab kept is the chapters' or the bookmarks' (SideTabsChange); an older build kept the
+  // search results too, which a new run has none of
+  if FSettings.SidebarTab = SearchTab then
+    FSettings.SidebarTab := 0;
+  // search results in front stay there while the look changes (the settings dialog)
+  if SideTabs.TabIndex <> SearchTab then
+  begin
+    SideTabs.TabIndex := FSettings.SidebarTab;
+    SelectSideList(FSettings.SidebarTab);
+  end;
   UpdateSidebar;   // its width too
   SyncProgress;
 end;
@@ -1056,7 +1118,7 @@ procedure TMainForm.ShowSideTab(AIndex: Integer);
 begin
   if (AIndex < 0) or (AIndex >= SidebarTabCount) then
     Exit;
-  SideTabs.TabIndex := AIndex;   // OnChange stores it
+  SideTabs.TabIndex := AIndex;   // OnChange stores it, unless it is the search results
   SelectSideList(AIndex);
   if FSettings.SidebarVisible then
     Exit;
@@ -1074,6 +1136,8 @@ begin
   StoreSettings;
 end;
 
+{ The chapters or the bookmarks chosen are kept for the next run; the search results are not:
+  that run has none, and opens on the tab chosen before them. }
 procedure TMainForm.SideTabsChange(Sender: TObject);
 var
   Tab: Integer;
@@ -1082,7 +1146,8 @@ begin
     Exit;   // the form file is still being read
   Tab := SideTabs.TabIndex;
   SelectSideList(Tab);
-  if (Tab < 0) or (Tab >= SidebarTabCount) or (Tab = FSettings.SidebarTab) then
+  if (Tab < 0) or (Tab >= SidebarTabCount) or (Tab = SearchTab)
+    or (Tab = FSettings.SidebarTab) then
     Exit;
   FSettings.SidebarTab := Tab;
   StoreSettings;
@@ -1179,40 +1244,35 @@ begin
   Key := 0;
 end;
 
-{ A left click: the press selected the row, the release goes there. }
-procedure TMainForm.TocListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
-  X, Y: Integer);
-var
-  Row: Integer;
+{ The row of AList a mouse button released at (X, Y) clicked: the list selects a row on the left
+  press, so a left release on the selected row is a click on it. -1 for any other release: of
+  another button, on another row, or below the rows. The sidebar lists go to that row. }
+function ClickedRow(AList: TTyListBox; AButton: TMouseButton; X, Y: Integer): Integer;
 begin
-  if Button <> mbLeft then
+  Result := -1;
+  if AButton <> mbLeft then
     Exit;
-  Row := TocList.ItemAtPos(Point(X, Y), True);
-  if (Row >= 0) and (Row = TocList.ItemIndex) then
-    GoToChapter(Row);
+  Result := AList.ItemAtPos(Point(X, Y), True);
+  if Result <> AList.ItemIndex then
+    Result := -1;
 end;
 
-{ The bookmarks of the open book, in position order, or a hint row when there are none. }
+procedure TMainForm.TocListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+  X, Y: Integer);
+begin
+  GoToChapter(ClickedRow(TocList, Button, X, Y));   // -1 goes nowhere
+end;
+
+{ The bookmarks of the open book, in position order (as the session gives them), or a hint row
+  when there are none. }
 procedure TMainForm.FillBookmarkList;
 var
-  I, J: Integer;
-  Tmp: TBookmark;
+  I: Integer;
   Shown: string;
 begin
   FMarks := nil;
   if FSession.IsOpen then
     FMarks := FSession.Bookmarks;
-  for I := 1 to High(FMarks) do   // insertion sort: few, and mostly in order already
-  begin
-    Tmp := FMarks[I];
-    J := I - 1;
-    while (J >= 0) and (FMarks[J].Position > Tmp.Position) do
-    begin
-      FMarks[J + 1] := FMarks[J];
-      Dec(J);
-    end;
-    FMarks[J + 1] := Tmp;
-  end;
   BookmarkList.Items.BeginUpdate;
   try
     BookmarkList.Items.Clear;
@@ -1291,11 +1351,18 @@ begin
     on E: Exception do
       ShowNotice(Format(rsSaveFailed, [E.Message]));
   end;
-  if not Result then
-    Exit;
-  SaveNow;
+  if Result then
+    SaveNow;
+  RefillBookmarks(AIndex);
+end;
+
+{ The list again after a rename or a delete, done or not: one that failed found the bookmark
+  removed by another copy, whose row goes now; other copies' changes show too. ARow is selected,
+  or the last row when there are fewer. }
+procedure TMainForm.RefillBookmarks(ARow: Integer);
+begin
   FillBookmarkList;
-  SelectBookmark(AIndex);
+  SelectBookmark(ARow);
 end;
 
 function TMainForm.DeleteBookmarkAt(AIndex: Integer): Boolean;
@@ -1309,11 +1376,9 @@ begin
     on E: Exception do
       ShowNotice(Format(rsSaveFailed, [E.Message]));
   end;
-  if not Result then
-    Exit;
-  SaveNow;
-  FillBookmarkList;
-  SelectBookmark(AIndex);
+  if Result then
+    SaveNow;
+  RefillBookmarks(AIndex);
 end;
 
 procedure TMainForm.GoToBookmarkAt(AIndex: Integer);
@@ -1388,17 +1453,10 @@ begin
     BookmarkList.ItemIndex := BookmarkList.ItemAtPos(Point(X, Y), True);
 end;
 
-{ A left click: the press selected the row, the release goes there. }
 procedure TMainForm.BookmarkListMouseUp(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
-var
-  Row: Integer;
 begin
-  if Button <> mbLeft then
-    Exit;
-  Row := BookmarkList.ItemAtPos(Point(X, Y), True);
-  if (Row >= 0) and (Row = BookmarkList.ItemIndex) then
-    GoToBookmarkAt(Row);
+  GoToBookmarkAt(ClickedRow(BookmarkList, Button, X, Y));   // -1 goes nowhere
 end;
 
 procedure TMainForm.MenuBookmarkGoClick(Sender: TObject);
@@ -1499,7 +1557,7 @@ begin
   OldCursor := Screen.Cursor;
   Screen.Cursor := crHourGlass;
   try
-    Found := FindAll(FSession.Doc.Text, UTF8Decode(AQuery), ARegex, Hits, Truncated, Error);
+    Found := FindHits(UTF8Decode(AQuery), ARegex, Hits, Truncated, Error);
   finally
     Screen.Cursor := OldCursor;
   end;
@@ -1520,10 +1578,16 @@ begin
     Exit;
   end;
   FillSearchList;
-  ShowSideTab(2);
+  ShowSideTab(SearchTab);
   From := FView.Position - 1;   // a hit right at the place is the first
   Index := NextHit(FHits, From);
   GoToHit(Index, FHits[Index].Position <= From);
+end;
+
+function TMainForm.FindHits(const AQuery: UnicodeString; ARegex: Boolean;
+  out AHits: TSearchHits; out ATruncated: Boolean; out AError: string): Boolean;
+begin
+  Result := FindAll(FSession.Doc.Text, AQuery, ARegex, AHits, ATruncated, AError);
 end;
 
 procedure TMainForm.FindNext;
@@ -1651,17 +1715,10 @@ begin
   Key := 0;
 end;
 
-{ A left click: the press selected the row, the release goes there. }
 procedure TMainForm.SearchListMouseUp(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
-var
-  Row: Integer;
 begin
-  if Button <> mbLeft then
-    Exit;
-  Row := SearchList.ItemAtPos(Point(X, Y), True);
-  if (Row >= 0) and (Row = SearchList.ItemIndex) then
-    GoToSearchRow(Row);
+  GoToSearchRow(ClickedRow(SearchList, Button, X, Y));   // -1 goes nowhere
 end;
 
 procedure TMainForm.AccrueReading(AActive: Boolean; ANow: TDateTime);
@@ -1682,7 +1739,42 @@ begin
     ReadTimeLabel.Caption := '';
 end;
 
-procedure TMainForm.RefreshRecentList;
+function TMainForm.FileStateIndex(const APath: string): Integer;
+begin
+  for Result := 0 to High(FFileStates) do
+    if SameFileName(FFileStates[Result].Path, APath) then
+      Exit;
+  Result := -1;
+end;
+
+procedure TMainForm.NoteFileState(const APath: string; AExists: Boolean);
+var
+  I: Integer;
+begin
+  I := FileStateIndex(APath);
+  if I < 0 then
+  begin
+    I := Length(FFileStates);
+    SetLength(FFileStates, I + 1);
+    FFileStates[I].Path := APath;
+  end;
+  FFileStates[I].Exists := AExists;
+end;
+
+function TMainForm.BookFileMissing(const APath: string; AProbe: Boolean): Boolean;
+var
+  I: Integer;
+begin
+  I := FileStateIndex(APath);
+  if (I < 0) and AProbe then
+  begin
+    NoteFileState(APath, FileExists(APath));
+    I := High(FFileStates);
+  end;
+  Result := (I >= 0) and not FFileStates[I].Exists;
+end;
+
+procedure TMainForm.RefreshRecentList(AProbe: Boolean);
 var
   I, Percent: Integer;
   Rec: TBookRecord;
@@ -1714,7 +1806,7 @@ begin
       else
         Day := '—';
       Row := Format(rsRecentRow, [Rec.Title, Percent, Day]);
-      if not FileExists(Rec.Path) then
+      if BookFileMissing(Rec.Path, AProbe) then
         Row := Row + rsRecentFileMissing;
       RecentList.Items.Add(Row);
     end;
@@ -2127,10 +2219,10 @@ begin
   end;
 end;
 
-{ Every key goes to one command: the first, in TCommand order, that lists it
-  (EffectiveShortcuts). A settings file edited by hand can give a key to two commands, or list
-  it twice for one; the shortcuts page shows the keys the same way and does not let that
-  happen. }
+{ Every key goes to one command: the first, in TCommand order, that lists it and may have it
+  (EffectiveShortcuts). A settings file edited by hand can give a key to two commands, list it
+  twice for one, or give a global command a key that types; the shortcuts page shows the keys
+  the same way and does not let that happen. }
 procedure TMainForm.ApplyShortcuts;
 var
   C: TCommand;

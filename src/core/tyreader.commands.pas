@@ -57,10 +57,19 @@ function FindShortcutOwner(const AMap: array of TShortcuts; AShortcut: Word;
 { The same keys in the same order. }
 function SameShortcuts(const A, B: TShortcuts): Boolean;
 { AMap as it takes effect: every key on one command only, the first in TCommand order that
-  lists it; a 0, and a key a command lists again, are left out. A settings file edited by
-  hand can give a key to two commands. Each command's keys keep their order; AMap is not
-  changed. }
+  lists it; a 0, a key a command lists again, and a key ShortcutAllowedFor refuses the command,
+  are left out (a refused key is then free for a later command). A settings file edited by
+  hand can give a key to two commands, or a typing key to a global one. Each command's keys
+  keep their order; AMap is not changed. }
 function EffectiveShortcuts(const AMap: TShortcutMap): TShortcutMap;
+{ Whether AShortcut may be ACommand's key. A reading command's keys act only while the page has
+  the focus: any key. Every other command's act wherever the focus is, before the focused
+  control sees them, so none may be a key that types or edits in the find box or a dialog's
+  field. Such a key has Ctrl or Alt, or is a function key (F1-F24), or is Ins alone (Shift+Ins
+  pastes). Every other key is refused, alone, with Shift or with Meta: letters, digits, Space,
+  punctuation, the numeric keypad; Del, Backspace, Home, End, the arrows, PgUp, PgDn, Enter,
+  Tab, Esc. False for 0 and for modifiers without a key. }
+function ShortcutAllowedFor(ACommand: TCommand; AShortcut: Word): Boolean;
 
 implementation
 
@@ -112,12 +121,14 @@ end;
 
 function Shortcuts1(A: Word): TShortcuts;
 begin
+  Result := nil;
   SetLength(Result, 1);
   Result[0] := A;
 end;
 
 function Shortcuts2(A, B: Word): TShortcuts;
 begin
+  Result := nil;
   SetLength(Result, 2);
   Result[0] := A;
   Result[1] := B;
@@ -328,8 +339,8 @@ begin
     for I := 0 to High(AMap[C]) do
     begin
       Key := AMap[C][I];
-      if (Key = 0) or IsTaken(Key) then
-        Continue;
+      if not ShortcutAllowedFor(C, Key) or IsTaken(Key) then
+        Continue;   // a 0 is refused too
       if Count = Length(Taken) then
         SetLength(Taken, Count * 2 + 8);
       Taken[Count] := Key;
@@ -340,6 +351,20 @@ begin
     SetLength(Map[C], N);
   end;
   Result := Map;
+end;
+
+function ShortcutAllowedFor(ACommand: TCommand; AShortcut: Word): Boolean;
+var
+  Key: Word;
+begin
+  Key := AShortcut and $0FFF;
+  if Key = 0 then
+    Exit(False);
+  if ACommand in ReadingCommands then
+    Exit(True);
+  Result := (AShortcut and (scCtrl or scAlt) <> 0)
+    or ((Key >= VK_F1) and (Key <= VK_F1 + 23))
+    or (AShortcut = VK_INSERT);   // TTyEdit does nothing with Ins alone
 end;
 
 end.

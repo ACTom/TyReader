@@ -36,8 +36,6 @@ type
     procedure EditedFileIsAdoptedByPath;
     procedure UnreadableFileGivesNil;
     procedure PersistsAcrossInstances;
-    procedure RestoredPositionScales;
-    procedure CorruptRecordDoesNotBreakRestore;
     procedure ScalePositionClampsBeforeNarrowing;
     procedure RecentIsNewestFirst;
     procedure RemoveForgets;
@@ -341,11 +339,13 @@ begin
   AssertTrue(B2.Fingerprint <> OldFp);
   AssertEquals('position kept for scaling', 10, B2.Position);
   AssertEquals(17, B2.TextLength);
-  AssertEquals(20, L.RestoredPosition(B2, 34));
   L.Save;
   L2 := Reload;
   AssertEquals('the old fingerprint is gone from the file', 1, L2.Count);
   AssertEquals(B2.Fingerprint, L2.Recent(1)[0].Fingerprint);
+  // phase-2 T5: the place the record carried over reaches the file with it
+  AssertEquals('the place is in the file', 10, L2.Recent(1)[0].Position);
+  AssertEquals('in the text it was stored in', 17, L2.Recent(1)[0].TextLength);
 end;
 
 procedure TLibraryTest.UnreadableFileGivesNil;
@@ -366,37 +366,11 @@ begin
   AssertEquals(500, L2.Recent(1)[0].TextLength);
 end;
 
-procedure TLibraryTest.RestoredPositionScales;
-var
-  B: TBookRecord;
-begin
-  B := L.OpenBook(FA, T1);
-  B.Position := 500;  B.TextLength := 1000;
-  AssertEquals(500, L.RestoredPosition(B, 1000));
-  AssertEquals(1000, L.RestoredPosition(B, 2000));
-  AssertEquals(250, L.RestoredPosition(B, 500));
-  B.TextLength := 0;
-  AssertEquals(0, L.RestoredPosition(B, 300));
-  B.Position := 900;  B.TextLength := 900;
-  AssertEquals(900, L.RestoredPosition(B, 900));
-  B.Position := 5000;  B.TextLength := 5000;
-  AssertEquals(100, L.RestoredPosition(B, 100));
-end;
-
-procedure TLibraryTest.CorruptRecordDoesNotBreakRestore;
-var
-  B: TBookRecord;
-begin
-  B := L.OpenBook(FA, T1);
-  B.Position := 5000;  B.TextLength := 10;
-  AssertEquals(20000000, L.RestoredPosition(B, 20000000));
-  // 500 * 8589935 wraps to a small positive Integer when narrowed too early
-  AssertEquals(8589935, L.RestoredPosition(B, 8589935));
-end;
-
 procedure TLibraryTest.ScalePositionClampsBeforeNarrowing;
 begin
   AssertEquals(20000000, ScalePosition(5000, 10, 20000000));
+  // 500 * 8589935 wraps to a small positive Integer when narrowed too early
+  AssertEquals(8589935, ScalePosition(5000, 10, 8589935));
   AssertEquals(2000000000, ScalePosition(2000000000, 1, 2000000000));
   AssertEquals(0, ScalePosition(-5, 100, 200));
   AssertEquals(0, ScalePosition(50, 100, 0));

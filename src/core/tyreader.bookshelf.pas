@@ -173,7 +173,6 @@ type
     { False when ABook has no bookmark AId. }
     function RenameBookmark(ABook: TBookRecord; const AId, AName: string): Boolean;
     function RemoveBookmark(ABook: TBookRecord; const AId: string): Boolean;
-    function RestoredPosition(ABook: TBookRecord; ANewLength: Integer): Integer;
     function Recent(AMax: Integer): TBookRecords;
     procedure Remove(ABook: TBookRecord);
     { Reads the file again as a save does, without writing. A file found missing or corrupt
@@ -872,11 +871,6 @@ begin
   ABook.Encoding := AEncoding;
   ABook.DetailsTouched := True;
   FDirty := True;
-end;
-
-function TLibrary.RestoredPosition(ABook: TBookRecord; ANewLength: Integer): Integer;
-begin
-  Result := ScalePosition(ABook.Position, ABook.TextLength, ANewLength);
 end;
 
 function TLibrary.Recent(AMax: Integer): TBookRecords;

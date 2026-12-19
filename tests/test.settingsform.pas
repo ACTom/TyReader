@@ -60,6 +60,7 @@ type
     procedure ListShowsTheKeysInEffect;
     procedure AddAKey;
     procedure KeysThatCannotBeAdded;
+    procedure TypingKeysOnlyForReadingCommands;
     procedure TakenKeyAsksAndMoves;
     procedure RemoveAKey;
     procedure ResetOneAndAll;
@@ -809,7 +810,8 @@ begin
   AssertTrue('read-only', F.ShortcutList.ReadOnly);
   AssertTrue('whole rows', F.ShortcutList.RowSelect);
   AssertTrue('bare keys too', F.HotKeyEdit.InvalidKeys = []);
-  AssertEquals('在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。',
+  AssertEquals('在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。' +
+    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24。',
     rsShortcutHelp);
   AssertEquals(rsShortcutHelp, F.ShortcutHelp.Caption);
   // the selected command's keys, one a row
@@ -915,6 +917,61 @@ begin
   AssertFalse(F.AddKeyButton.Enabled);
   F.AddKeyButtonClick(F.AddKeyButton);
   AssertEquals(1, FEvents);
+end;
+
+{ Controller's ruling (Task 11): a command that works wherever the focus is gets no key that
+  types or edits in the find box or a field -- a bare or shifted letter, digit or punctuation
+  key, Space, Del, Home, End, the arrows, PgUp, PgDn -- only one with Ctrl or Alt, a function key
+  or Ins; a reading command, whose keys act on the page only, may have any. rsShortcutHelp says
+  so. }
+procedure TSettingsFormTest.TypingKeysOnlyForReadingCommands;
+const
+  KeyK = VK_A + 10;
+  Refused: array[0..9] of Word = (KeyK, scShift or KeyK, VK_0, VK_SPACE, VK_DELETE, VK_HOME,
+    VK_LEFT, VK_NEXT, scShift or VK_INSERT, scShift or VK_DELETE);
+  Allowed: array[0..5] of Word = (scCtrl or VK_DELETE, scAlt or KeyK, scCtrl or scShift or KeyK,
+    KeyF6, scShift or KeyF6, VK_INSERT);
+var
+  S: TReaderSettings;
+  I: Integer;
+begin
+  F.LoadFrom(DefaultSettings);
+  F.ShortcutList.ItemIndex := Ord(cmFind);
+  for I := 0 to High(Refused) do
+  begin
+    F.HotKeyEdit.HotKey := Refused[I];
+    AssertFalse('find: ' + ShortcutToText(Refused[I]), F.AddKeyButton.Enabled);
+    F.AddKeyButtonClick(F.AddKeyButton);
+  end;
+  AssertEquals('nothing added', 0, FEvents);
+  AssertEquals('Ctrl+F', KeysOf(F.Current.Shortcuts[cmFind]));
+  for I := 0 to High(Allowed) do
+  begin
+    F.HotKeyEdit.HotKey := Allowed[I];
+    AssertTrue('find: ' + ShortcutToText(Allowed[I]), F.AddKeyButton.Enabled);
+  end;
+  // the same keys are a reading command's to have, or to keep from a global one
+  F.ShortcutList.ItemIndex := Ord(cmNextPage);
+  F.HotKeyEdit.HotKey := KeyK;
+  AssertTrue('the page''s', F.AddKeyButton.Enabled);
+  F.AddKeyButton.Click;
+  AssertEquals(1, FEvents);
+  AssertEquals('PgDn,Right,Space,K', KeysOf(FLast.Shortcuts[cmNextPage]));
+  F.HotKeyEdit.HotKey := VK_ESCAPE;
+  AssertFalse('but not Esc alone', F.AddKeyButton.Enabled);
+  F.ShortcutList.ItemIndex := Ord(cmFullScreen);
+  F.HotKeyEdit.HotKey := VK_SPACE;
+  AssertFalse('no taking Space from the page', F.AddKeyButton.Enabled);
+  F.AddKeyButtonClick(F.AddKeyButton);
+  AssertEquals('nothing asked', 0, FConfirms);
+  AssertEquals(1, FEvents);
+  // a file edited by hand: a typing key it gives find is not shown, nor in effect
+  S := DefaultSettings;
+  S.Shortcuts[cmFind] := [KeyK, KeyCtrlF];
+  F.LoadFrom(S);
+  AssertEquals(Shown(KeyCtrlF), F.ShortcutList.Items[Ord(cmFind)].SubItems[0]);
+  AssertEquals('Ctrl+F', KeysOf(F.Current.Shortcuts[cmFind]));
+  AssertTrue('the help line says so', Pos('Ctrl 或 Alt', rsShortcutHelp) > 0);
 end;
 
 procedure TSettingsFormTest.TakenKeyAsksAndMoves;

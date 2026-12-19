@@ -314,16 +314,18 @@ begin
   SetLength(Result, N);
 end;
 
-{ A key the page gives a command: one the settings file can write down (ShortcutToText names
-  it; another would be gone after a restart), and not Esc, Enter, Tab or Backspace alone,
-  which the dialog and the key field keep for themselves (rsShortcutHelp says so). }
-function KeyAllowed(AKey: Word): Boolean;
+{ A key the page gives ACommand: one the settings file can write down (ShortcutToText names
+  it; another would be gone after a restart); not Esc, Enter, Tab or Backspace alone, which
+  the dialog and the key field keep for themselves; and one ShortcutAllowedFor allows it, so a
+  command that works everywhere gets no key that types in the find box or a field. The help
+  line (rsShortcutHelp) says both. }
+function KeyAllowed(ACommand: TCommand; AKey: Word): Boolean;
 begin
   case AKey of
     0, VK_ESCAPE, VK_RETURN, VK_TAB, VK_BACK:
       Result := False;
   else
-    Result := ShortcutToText(AKey) <> '';
+    Result := (ShortcutToText(AKey) <> '') and ShortcutAllowedFor(ACommand, AKey);
   end;
 end;
 
@@ -686,7 +688,7 @@ var
   Selected, AllDefault: Boolean;
 begin
   Selected := SelectedCommand(C);
-  AddKeyButton.Enabled := Selected and KeyAllowed(HotKeyEdit.HotKey) and
+  AddKeyButton.Enabled := Selected and KeyAllowed(C, HotKeyEdit.HotKey) and
     (KeyIndex(FKeys[C], HotKeyEdit.HotKey) < 0);
   RemoveKeyButton.Enabled := Selected and (ShortcutKeys.ItemIndex >= 0);
   ResetCommandButton.Enabled := Selected and not SameShortcuts(FKeys[C], DefaultShortcuts(C));
@@ -741,14 +743,15 @@ begin
 end;
 
 { The recorded key to the selected command, after the ones it has. Nothing when the command
-  has it already; a key another command has is asked about (FreeKeyFor). }
+  has it already or may not have it (KeyAllowed); a key another command has is asked about
+  (FreeKeyFor). }
 procedure TSettingsForm.AddKeyButtonClick(Sender: TObject);
 var
   C: TCommand;
   Key: Word;
 begin
   Key := HotKeyEdit.HotKey;
-  if not SelectedCommand(C) or not KeyAllowed(Key) or (KeyIndex(FKeys[C], Key) >= 0) then
+  if not SelectedCommand(C) or not KeyAllowed(C, Key) or (KeyIndex(FKeys[C], Key) >= 0) then
     Exit;
   if not FreeKeyFor(C, Key) then
     Exit;
