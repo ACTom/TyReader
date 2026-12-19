@@ -20,6 +20,8 @@ type
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure DoExit; override;
+    procedure CaptureChanged; override;
     function ThemeTextColor: Cardinal;   // $RRGGBB
   end;
 
@@ -90,6 +92,8 @@ type
     procedure ScrollFrameIsCheap;
     procedure CachedFrameEqualsFullRepaint;
     procedure StretchedPictureFollowsResizesSmoothly;
+    procedure ShorterIntervalTurnsOnce;
+    procedure ALostMouseUpDoesNotStopAutoTurning;
   end;
 
 { Where the look-sample tests write their pictures: out/ next to the test program,
@@ -238,6 +242,16 @@ end;
 procedure TViewProbe.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   inherited MouseUp(Button, Shift, X, Y);
+end;
+
+procedure TViewProbe.DoExit;
+begin
+  inherited DoExit;
+end;
+
+procedure TViewProbe.CaptureChanged;
+begin
+  inherited CaptureChanged;
 end;
 
 function TViewProbe.ThemeTextColor: Cardinal;
@@ -1680,48 +1694,111 @@ end;
   unit in a channel: on the theme with a highlight whose ink differs from the body's and on a
   dark scheme, the text from the kept text layer; on a striped picture with a highlight, the
   words drawn on the kept background (no text layer there). With ClearType's subpixel text and
-  with grey text. }
+  with grey text. Each at a whole line with the layer just made, 3 px on with it reused, and a
+  line on at a whole line with it reused (the layer then starts a line above the page). The
+  page is cut so that all but a pixel of a line is left empty at its foot, with the highlight
+  running into the line that does not fit: at a whole line that line must not show there. No
+  paragraph gap, so the foot stays that size a line on. }
 procedure TViewTest.CachedFrameEqualsFullRepaint;
 var
-  S: TReaderSettings;
+  S, Base: TReaderSettings;
   Smoothing: Integer;
   Kind: string;
 
-  procedure Compare(const ACase: string; ATextLayer: Boolean);
+  function Snap: TColorGrid;
   var
-    Cached, Full: TColorGrid;
-    Builds, Worst, X, Y: Integer;
+    Bmp: TBitmap;
   begin
+    Bmp := Render(V, V.Width, V.Height, 96);
+    try
+      Result := Snapshot(Bmp);
+    finally
+      Bmp.Free;
+    end;
+  end;
+
+  { From GotoPos(500): the page made as tall as the bottom of its last whole line plus a line
+    less a pixel; ALast is the last character of that line. }
+  procedure CutThePage(out ALast: Integer);
+  var
+    P, LastBottom, LineH: Integer;
+    R: TRect;
+  begin
+    V.SetBounds(0, 0, 400, 300);
     V.GotoPos(500);
-    V.SetHighlight(V.Position + 20, 30);
+    LastBottom := 0;
+    LineH := 0;
+    ALast := -1;
+    for P := 500 to 900 do
+    begin
+      R := V.CharRect(P);
+      if IsRectEmpty(R) then
+        Continue;
+      LineH := R.Bottom - R.Top;
+      if R.Bottom >= LastBottom then
+      begin
+        LastBottom := R.Bottom;
+        ALast := P;
+      end;
+    end;
+    AssertTrue('a whole line found', ALast > 0);
+    V.SetBounds(0, 0, 400, LastBottom + LineH - 1 + DefaultSettings.MarginBottom);
+    AssertEquals('the same last whole line', LastBottom, V.CharRect(ALast).Bottom);
+    AssertTrue('and the next one not on the page', IsRectEmpty(V.CharRect(ALast + 1)));
+  end;
+
+  procedure Compare(const ACase: string; ATextLayer: Boolean);
+  const
+    Steps: array[0..2] of string = ('at a whole line, the layer made now',
+      '3 px on, the layer reused', 'a line on at a whole line, the layer reused');
+  var
+    Cached, Full: array[0..2] of TColorGrid;
+    Builds, Last, I, Worst, X, Y: Integer;
+  begin
+    CutThePage(Last);
+    V.SetHighlight(Last - 3, 30);
     Builds := V.TextLayerBuilds;
-    RenderPixels;
+    Cached[0] := Snap;
     AssertEquals(ACase + ': a text layer is made only on one colour', ATextLayer,
       V.TextLayerBuilds > Builds);
     AssertTrue(V.ScrollPixels(3));
     Builds := V.TextLayerBuilds;
-    Cached := RenderPixels;
-    AssertEquals(ACase + ': laid together from the kept layers', Builds, V.TextLayerBuilds);
+    Cached[1] := Snap;
+    AssertEquals(ACase + ': ' + Steps[1], Builds, V.TextLayerBuilds);
+    V.NextLine;
+    Cached[2] := Snap;
+    AssertEquals(ACase + ': ' + Steps[2], Builds, V.TextLayerBuilds);
+    // the same three frames painted whole
     V.PaintCache := False;
-    Full := RenderPixels;
+    V.GotoPos(500);
+    Full[0] := Snap;
+    V.ScrollPixels(3);
+    Full[1] := Snap;
+    V.NextLine;
+    Full[2] := Snap;
     V.PaintCache := True;
-    Worst := WorstGap(Cached, Full, X, Y);
-    AssertTrue(Format('%s, %s: %d units apart at (%d, %d)', [ACase, Kind, Worst, X, Y]),
-      Worst <= 1);
+    for I := 0 to 2 do
+    begin
+      Worst := WorstGap(Cached[I], Full[I], X, Y);
+      AssertTrue(Format('%s, %s, %s: %d units apart at (%d, %d) of %d x %d', [ACase, Kind,
+        Steps[I], Worst, X, Y, V.Width, V.Height]), Worst <= 1);
+    end;
   end;
 
 begin
   PrepareForPixels;
+  Base := PixelSettings;
+  Base.ParaSpacing := 0;
   try
     for Smoothing := 1 downto 0 do
     begin
       TyDesktopClearTypeForceForTest(Smoothing);
       if Smoothing = 1 then Kind := 'subpixel text' else Kind := 'grey text';
       FCtrl.StyleOverride := 'TyTextSelection { background: #2050C0; color: #FFFFFF; }';
-      V.ApplySettings(PixelSettings);
+      V.ApplySettings(Base);
       Compare('theme with a highlight', True);
       FCtrl.StyleOverride := '';
-      S := PixelSettings;
+      S := Base;
       S.ReadingScheme := 'night';
       V.ApplySettings(S);
       Compare('night scheme', True);
@@ -1739,6 +1816,67 @@ begin
   finally
     TyDesktopClearTypeForceForTest(-1);
   end;
+end;
+
+{ Shortening the interval while turning pays what has gathered against the new interval once:
+  40 s to 5 s after 35 s turns one page, not seven; the same for lines. }
+procedure TViewTest.ShorterIntervalTurnsOnce;
+var
+  S: TReaderSettings;
+begin
+  S := AutoSettings('page');
+  S.AutoPageSeconds := 40;
+  V.ApplySettings(S);
+  V.StartAutoTurn;
+  V.AutoTurnStep(35000);
+  AssertEquals('35 s of 40: not yet', 0, FChanges);
+  S.AutoPageSeconds := 5;
+  V.ApplySettings(S);
+  V.AutoTurnStep(100);
+  AssertEquals('one page at once, no more', 1, FChanges);
+  V.StopAutoTurn;
+  V.GotoStart;
+  FChanges := 0;
+  S := AutoSettings('line');
+  S.AutoLineSeconds := 10;
+  V.ApplySettings(S);
+  V.StartAutoTurn;
+  V.AutoTurnStep(9000);
+  AssertEquals('9 s of 10: not yet', 0, FChanges);
+  S.AutoLineSeconds := 1;
+  V.ApplySettings(S);
+  V.AutoTurnStep(100);
+  AssertEquals('one line at once, no more', 1, FChanges);
+  S.AutoLineSeconds := 2;   // 99 ms gathered since that line
+  V.ApplySettings(S);
+  V.AutoTurnStep(1900);
+  AssertEquals('a longer interval keeps what has gathered', 1, FChanges);
+  V.AutoTurnStep(1);
+  AssertEquals('and turns when it is full', 2, FChanges);
+end;
+
+{ A button pressed on the page and never let go there (its release went to a window opened in
+  the meantime) does not keep auto turning paused: starting finds no button held now, and so
+  does the page losing the focus or the mouse. }
+procedure TViewTest.ALostMouseUpDoesNotStopAutoTurning;
+begin
+  V.ApplySettings(AutoSettings('line'));
+  V.MouseDown(mbLeft, [ssLeft], 10, 10);   // no MouseUp follows
+  V.StartAutoTurn;
+  V.AutoTurnStep(2000);
+  AssertEquals('started: it turns', 1, FChanges);
+  V.MouseDown(mbLeft, [ssLeft], 10, 10);
+  V.AutoTurnStep(2000);
+  AssertEquals('held: it waits', 1, FChanges);
+  V.DoExit;
+  V.AutoTurnStep(2000);
+  AssertEquals('the page lost the focus: it turns', 2, FChanges);
+  V.MouseDown(mbRight, [ssRight], 10, 10);
+  V.AutoTurnStep(2000);
+  AssertEquals('held again: it waits', 2, FChanges);
+  V.CaptureChanged;
+  V.AutoTurnStep(2000);
+  AssertEquals('the mouse went elsewhere, no button down: it turns', 3, FChanges);
 end;
 
 { A window edge dragged over a 3000 x 2000 stretched picture, through the live path: every

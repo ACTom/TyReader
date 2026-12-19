@@ -124,6 +124,7 @@ type
     function NextLineAfter(const ALine: TVisibleLine; out ANext: TVisibleLine): Boolean;
     procedure UpdateAutoTimer;
     procedure AutoTimerTick(Sender: TObject);
+    procedure ForgetReleasedButtons;
     procedure ReachedEnd;
     { The x extent, in client px, of the characters of ALine that overlap [AFrom, ATo), from
       the widths the layout used. False when none does. }
@@ -178,6 +179,8 @@ type
     procedure Paint; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure DoExit; override;
+    procedure CaptureChanged; override;
     function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer;
       MousePos: TPoint): Boolean; override;
   public
@@ -317,7 +320,7 @@ type
 implementation
 
 uses
-  Math, LazUTF8, LazFileUtils, BGRAResample,
+  Math, LazUTF8, LazFileUtils, LCLIntf, BGRAResample,
   tyControls.Controller, tyControls.StyleModel, tyControls.Css.AddOns, tyControls.PlatformWS,
   tyreader.platform, tyreader.strings;
 
@@ -454,6 +457,29 @@ function CanvasScale(AScale: Integer): TTyCanvasScale;
 begin
   Result.Scale := AScale;
   Result.DeviceUnits := False;
+end;
+
+{ The ms between two steps of auto turning by pages or by lines; at least 1. }
+function AutoIntervalMs(const ASettings: TReaderSettings): Int64;
+begin
+  if ASettings.AutoTurnMode = 'page' then
+    Result := Int64(ASettings.AutoPageSeconds) * 1000
+  else
+    Result := Int64(ASettings.AutoLineSeconds) * 1000;
+  Result := Max(Result, 1);
+end;
+
+{ The key that tells whether AButton is down now. }
+function ButtonKey(AButton: TMouseButton): Integer;
+begin
+  case AButton of
+    mbRight: Result := VK_RBUTTON;
+    mbMiddle: Result := VK_MBUTTON;
+    mbExtra1: Result := VK_XBUTTON1;
+    mbExtra2: Result := VK_XBUTTON2;
+  else
+    Result := VK_LBUTTON;
+  end;
 end;
 
 { TTyReaderView }
@@ -760,7 +786,10 @@ begin
   begin
     FAutoMode := FSettings.AutoTurnMode;
     FAutoRest := 0;   // ms and px do not carry over
-  end;
+  end
+  else if FAutoMode <> 'scroll' then
+    // a shorter interval turns once for what has gathered, never several pages at a time
+    FAutoRest := Min(FAutoRest, AutoIntervalMs(FSettings) - 1);
   UpdateAutoTimer;
   if Relayout then
   begin
@@ -853,8 +882,23 @@ begin
   AutoTurnStep(Integer(Min(Elapsed, QWord(MaxTickGapMs))));
 end;
 
+{ Forgets the buttons seen pressed on the page that are not down now (their release went to
+  another window), and with the last of them the mouse's pause. }
+procedure TTyReaderView.ForgetReleasedButtons;
+var
+  B: TMouseButton;
+begin
+  for B := Low(TMouseButton) to High(TMouseButton) do
+    if (B in FMouseButtons) and (GetKeyState(ButtonKey(B)) >= 0) then
+      Exclude(FMouseButtons, B);
+  if FMouseButtons = [] then
+    ResumeAutoTurn(apMouse);
+end;
+
+{ A pause for a button whose release never reached the page does not keep a new start waiting. }
 procedure TTyReaderView.StartAutoTurn;
 begin
+  ForgetReleasedButtons;
   if FAutoTurning or not CheckGeometry or FPager.AtEnd then
     Exit;
   FAutoTurning := True;
@@ -922,11 +966,7 @@ begin
         ReachedEnd;
       Exit;
     end;
-    if FSettings.AutoTurnMode = 'page' then
-      Interval := Int64(FSettings.AutoPageSeconds) * 1000
-    else
-      Interval := Int64(FSettings.AutoLineSeconds) * 1000;
-    Interval := Max(Interval, 1);
+    Interval := AutoIntervalMs(FSettings);
     Inc(FAutoRest, AElapsedMs);
     while FAutoTurning and (FAutoRest >= Interval) do
     begin
@@ -1768,6 +1808,10 @@ begin
   DstY := APainter.Dev(OriginY);
   SrcTop := Max(0, Clip.Top - DstY);
   SrcBottom := Min(FTextSheet.Height, Clip.Bottom - DstY);
+  // not the lines after the visible ones: at a whole line the one that does not fit is not
+  // shown in the room left at the foot (with an offset it starts at the text's bottom anyway)
+  if First + Length(Lines) <= High(FTextLines) then
+    SrcBottom := Min(SrcBottom, APainter.Dev(FTextLines[First + Length(Lines)].Y));
   if SrcTop < SrcBottom then
     APainter.Bitmap.PutImagePart(0, DstY + SrcTop, FTextSheet,
       Rect(0, SrcTop, FTextSheet.Width, SrcBottom), dmSet);
@@ -2039,6 +2083,22 @@ begin
   if FMouseButtons = [] then
     ResumeAutoTurn(apMouse);
   inherited MouseUp(Button, Shift, X, Y);
+end;
+
+{ The page losing the focus lets go of every button it saw pressed: their releases may go to
+  the window that took the focus. }
+procedure TTyReaderView.DoExit;
+begin
+  FMouseButtons := [];
+  ResumeAutoTurn(apMouse);
+  inherited DoExit;
+end;
+
+{ The mouse went to another window: the buttons no longer down are let go. }
+procedure TTyReaderView.CaptureChanged;
+begin
+  ForgetReleasedButtons;
+  inherited CaptureChanged;
 end;
 
 function TTyReaderView.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer;
