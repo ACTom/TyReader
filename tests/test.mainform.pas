@@ -140,6 +140,16 @@ type
     procedure AutoTurnCountsAsReading;
     procedure AutoMovesAreNotUserActivity;
     procedure KeyAndWheelCountAsActivity;
+    procedure FullScreenHidesTheBars;
+    procedure TopEdgeShowsTheTitleBarAsAnOverlay;
+    procedure OverlayHidesAfterTheMouseLeaves;
+    procedure BottomAndLeftEdges;
+    procedure PointerHidesAfterThreeSeconds;
+    procedure EscClosesFindBarFirst;
+    procedure FullScreenIsNotRestored;
+    procedure RestoredBoundsAreStored;
+    procedure ReadingColumnKeepsAMinimumWidth;
+    procedure WritesFullScreenSample;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -557,14 +567,18 @@ begin
   AssertTrue('a message is showing', F.StatusTimer.Enabled);
   F.actAutoTurn.Execute;
   AssertTrue('the view''s own timer runs', F.View.AutoTurning);
+  F.SetFullScreen(True);
+  AssertTrue('the edge timer runs', F.EdgeTimer.Enabled);
   F.FormDestroy(F);   // what freeing the form runs first
   AssertFalse('save timer stopped', F.SaveTimer.Enabled);
   AssertFalse('clock stopped', F.ClockTimer.Enabled);
   AssertFalse('status timer stopped', F.StatusTimer.Enabled);
+  AssertFalse('edge timer stopped', F.EdgeTimer.Enabled);
   AssertFalse('auto turning stopped', F.View.AutoTurning);
   AssertFalse('the view no longer reports resizes', Assigned(F.View.OnResize));
   AssertFalse('nor moves', Assigned(F.View.OnPositionChanged));
   AssertFalse('nor the end of auto turning', Assigned(F.View.OnAutoTurnStopped));
+  AssertFalse('nor the pointer', Assigned(F.View.OnMouseMove));
 end;
 
 { An .lfm that streams a position would call these before FormCreate made the view. }
@@ -582,6 +596,9 @@ begin
     G.ReadScrollScroll(nil, scLineDown, Pos);
     G.WindowStateChanged(wsMinimized);
     G.WindowStateChanged(wsNormal);
+    G.WindowStateChanged(wsFullScreen);
+    G.FormResize(nil);
+    G.EdgeTick(Point(0, 0), Now);
   finally
     G.Free;
   end;
@@ -2373,6 +2390,489 @@ begin
   F.View.OnMouseWheel(F.View, [], -120, Point(10, 10), Handled);
   AssertTrue('the wheel on the page', F.LastActivity > 0);
   AssertFalse('the view scrolls itself', Handled);
+end;
+
+{ --- Phase-3 Task 7: full screen with bars over the page, the pointer, window placement, the
+  reading column's minimum width. A form that is never shown has no window state to switch and
+  is never laid out: the tests read IsFullScreen and the bars, call EdgeTick with the pointer and
+  the time, and lay the form out themselves (LayOut) where the page's size is asserted. --- }
+
+{ ASeconds after AT. }
+function After(AT: TDateTime; ASeconds: Double): TDateTime;
+begin
+  Result := AT + ASeconds / SecsPerDay;
+end;
+
+procedure TMainFormTest.FullScreenHidesTheBars;
+var
+  Before: TRect;
+begin
+  AssertEquals('F11', VK_F11, F.actFullScreen.ShortCut);
+  AssertEquals('and Alt+Enter', ShortCut(VK_RETURN, [ssAlt]),
+    F.actFullScreen.SecondaryShortCuts.ShortCuts[0]);
+  AssertTrue('the title bar button', F.FullScreenButton.Action = F.actFullScreen);
+  AssertTrue('right of the settings button', F.SettingsButton.Left < F.FullScreenButton.Left);
+  AssertEquals('maximize', F.FullScreenButton.GlyphName);
+  AssertEquals('全屏 (F11)', F.FullScreenButton.Hint);
+  AssertTrue(F.OpenBookFile(FBook));
+  LayOut(F);
+  Before := F.ReadColumn.BoundsRect;
+  F.actFullScreen.Execute;
+  AssertTrue(F.IsFullScreen);
+  AssertTrue('the window covers its monitor', F.WindowState = wsFullScreen);
+  AssertFalse('no title bar', F.WindowBar.Visible);
+  AssertFalse('no status bar', F.BottomBar.Visible);
+  AssertFalse('no sidebar', F.SidePanel.Visible);
+  AssertFalse(F.SideSplitter.Visible);
+  AssertTrue('the setting stays', F.Settings.SidebarVisible);
+  AssertTrue(F.actToggleSidebar.Checked);
+  AssertTrue('the edges are watched', F.EdgeTimer.Enabled);
+  AssertEquals('minimize', F.FullScreenButton.GlyphName);
+  AssertEquals('退出全屏 (F11)', F.FullScreenButton.Hint);
+  LayOut(F);
+  AssertEquals('the page has the whole width', F.ClientWidth - F.ReadScroll.Width,
+    F.ReadColumn.Width);
+  AssertEquals('and the whole height', F.ClientHeight, F.ReadColumn.Height);
+  F.EdgeTick(Point(500, 2), Now);   // a bar over the page when full screen ends
+  AssertTrue(F.WindowBar.Visible);
+  F.actFullScreen.Execute;
+  AssertFalse(F.IsFullScreen);
+  AssertTrue('the window as it was', F.WindowState = wsNormal);
+  AssertFalse('the edges are not watched', F.EdgeTimer.Enabled);
+  AssertTrue(F.WindowBar.Visible);
+  AssertTrue('the title bar is laid out again', F.WindowBar.Align = alTop);
+  AssertTrue(F.BottomBar.Visible);
+  AssertTrue(F.BottomBar.Align = alBottom);
+  AssertTrue(F.SidePanel.Visible);
+  AssertTrue(F.SidePanel.Align = alLeft);
+  AssertTrue(F.SideSplitter.Visible);
+  AssertEquals('maximize', F.FullScreenButton.GlyphName);
+  AssertEquals('全屏 (F11)', F.FullScreenButton.Hint);
+  LayOut(F);
+  AssertEquals('the page where it was: left', Before.Left, F.ReadColumn.Left);
+  AssertEquals('top', Before.Top, F.ReadColumn.Top);
+  AssertEquals('width', Before.Right - Before.Left, F.ReadColumn.Width);
+  AssertEquals('height', Before.Bottom - Before.Top, F.ReadColumn.Height);
+  AssertEquals('the title bar on top', 0, F.WindowBar.Top);
+  // the sidebar comes back as its setting says
+  F.actToggleSidebar.Execute;
+  F.SetFullScreen(True);
+  F.SetFullScreen(False);
+  AssertFalse('hidden as set', F.SidePanel.Visible);
+  AssertFalse(F.SideSplitter.Visible);
+  AssertTrue(F.WindowBar.Visible);
+  F.actToggleSidebar.Execute;
+  // maximized before, maximized after
+  F.WindowState := wsMaximized;
+  F.SetFullScreen(True);
+  AssertTrue(F.WindowState = wsFullScreen);
+  F.SetFullScreen(False);
+  AssertTrue('maximized again', F.WindowState = wsMaximized);
+  F.WindowState := wsNormal;
+  // the window leaves full screen by itself (the title bar's restore button, a double-click on
+  // it): the bars follow; minimized and shown again it stays
+  F.SetFullScreen(True);
+  F.WindowStateChanged(wsMinimized);
+  F.WindowStateChanged(wsFullScreen);
+  AssertTrue('minimized and back: still full screen', F.IsFullScreen);
+  AssertFalse(F.WindowBar.Visible);
+  F.WindowStateChanged(wsNormal);
+  AssertFalse('restored by the window', F.IsFullScreen);
+  AssertTrue(F.WindowBar.Visible);
+  AssertTrue(F.WindowBar.Align = alTop);
+  AssertTrue(F.SidePanel.Visible);
+  AssertFalse(F.EdgeTimer.Enabled);
+  // with the notice strip showing, the title bar comes back above it, the sidebar before its
+  // splitter, though both bars were brought over the page
+  F.ShowNotice(rsLibraryNewer);
+  F.SetFullScreen(True);
+  LayOut(F);
+  AssertEquals('the strip at the top of the screen', 0, F.NoticeBar.Top);
+  F.EdgeTick(Point(500, 2), Now);
+  F.EdgeTick(Point(2, 300), Now);
+  F.SetFullScreen(False);
+  LayOut(F);
+  AssertEquals('the title bar first', 0, F.WindowBar.Top);
+  AssertEquals('the strip below it', F.WindowBar.Height, F.NoticeBar.Top);
+  AssertEquals('the sidebar at the left', 0, F.SidePanel.Left);
+  AssertEquals('its splitter after it', F.SidePanel.Width, F.SideSplitter.Left);
+  AssertEquals('the page after them', F.SideSplitter.Left + F.SideSplitter.Width,
+    F.ReadColumn.Left);
+  AssertEquals('and below them', F.NoticeBar.Top + F.NoticeBar.Height, F.ReadColumn.Top);
+end;
+
+procedure TMainFormTest.TopEdgeShowsTheTitleBarAsAnOverlay;
+var
+  W, H: Integer;
+  Column: TRect;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.EdgeTick(Point(500, 2), Now);
+  AssertTrue('not in full screen the edges do nothing', F.WindowBar.Align = alTop);
+  F.SetFullScreen(True);
+  LayOut(F);
+  W := F.View.Width;
+  H := F.View.Height;
+  Column := F.ReadColumn.BoundsRect;
+  F.EdgeTick(Point(500, 300), Now);
+  AssertFalse('the middle of the page brings nothing', F.WindowBar.Visible);
+  F.EdgeTick(Point(500, 2), Now);
+  AssertTrue('the top edge brings the title bar', F.WindowBar.Visible);
+  AssertTrue('over the page, not in the layout', F.WindowBar.Align = alNone);
+  AssertEquals('at the top', 0, F.WindowBar.Top);
+  AssertEquals(0, F.WindowBar.Left);
+  AssertEquals('the whole width', F.ClientWidth, F.WindowBar.Width);
+  AssertEquals('above everything', F.ControlCount - 1, F.GetControlIndex(F.WindowBar));
+  LayOut(F);
+  AssertEquals('the page keeps its width', W, F.View.Width);
+  AssertEquals('and its height', H, F.View.Height);
+  AssertTrue('the column stays where it was', EqualRect(Column, F.ReadColumn.BoundsRect));
+  AssertFalse('the status bar stays away', F.BottomBar.Visible);
+  AssertFalse('the sidebar too', F.SidePanel.Visible);
+end;
+
+procedure TMainFormTest.OverlayHidesAfterTheMouseLeaves;
+var
+  T: TDateTime;
+  W, H, Near, Away: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.SetFullScreen(True);
+  LayOut(F);
+  W := F.View.Width;
+  H := F.View.Height;
+  T := Now;
+  F.EdgeTick(Point(500, 2), T);
+  AssertTrue(F.WindowBar.Visible);
+  F.EdgeTick(Point(500, 300), After(T, 0.3));
+  AssertTrue('0.3 s after the pointer left: still there', F.WindowBar.Visible);
+  F.EdgeTick(Point(500, 300), After(T, 0.6));
+  AssertFalse('0.6 s: gone', F.WindowBar.Visible);
+  LayOut(F);
+  AssertEquals('hiding it does not move the page', W, F.View.Width);
+  AssertEquals(H, F.View.Height);
+  // 8 px round the bar still count as on it
+  Near := F.WindowBar.Height + 7;
+  Away := F.WindowBar.Height + 8;
+  F.EdgeTick(Point(500, 2), After(T, 1));
+  F.EdgeTick(Point(500, Near), After(T, 1.4));
+  F.EdgeTick(Point(500, Near), After(T, 2.0));
+  AssertTrue('just below the bar it stays', F.WindowBar.Visible);
+  F.EdgeTick(Point(500, Away), After(T, 2.3));
+  AssertTrue('0.3 s off it', F.WindowBar.Visible);
+  F.EdgeTick(Point(500, Away), After(T, 2.6));
+  AssertFalse('0.6 s off it', F.WindowBar.Visible);
+end;
+
+procedure TMainFormTest.BottomAndLeftEdges;
+var
+  T: TDateTime;
+  W, H, Bottom: Integer;
+begin
+  T := Now;
+  Bottom := F.ClientHeight - 2;
+  F.SetFullScreen(True);   // on the recent page
+  F.EdgeTick(Point(2, 300), T);
+  AssertFalse('no book, no sidebar', F.SidePanel.Visible);
+  F.EdgeTick(Point(500, Bottom), T);
+  AssertTrue('the status bar comes all the same', F.BottomBar.Visible);
+  F.SetFullScreen(False);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.SetFullScreen(True);
+  LayOut(F);
+  W := F.View.Width;
+  H := F.View.Height;
+  F.EdgeTick(Point(500, Bottom), T);
+  AssertTrue('the bottom edge brings the status bar', F.BottomBar.Visible);
+  AssertTrue(F.BottomBar.Align = alNone);
+  AssertEquals('at the bottom', F.ClientHeight, F.BottomBar.Top + F.BottomBar.Height);
+  AssertEquals(0, F.BottomBar.Left);
+  AssertEquals('the whole width', F.ClientWidth, F.BottomBar.Width);
+  F.EdgeTick(Point(2, 300), T);
+  AssertTrue('the left edge brings the sidebar', F.SidePanel.Visible);
+  AssertTrue(F.SidePanel.Align = alNone);
+  AssertEquals(0, F.SidePanel.Left);
+  AssertEquals('the whole height', F.ClientHeight, F.SidePanel.Height);
+  AssertEquals('its width', F.Scale96ToFont(F.Settings.SidebarWidth), F.SidePanel.Width);
+  AssertEquals('above everything', F.ControlCount - 1, F.GetControlIndex(F.SidePanel));
+  AssertFalse('no splitter over the page', F.SideSplitter.Visible);
+  AssertFalse('the title bar stays away', F.WindowBar.Visible);
+  LayOut(F);
+  AssertEquals('the page keeps its width', W, F.View.Width);
+  AssertEquals('and its height', H, F.View.Height);
+  F.EdgeTick(Point(500, 300), After(T, 0.6));
+  AssertFalse('both go once the pointer is away', F.BottomBar.Visible);
+  AssertFalse(F.SidePanel.Visible);
+  // a bar that goes with the keys on it gives them to the page
+  F.EdgeTick(Point(2, 300), After(T, 1));
+  F.ActiveControl := F.TocList;
+  F.EdgeTick(Point(500, 300), After(T, 1.6));
+  AssertFalse(F.SidePanel.Visible);
+  AssertTrue('the keys go to the page', F.ActiveControl = F.View);
+  // full screen ends with the keys on the sidebar: they stay when it shows...
+  F.EdgeTick(Point(2, 300), After(T, 2));
+  F.ActiveControl := F.TocList;
+  F.SetFullScreen(False);
+  AssertTrue(F.SidePanel.Visible);
+  AssertTrue('the keys stay on the list', F.ActiveControl = F.TocList);
+  // ...and go to the page when its setting hides it
+  F.actToggleSidebar.Execute;
+  F.SetFullScreen(True);
+  F.EdgeTick(Point(2, 300), After(T, 3));
+  AssertTrue('the left edge brings it all the same', F.SidePanel.Visible);
+  F.ActiveControl := F.TocList;
+  F.SetFullScreen(False);
+  AssertFalse(F.SidePanel.Visible);
+  AssertTrue('the keys go to the page', F.ActiveControl = F.View);
+  F.actToggleSidebar.Execute;
+  // the sidebar over the page goes with the book
+  F.SetFullScreen(True);
+  F.EdgeTick(Point(2, 300), After(T, 4));
+  AssertTrue(F.SidePanel.Visible);
+  F.CloseBook;
+  AssertFalse('the book closed: the sidebar goes', F.SidePanel.Visible);
+  F.EdgeTick(Point(2, 300), After(T, 4.1));
+  AssertFalse('and does not come back', F.SidePanel.Visible);
+end;
+
+procedure TMainFormTest.PointerHidesAfterThreeSeconds;
+var
+  T: TDateTime;
+  P: TPoint;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  P := Point(500, 300);
+  T := Now;
+  F.EdgeTick(P, T);
+  F.EdgeTick(P, After(T, 10));
+  AssertTrue('not in full screen it never hides', F.View.Cursor = crDefault);
+  F.SetFullScreen(True);
+  LayOut(F);
+  F.EdgeTick(P, T);
+  F.EdgeTick(P, After(T, 2.9));
+  AssertTrue('2.9 s at rest: still there', F.View.Cursor = crDefault);
+  F.EdgeTick(P, After(T, 3.1));
+  AssertTrue('3.1 s at rest: hidden', F.View.Cursor = crNone);
+  F.EdgeTick(Point(501, 300), After(T, 3.2));
+  AssertTrue('a move brings it back', F.View.Cursor = crDefault);
+  F.EdgeTick(Point(501, 300), After(T, 6.0));
+  F.EdgeTick(Point(501, 300), After(T, 6.3));
+  AssertTrue('hidden again', F.View.Cursor = crNone);
+  F.View.OnMouseMove(F.View, [], 40, 40);
+  AssertTrue('a move on the page brings it back at once', F.View.Cursor = crDefault);
+  // not over the page: on a bar over it
+  F.EdgeTick(Point(500, 2), After(T, 10));
+  F.EdgeTick(Point(500, 2), After(T, 14));
+  AssertTrue(F.WindowBar.Visible);
+  AssertTrue('on the title bar it stays', F.View.Cursor = crDefault);
+  // leaving full screen with it hidden brings it back
+  F.EdgeTick(P, After(T, 20));
+  F.EdgeTick(P, After(T, 24));
+  AssertTrue(F.View.Cursor = crNone);
+  F.SetFullScreen(False);
+  AssertTrue('full screen ends: back', F.View.Cursor = crDefault);
+  F.EdgeTick(P, After(T, 30));
+  F.EdgeTick(P, After(T, 40));
+  AssertTrue('and it no longer hides', F.View.Cursor = crDefault);
+end;
+
+procedure TMainFormTest.EscClosesFindBarFirst;
+var
+  Key: Word;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  F.SetFullScreen(True);
+  AssertTrue(F.FindBar.Visible);
+  Key := VK_ESCAPE;
+  F.View.OnKeyDown(F.View, Key, []);
+  AssertEquals('taken', 0, Key);
+  AssertFalse('the find bar closes first', F.FindBar.Visible);
+  AssertTrue('still full screen', F.IsFullScreen);
+  Key := VK_ESCAPE;
+  F.View.OnKeyDown(F.View, Key, []);
+  AssertEquals(0, Key);
+  AssertFalse('then full screen ends', F.IsFullScreen);
+  AssertTrue(F.WindowBar.Visible);
+  // on the sidebar over the page: the same
+  F.SetFullScreen(True);
+  F.EdgeTick(Point(2, 300), Now);
+  AssertTrue(F.SidePanel.Visible);
+  F.actFind.Execute;
+  Key := VK_ESCAPE;
+  F.SearchList.OnKeyDown(F.SearchList, Key, []);
+  AssertEquals(0, Key);
+  AssertFalse('the find bar first', F.FindBar.Visible);
+  AssertTrue(F.IsFullScreen);
+  Key := VK_ESCAPE;
+  F.TocList.OnKeyDown(F.TocList, Key, []);
+  AssertEquals(0, Key);
+  AssertFalse('then full screen', F.IsFullScreen);
+  F.SetFullScreen(True);
+  F.EdgeTick(Point(2, 300), Now);
+  Key := VK_ESCAPE;
+  F.BookmarkList.OnKeyDown(F.BookmarkList, Key, []);
+  AssertEquals(0, Key);
+  AssertFalse('from the bookmarks too', F.IsFullScreen);
+  // the find box closes its bar, nothing more
+  F.SetFullScreen(True);
+  F.actFind.Execute;
+  Key := VK_ESCAPE;
+  F.FindBox.OnKeyDown(F.FindBox, Key, []);
+  AssertFalse(F.FindBar.Visible);
+  AssertTrue('the box only closes its bar', F.IsFullScreen);
+  F.SetFullScreen(False);
+  Key := VK_ESCAPE;
+  F.TocList.OnKeyDown(F.TocList, Key, []);
+  AssertEquals('not in full screen the lists leave Esc alone', VK_ESCAPE, Key);
+  // on the recent page the list is the page
+  F.CloseBook;
+  F.SetFullScreen(True);
+  Key := VK_ESCAPE;
+  F.RecentList.OnKeyDown(F.RecentList, Key, []);
+  AssertEquals(0, Key);
+  AssertFalse(F.IsFullScreen);
+end;
+
+procedure TMainFormTest.FullScreenIsNotRestored;
+var
+  Act: TCloseAction;
+begin
+  // what LCL keeps of a shown window in the normal state (its restored bounds), which a window
+  // that is never shown does not get by itself
+  F.SetRestoredBounds(120, 90, 820, 560);
+  F.SetFullScreen(True);
+  F.SetBounds(0, 0, 1920, 1080);   // TTyForm covers the monitor
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertEquals('the normal bounds: left', 120, F.Settings.WindowLeft);
+  AssertEquals('top', 90, F.Settings.WindowTop);
+  AssertEquals('width', 820, F.Settings.WindowWidth);
+  AssertEquals('height', 560, F.Settings.WindowHeight);
+  AssertFalse('not maximized before full screen', F.Settings.WindowMaximized);
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);
+  AssertFalse('the next run is not full screen', F.IsFullScreen);
+  AssertTrue(F.WindowState = wsNormal);
+  AssertTrue(F.WindowBar.Visible);
+  AssertEquals('where it was before full screen', 120, F.Left);
+  AssertEquals(90, F.Top);
+  AssertEquals(820, F.Width);
+  AssertEquals(560, F.Height);
+  // maximized before full screen: maximized next time
+  F.WindowState := wsMaximized;
+  F.SetFullScreen(True);
+  F.SetBounds(0, 0, 1920, 1080);
+  F.OnClose(F, Act);
+  AssertTrue('maximized before full screen', F.Settings.WindowMaximized);
+  AssertEquals('the normal width still', 820, F.Settings.WindowWidth);
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);
+  AssertFalse(F.IsFullScreen);
+  AssertTrue('maximized', F.WindowState = wsMaximized);
+end;
+
+procedure TMainFormTest.RestoredBoundsAreStored;
+var
+  Act: TCloseAction;
+begin
+  // normal: the bounds it has
+  F.SetBounds(100, 70, 800, 600);
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertEquals(100, F.Settings.WindowLeft);
+  AssertEquals(70, F.Settings.WindowTop);
+  AssertEquals(800, F.Settings.WindowWidth);
+  AssertEquals(600, F.Settings.WindowHeight);
+  AssertFalse(F.Settings.WindowMaximized);
+  // resized in the normal state (LCL keeps that as the restored bounds), then maximized
+  F.SetRestoredBounds(130, 95, 840, 580);
+  F.WindowState := wsMaximized;
+  F.SetBounds(0, 0, 1920, 1040);
+  F.OnClose(F, Act);
+  AssertEquals('the resized normal bounds, not the maximized ones: left', 130,
+    F.Settings.WindowLeft);
+  AssertEquals('top', 95, F.Settings.WindowTop);
+  AssertEquals('width', 840, F.Settings.WindowWidth);
+  AssertEquals('height', 580, F.Settings.WindowHeight);
+  AssertTrue(F.Settings.WindowMaximized);
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);
+  AssertTrue('maximized again', F.WindowState = wsMaximized);
+  AssertEquals('over the normal bounds', 840, F.RestoredWidth);
+  AssertEquals(580, F.RestoredHeight);
+  AssertEquals(130, F.RestoredLeft);
+  AssertEquals(95, F.RestoredTop);
+end;
+
+{ Phase-2 M9. Controller's ruling R3: the column keeps at least 320 logical px and the sidebar
+  at least 180; the exact width the sidebar gets is not pinned. }
+procedure TMainFormTest.ReadingColumnKeepsAMinimumWidth;
+var
+  Kept: Integer;
+
+  function Logical(APx: Integer): Integer;
+  begin
+    Result := F.ScaleFontTo96(APx);
+  end;
+
+  procedure Resize(ALogicalWidth: Integer);
+  begin
+    F.Width := F.Scale96ToFont(ALogicalWidth);
+    F.FormResize(F);   // what the window's OnResize runs
+    LayOut(F);
+  end;
+
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  Resize(700);
+  F.SidePanel.Width := F.Scale96ToFont(600);
+  F.SideSplitter.OnMoved(F.SideSplitter);
+  LayOut(F);
+  AssertTrue('the sidebar gives way: ' + IntToStr(Logical(F.SidePanel.Width)),
+    Logical(F.SidePanel.Width) < 600);
+  AssertTrue('down to its minimum at most', Logical(F.SidePanel.Width) >= SidebarMinWidth);
+  AssertTrue('the reading column keeps 320 px: ' + IntToStr(Logical(F.ReadColumn.Width)),
+    Logical(F.ReadColumn.Width) >= 320);
+  AssertEquals('the width kept is the one shown', Logical(F.SidePanel.Width),
+    F.Settings.SidebarWidth);
+  Kept := F.Settings.SidebarWidth;
+  // a narrower window narrows the sidebar
+  Resize(560);
+  AssertTrue(F.SidePanel.Visible);
+  AssertTrue('narrower: ' + IntToStr(Logical(F.SidePanel.Width)),
+    Logical(F.SidePanel.Width) < Kept);
+  AssertTrue(Logical(F.SidePanel.Width) >= SidebarMinWidth);
+  AssertTrue('the column keeps 320 px: ' + IntToStr(Logical(F.ReadColumn.Width)),
+    Logical(F.ReadColumn.Width) >= 320);
+  AssertEquals('the window does not change the setting', Kept, F.Settings.SidebarWidth);
+  // narrower still: the sidebar makes way, its setting stays
+  Resize(480);
+  AssertFalse('no room for the sidebar', F.SidePanel.Visible);
+  AssertFalse(F.SideSplitter.Visible);
+  AssertTrue('the setting stays on', F.Settings.SidebarVisible);
+  AssertTrue(F.actToggleSidebar.Checked);
+  AssertTrue(Logical(F.ReadColumn.Width) >= 320);
+  // wide again: the sidebar is back at its width
+  Resize(960);
+  AssertTrue(F.SidePanel.Visible);
+  AssertTrue(F.SideSplitter.Visible);
+  AssertEquals(F.Scale96ToFont(Kept), F.SidePanel.Width);
+end;
+
+procedure TMainFormTest.WritesFullScreenSample;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoProgress(0.234);
+  F.SetFullScreen(True);
+  F.SetBounds(0, 0, 1280, 800);   // the monitor TTyForm covers
+  F.FormResize(F);
+  F.EdgeTick(Point(600, 2), Now);
+  AssertTrue(F.IsFullScreen);
+  AssertTrue('the title bar over the page', F.WindowBar.Visible and (F.WindowBar.Align = alNone));
+  AssertFalse(F.BottomBar.Visible);
+  SaveWindowSample(F, 'window-fullscreen-light.png');
+  AssertTrue(FileExists(LookSampleDir + 'window-fullscreen-light.png'));
 end;
 
 initialization

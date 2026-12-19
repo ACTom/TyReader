@@ -90,6 +90,8 @@ resourcestring
   rsAutoTurnEnded = '已到全书末尾，自动翻页停了';
   rsHintAutoTurnStart = '开始自动翻页';
   rsHintAutoTurnStop = '停止自动翻页';
+  rsHintFullScreen = '全屏';
+  rsHintLeaveFullScreen = '退出全屏';
 
   // TOC rules dialog
   rsTocPresetAuto = '自动识别';

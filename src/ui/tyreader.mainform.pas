@@ -20,9 +20,12 @@ const
 
 type
   TConfirmEvent = function(const AText: string): Boolean of object;
+  { The bars that come over the page in full screen when the pointer reaches an edge. }
+  TEdgeOverlay = (eoTop, eoBottom, eoLeft);
 
   TMainForm = class(TTyForm)
     WindowBar: TTyTitleBar;
+    FullScreenButton: TTyGlyphButton;
     SettingsButton: TTyGlyphButton;
     ModeButton: TTyGlyphButton;
     SidebarButton: TTyGlyphButton;
@@ -115,6 +118,7 @@ type
     SaveTimer: TTimer;
     ClockTimer: TTimer;
     StatusTimer: TTimer;
+    EdgeTimer: TTimer;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -179,7 +183,14 @@ type
     procedure actNextParagraphExecute(Sender: TObject);
     procedure actGotoStartExecute(Sender: TObject);
     procedure actGotoEndExecute(Sender: TObject);
+    procedure actFullScreenExecute(Sender: TObject);
+    procedure EdgeTimerTimer(Sender: TObject);
   private
+    FFullScreen: Boolean;         // full screen: the bars are hidden or over the page (SetFullScreen)
+    FPreFullScreenMaximized: Boolean;   // the window was maximized when full screen began
+    FOverlaySeen: array[TEdgeOverlay] of TDateTime;   // the pointer last on or near the bar
+    FLastCursor: TPoint;          // where EdgeTick last saw the pointer
+    FCursorMoved: TDateTime;      // when it last moved
     FSettings: TReaderSettings;
     FLibrary: TLibrary;
     FSession: TReaderSession;
@@ -259,6 +270,25 @@ type
     function LoadWarning(ASettingsResult, ALibraryResult: TJsonLoadResult): string;
     procedure SettingsDialogChanged(Sender: TObject; const ASettings: TReaderSettings);
     procedure SettingsDialogSave(Sender: TObject);
+    function SidebarRoom: Integer;
+    procedure FocusPage;
+    function HandleEscape: Boolean;
+    function FullScreenEscape(var Key: Word; Shift: TShiftState): Boolean;
+    procedure EnterFullScreenLayout;
+    procedure LeaveFullScreenLayout;
+    procedure UpdateFullScreenButton;
+    function OverlayBar(AOverlay: TEdgeOverlay): TWinControl;
+    function OverlayBounds(AOverlay: TEdgeOverlay): TRect;
+    function OverlayAllowed(AOverlay: TEdgeOverlay): Boolean;
+    function AtEdge(AOverlay: TEdgeOverlay; const P: TPoint): Boolean;
+    function OnOverlay(AOverlay: TEdgeOverlay; const P: TPoint): Boolean;
+    procedure ShowOverlay(AOverlay: TEdgeOverlay);
+    procedure HideOverlay(AOverlay: TEdgeOverlay);
+    procedure PlaceOverlays;
+    function FormRect(AControl: TControl): TRect;
+    function PointerOverPage(const P: TPoint): Boolean;
+    procedure ShowPointer;
+    procedure ViewMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
   protected
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
@@ -333,6 +363,18 @@ type
     { The user's last reading in the view (a key, the wheel, a move not made by auto turning);
       0 never. Writable for the tests. }
     property LastActivity: TDateTime read FLastActivity write FLastActivity;
+    { Full screen on or off (actFullScreen, Esc). On: the window covers its monitor (TTyForm's
+      wsFullScreen) and the title bar, the status bar and the sidebar are hidden; the page is laid
+      out once, at the new size. Off: the window state from before (normal or maximized) and the
+      bars laid out as before, the sidebar as its setting says. }
+    procedure SetFullScreen(AOn: Boolean);
+    property IsFullScreen: Boolean read FFullScreen;
+    { What EdgeTimer does every 100 ms in full screen, with the pointer in the form's client
+      coordinates: a bar comes over the page when the pointer reaches its edge (the left one only
+      with a book open) and goes once the pointer has been off it, and 8 px round it, for more
+      than 500 ms; the pointer resting on the page 3 s is hidden. Nothing when not in full
+      screen. Public for the tests. }
+    procedure EdgeTick(const ACursor: TPoint; ANow: TDateTime);
   end;
 
 { How long a book has been read, for the status bar. }
@@ -357,6 +399,11 @@ const
   MaxRecent = 50;
   ReadingIdleSeconds = 300;   // longer without reading in the view counts as away
   SkippedSavesToSay = 3;   // skipped library saves in a row (about 30 s of SaveTimer) that are said
+  MinColumnWidth = 320;    // logical px the reading column keeps beside the sidebar
+  EdgeZone = 4;            // logical px at a full-screen edge that bring its bar
+  OverlayMargin = 8;       // logical px round a bar over the page that still count as on it
+  OverlayLingerMs = 500;   // a bar over the page goes once the pointer has been off it this long
+  PointerRestMs = 3000;    // the pointer resting on the page in full screen this long is hidden
 
 function PercentText(AProgress: Double): string;
 var
@@ -432,6 +479,7 @@ begin
   FView.OnResize := @ViewResized;
   FView.OnKeyDown := @ViewKeyDown;
   FView.OnMouseWheel := @ViewMouseWheel;
+  FView.OnMouseMove := @ViewMouseMove;
   FView.OnAutoTurnStopped := @ViewAutoTurnStopped;
 
   OpenDlg.Filter := BookFileFilter;
@@ -472,6 +520,7 @@ begin
   SaveTimer.Enabled := False;
   ClockTimer.Enabled := False;
   StatusTimer.Enabled := False;
+  EdgeTimer.Enabled := False;
   if FView <> nil then
   begin
     FView.StopAutoTurn;   // the view's own timer
@@ -485,6 +534,7 @@ begin
     FView.OnPositionChanged := nil;
     FView.OnKeyDown := nil;
     FView.OnMouseWheel := nil;
+    FView.OnMouseMove := nil;
   end;
   FreeAndNil(FSession);
   FreeAndNil(FLibrary);
@@ -502,9 +552,17 @@ begin
     RefreshRecentList;
 end;
 
+{ A narrower window narrows the sidebar (UpdateSidebar); in full screen the bars over the page
+  follow the window's size. }
 procedure TMainForm.FormResize(Sender: TObject);
 begin
+  if FView = nil then
+    Exit;   // the form file is still being read
   SyncProgress;
+  if FFullScreen then
+    PlaceOverlays
+  else
+    UpdateSidebar;
 end;
 
 procedure TMainForm.FormDropFiles(Sender: TObject; const FileNames: array of string);
@@ -607,10 +665,9 @@ begin
   ReadScroll.Visible := (FSettings.ScrollBarMode <> 'hidden') and FView.HasDoc;
   ApplyShortcuts;
   UpdateModeButton;
-  SidePanel.Width := Scale96ToFont(FSettings.SidebarWidth);
   SideTabs.TabIndex := FSettings.SidebarTab;
   SelectSideList(FSettings.SidebarTab);
-  UpdateSidebar;
+  UpdateSidebar;   // its width too
   SyncProgress;
 end;
 
@@ -645,19 +702,16 @@ begin
 end;
 
 { A key or the wheel in the view is reading, even where it does not move the page. Esc closes
-  the find bar while it shows. A reading command's key, the whole combination with its
-  modifiers, runs that command's action: those keys are on no action, so they act here only,
-  while the page has the focus. }
+  the find bar while it shows, else leaves full screen (HandleEscape). A reading command's key,
+  the whole combination with its modifiers, runs that command's action: those keys are on no
+  action, so they act here only, while the page has the focus. }
 procedure TMainForm.ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 var
   Command: TCommand;
 begin
   FLastActivity := Now;
-  if (Key = VK_ESCAPE) and (Shift = []) and FindBar.Visible then
-  begin
-    CloseFindBar;
-    Key := 0;
-  end
+  if (Key = VK_ESCAPE) and (Shift = []) and HandleEscape then
+    Key := 0
   // the same reading of a key as the action list's (TCustomActionList.IsShortCut)
   else if (Key <> 0) and FindShortcutOwner(FKeys, KeyToShortCut(Key, Shift), Command)
     and (Command in ReadingCommands) then
@@ -671,6 +725,18 @@ procedure TMainForm.ViewMouseWheel(Sender: TObject; Shift: TShiftState; WheelDel
   MousePos: TPoint; var Handled: Boolean);
 begin
   FLastActivity := Now;   // Handled stays False: the view scrolls
+end;
+
+{ In full screen a move on the page shows a hidden pointer, and a bar at its edge, at once
+  rather than at the next EdgeTimer tick. }
+procedure TMainForm.ViewMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+var
+  R: TRect;
+begin
+  if not FFullScreen then
+    Exit;
+  R := FormRect(FView);
+  EdgeTick(Point(R.Left + X, R.Top + Y), Now);
 end;
 
 { Brings the session and the progress controls to where the view is. Setting the two
@@ -869,17 +935,31 @@ begin
 end;
 
 { The sidebar and its splitter show while a book is open and the setting says so; the
-  recent-books page has the whole width. }
+  recent-books page has the whole width. The sidebar has its width from the settings, or less
+  where the reading column would keep less than MinColumnWidth beside it, but not less than
+  SidebarMinWidth: a window too narrow for that hides it, its setting untouched. In full screen
+  it is hidden and comes over the page from the left edge (EdgeTick). }
 procedure TMainForm.UpdateSidebar;
 var
   Shown: Boolean;
+  Room, NewWidth: Integer;
 begin
   actToggleSidebar.Checked := FSettings.SidebarVisible;
-  Shown := FSession.IsOpen and FSettings.SidebarVisible;
-  if (SidePanel.Visible = Shown) and (SideSplitter.Visible = Shown) then
+  if FFullScreen then
+  begin
+    if not FSession.IsOpen then
+      HideOverlay(eoLeft);   // the book over the page closed
+    Exit;
+  end;
+  Room := SidebarRoom;
+  Shown := FSession.IsOpen and FSettings.SidebarVisible and (Room >= SidebarMinWidth);
+  NewWidth := Scale96ToFont(Max(SidebarMinWidth, Min(FSettings.SidebarWidth, Room)));
+  if (SidePanel.Visible = Shown) and (SideSplitter.Visible = Shown)
+    and (not Shown or (SidePanel.Width = NewWidth)) then
     Exit;
   DisableAlign;
   try
+    SidePanel.Width := NewWidth;
     SidePanel.Visible := Shown;
     // both are aligned left in the order of their Left: the splitter must come after the panel
     SideSplitter.Left := SidePanel.Left + SidePanel.Width;
@@ -933,18 +1013,32 @@ begin
   StoreSettings;
 end;
 
-{ The width is kept in logical px, so it means the same on a screen of another scale. }
+{ The width is kept in logical px, so it means the same on a screen of another scale. A drag
+  stops where the reading column would keep less than MinColumnWidth. }
 procedure TMainForm.SideSplitterMoved(Sender: TObject);
 var
   W: Integer;
 begin
-  W := EnsureRange(ScaleFontTo96(SidePanel.Width), SidebarMinWidth, SidebarMaxWidth);
+  W := EnsureRange(ScaleFontTo96(SidePanel.Width), SidebarMinWidth,
+    Max(SidebarMinWidth, Min(SidebarMaxWidth, SidebarRoom)));
   if SidePanel.Width <> Scale96ToFont(W) then
     SidePanel.Width := Scale96ToFont(W);   // a drag past the limit stays at the limit
   if W = FSettings.SidebarWidth then
     Exit;
   FSettings.SidebarWidth := W;
   StoreSettings;
+end;
+
+{ The widest the sidebar can be now, logical px: what the window leaves beside the splitter,
+  the scroll bar and MinColumnWidth of reading column. }
+function TMainForm.SidebarRoom: Integer;
+var
+  Avail: Integer;
+begin
+  Avail := ClientWidth - SideSplitter.Width;
+  if ReadScroll.Visible then
+    Dec(Avail, ReadScroll.Width);
+  Result := ScaleFontTo96(Avail) - MinColumnWidth;
 end;
 
 { The chapters of the open book, a hint when it has none, and a last row when there are more
@@ -1004,7 +1098,7 @@ end;
 
 procedure TMainForm.TocListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
-  if (Key <> VK_RETURN) or (Shift <> []) then
+  if FullScreenEscape(Key, Shift) or (Key <> VK_RETURN) or (Shift <> []) then
     Exit;   // the arrows only move the selection
   GoToChapter(TocList.ItemIndex);
   Key := 0;
@@ -1198,7 +1292,7 @@ end;
 
 procedure TMainForm.BookmarkListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
-  if Shift <> [] then
+  if FullScreenEscape(Key, Shift) or (Shift <> []) then
     Exit;
   case Key of
     VK_RETURN: GoToBookmarkAt(BookmarkList.ItemIndex);
@@ -1476,7 +1570,7 @@ end;
 
 procedure TMainForm.SearchListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
-  if (Key <> VK_RETURN) or (Shift <> []) then
+  if FullScreenEscape(Key, Shift) or (Key <> VK_RETURN) or (Shift <> []) then
     Exit;   // the arrows only move the selection
   GoToSearchRow(SearchList.ItemIndex);
   Key := 0;
@@ -1661,7 +1755,7 @@ end;
 
 procedure TMainForm.RecentListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
-  if Shift <> [] then
+  if FullScreenEscape(Key, Shift) or (Shift <> []) then
     Exit;
   case Key of
     VK_RETURN: OpenRecent(RecentList.ItemIndex);
@@ -1870,27 +1964,41 @@ begin
     if OnScreen then
     begin
       Position := poDesigned;
-      BoundsRect := R;
+      // also the restored bounds: a window that starts maximized has had no normal state for
+      // LCL to note them from (StoreWindowPlacement reads them)
+      SetRestoredBounds(R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top);
     end;
   end;
   if FSettings.WindowMaximized then
     WindowState := wsMaximized;
 end;
 
+{ The normal bounds -- the ones it has in the normal state, else the restored bounds LCL notes
+  of every normal state (none yet: the ones stored last time stay) -- and whether it is
+  maximized, or was when full screen began. Full screen itself is never kept; minimized, the
+  maximized flag stays as stored. }
 procedure TMainForm.StoreWindowPlacement;
+var
+  R: TRect;
 begin
-  case WindowState of
-    wsNormal:
-      begin
-        FSettings.WindowLeft := Left;
-        FSettings.WindowTop := Top;
-        FSettings.WindowWidth := Width;
-        FSettings.WindowHeight := Height;
-        FSettings.WindowMaximized := False;
-      end;
-    wsMaximized:
-      FSettings.WindowMaximized := True;   // keep the normal bounds stored last time
+  if not FFullScreen and (WindowState = wsNormal) then
+    R := BoundsRect
+  else
+    R := Bounds(RestoredLeft, RestoredTop, RestoredWidth, RestoredHeight);
+  if (R.Right > R.Left) and (R.Bottom > R.Top) then
+  begin
+    FSettings.WindowLeft := R.Left;
+    FSettings.WindowTop := R.Top;
+    FSettings.WindowWidth := R.Right - R.Left;
+    FSettings.WindowHeight := R.Bottom - R.Top;
   end;
+  if FFullScreen then
+    FSettings.WindowMaximized := FPreFullScreenMaximized
+  else
+    case WindowState of
+      wsNormal: FSettings.WindowMaximized := False;
+      wsMaximized: FSettings.WindowMaximized := True;
+    end;
 end;
 
 { Saves everything a later run needs; FormClose and FormDestroy each do it, so either
@@ -2034,6 +2142,11 @@ begin
         Result := rsHintAutoTurnStop
       else
         Result := rsHintAutoTurnStart;
+    cmFullScreen:
+      if FFullScreen then
+        Result := rsHintLeaveFullScreen
+      else
+        Result := rsHintFullScreen;
   else
     Result := CommandName(ACommand);
   end;
@@ -2100,6 +2213,15 @@ begin
     FView.PauseAutoTurn(apMinimized)
   else
     FView.ResumeAutoTurn(apMinimized);
+  // the window left full screen by itself -- the restore button of the title bar over the page,
+  // a double-click on it -- or went into it: the bars follow. Minimized it stays full screen.
+  if FFullScreen and (AState in [wsNormal, wsMaximized]) then
+    LeaveFullScreenLayout
+  else if not FFullScreen and (AState = wsFullScreen) then
+  begin
+    FPreFullScreenMaximized := False;   // not known: the window went there without SetFullScreen
+    EnterFullScreenLayout;
+  end;
 end;
 
 procedure TMainForm.FormWindowStateChange(Sender: TObject);
@@ -2142,6 +2264,313 @@ end;
 procedure TMainForm.actGotoEndExecute(Sender: TObject);
 begin
   FView.GotoEnd;
+end;
+
+{ --- full screen: the bars over the page, the pointer --- }
+
+procedure TMainForm.actFullScreenExecute(Sender: TObject);
+begin
+  SetFullScreen(not FFullScreen);
+end;
+
+procedure TMainForm.EdgeTimerTimer(Sender: TObject);
+begin
+  EdgeTick(ScreenToClient(Mouse.CursorPos), Now);
+end;
+
+procedure TMainForm.SetFullScreen(AOn: Boolean);
+begin
+  if AOn = FFullScreen then
+    Exit;
+  DisableAlign;   // the page is laid out once, at the window's new size
+  try
+    if AOn then
+    begin
+      FPreFullScreenMaximized := WindowState = wsMaximized;
+      EnterFullScreenLayout;
+      WindowState := wsFullScreen;
+    end
+    else
+    begin
+      LeaveFullScreenLayout;
+      // TTyForm brings back the bounds from before full screen
+      if FPreFullScreenMaximized then
+        WindowState := wsMaximized
+      else
+        WindowState := wsNormal;
+    end;
+  finally
+    EnableAlign;
+  end;
+end;
+
+{ The bars hidden and out of the layout (alNone: shown over the page later, they take nothing
+  from it), the edges watched. }
+procedure TMainForm.EnterFullScreenLayout;
+var
+  O: TEdgeOverlay;
+  Refocus: Boolean;
+begin
+  FFullScreen := True;
+  Refocus := (ActiveControl <> nil) and (WindowBar.ContainsControl(ActiveControl)
+    or BottomBar.ContainsControl(ActiveControl) or SidePanel.ContainsControl(ActiveControl));
+  DisableAlign;
+  try
+    WindowBar.Visible := False;
+    WindowBar.Align := alNone;
+    BottomBar.Visible := False;
+    BottomBar.Align := alNone;
+    SidePanel.Visible := False;
+    SidePanel.Align := alNone;
+    SideSplitter.Visible := False;
+  finally
+    EnableAlign;
+  end;
+  for O := Low(TEdgeOverlay) to High(TEdgeOverlay) do
+    FOverlaySeen[O] := 0;
+  FLastCursor := Point(Low(Integer), Low(Integer));   // the first tick counts as a move
+  FCursorMoved := 0;
+  EdgeTimer.Enabled := True;
+  if Refocus then
+    FocusPage;
+  UpdateFullScreenButton;
+end;
+
+{ The bars back in the layout as they were -- the title bar above the notice strip, the sidebar
+  before its splitter -- and shown, the sidebar as its setting says; the pointer shown. }
+procedure TMainForm.LeaveFullScreenLayout;
+var
+  Refocus: Boolean;
+begin
+  FFullScreen := False;
+  EdgeTimer.Enabled := False;
+  ShowPointer;
+  Refocus := (ActiveControl <> nil) and SidePanel.ContainsControl(ActiveControl);
+  DisableAlign;
+  try
+    // aligned in the order of their places (TWinControl.AlignControls), not by the order the
+    // bars were last brought over the page in
+    SidePanel.Align := alLeft;
+    SidePanel.Left := 0;
+    WindowBar.Align := alTop;
+    WindowBar.Top := 0;
+    NoticeBar.Top := WindowBar.Height;
+    WindowBar.Visible := True;
+    BottomBar.Align := alBottom;
+    BottomBar.Top := ClientHeight - BottomBar.Height;
+    BottomBar.Visible := True;
+    UpdateSidebar;   // shown or hidden, the splitter after it
+  finally
+    EnableAlign;
+  end;
+  if Refocus and not SidePanel.Visible then
+    FocusPage;
+  UpdateFullScreenButton;
+end;
+
+procedure TMainForm.UpdateFullScreenButton;
+begin
+  if FFullScreen then
+    FullScreenButton.GlyphName := 'minimize'
+  else
+    FullScreenButton.GlyphName := 'maximize';
+  actFullScreen.Hint := ShortcutHint(cmFullScreen);
+end;
+
+{ The keys go to the page: the book, or the recent list without one. }
+procedure TMainForm.FocusPage;
+begin
+  if FView.HasDoc then
+    FocusView
+  else
+    GiveKeysTo(RecentList);
+end;
+
+{ Esc on the page or on a bar over it: closes the find bar while it shows, else leaves full
+  screen. False when it has nothing to do. }
+function TMainForm.HandleEscape: Boolean;
+begin
+  Result := True;
+  if FindBar.Visible then
+    CloseFindBar
+  else if FFullScreen then
+    SetFullScreen(False)
+  else
+    Result := False;
+end;
+
+{ A list's key: in full screen the sidebar's lists are over the page and the recent list is the
+  page, so Esc there is the page's (HandleEscape). True, the key taken, when it was. }
+function TMainForm.FullScreenEscape(var Key: Word; Shift: TShiftState): Boolean;
+begin
+  Result := (Key = VK_ESCAPE) and (Shift = []) and FFullScreen and HandleEscape;
+  if Result then
+    Key := 0;
+end;
+
+function TMainForm.OverlayBar(AOverlay: TEdgeOverlay): TWinControl;
+begin
+  case AOverlay of
+    eoTop: Result := WindowBar;
+    eoBottom: Result := BottomBar;
+  else
+    Result := SidePanel;
+  end;
+end;
+
+{ Where the bar goes over the page: along its edge of the form, the whole length of it. }
+function TMainForm.OverlayBounds(AOverlay: TEdgeOverlay): TRect;
+begin
+  case AOverlay of
+    eoTop: Result := Rect(0, 0, ClientWidth, WindowBar.Height);
+    eoBottom: Result := Rect(0, ClientHeight - BottomBar.Height, ClientWidth, ClientHeight);
+  else
+    Result := Rect(0, 0, SidePanel.Width, ClientHeight);
+  end;
+end;
+
+{ The sidebar only with a book open. }
+function TMainForm.OverlayAllowed(AOverlay: TEdgeOverlay): Boolean;
+begin
+  Result := (AOverlay <> eoLeft) or FSession.IsOpen;
+end;
+
+{ P in the form, within EdgeZone of the bar's edge. }
+function TMainForm.AtEdge(AOverlay: TEdgeOverlay; const P: TPoint): Boolean;
+var
+  Zone: Integer;
+begin
+  Result := PtInRect(Rect(0, 0, ClientWidth, ClientHeight), P);
+  if not Result then
+    Exit;
+  Zone := Scale96ToFont(EdgeZone);
+  case AOverlay of
+    eoTop: Result := P.Y < Zone;
+    eoBottom: Result := P.Y >= ClientHeight - Zone;
+  else
+    Result := P.X < Zone;
+  end;
+end;
+
+{ P on the bar or within OverlayMargin of it; or a control on it has the mouse (a drag on the
+  progress track that went off the bar) or the open popup menu (a bookmark's). }
+function TMainForm.OnOverlay(AOverlay: TEdgeOverlay; const P: TPoint): Boolean;
+var
+  Bar: TWinControl;
+  R: TRect;
+begin
+  Bar := OverlayBar(AOverlay);
+  R := Bar.BoundsRect;
+  InflateRect(R, Scale96ToFont(OverlayMargin), Scale96ToFont(OverlayMargin));
+  Result := PtInRect(R, P) or Bar.ContainsControl(GetCaptureControl)
+    or ((ActivePopupMenu <> nil) and (ActivePopupMenu.PopupComponent is TControl)
+      and Bar.ContainsControl(TControl(ActivePopupMenu.PopupComponent)));
+end;
+
+procedure TMainForm.ShowOverlay(AOverlay: TEdgeOverlay);
+var
+  Bar: TWinControl;
+begin
+  Bar := OverlayBar(AOverlay);
+  Bar.BoundsRect := OverlayBounds(AOverlay);
+  Bar.Visible := True;
+  Bar.BringToFront;   // over the page and whatever else is there
+end;
+
+{ A bar that goes with the keys on it gives them to the page. }
+procedure TMainForm.HideOverlay(AOverlay: TEdgeOverlay);
+var
+  Bar: TWinControl;
+  Refocus: Boolean;
+begin
+  Bar := OverlayBar(AOverlay);
+  if not Bar.Visible then
+    Exit;
+  Refocus := (ActiveControl <> nil) and Bar.ContainsControl(ActiveControl);
+  Bar.Visible := False;
+  if Refocus then
+    FocusPage;
+end;
+
+{ The bars over the page follow the window's size. }
+procedure TMainForm.PlaceOverlays;
+var
+  O: TEdgeOverlay;
+begin
+  for O := Low(TEdgeOverlay) to High(TEdgeOverlay) do
+    if OverlayBar(O).Visible then
+      OverlayBar(O).BoundsRect := OverlayBounds(O);
+end;
+
+{ AControl's bounds in the form's client coordinates. }
+function TMainForm.FormRect(AControl: TControl): TRect;
+var
+  C: TControl;
+begin
+  Result := Bounds(0, 0, AControl.Width, AControl.Height);
+  C := AControl;
+  while (C <> nil) and (C <> Self) do
+  begin
+    OffsetRect(Result, C.Left, C.Top);
+    C := C.Parent;
+  end;
+end;
+
+{ P on the book's page and on no bar over it. }
+function TMainForm.PointerOverPage(const P: TPoint): Boolean;
+var
+  O: TEdgeOverlay;
+begin
+  Result := FView.Visible and PtInRect(FormRect(FView), P);
+  if Result then
+    for O := Low(TEdgeOverlay) to High(TEdgeOverlay) do
+      if OverlayBar(O).Visible and PtInRect(OverlayBar(O).BoundsRect, P) then
+        Exit(False);
+end;
+
+procedure TMainForm.ShowPointer;
+begin
+  if FView.Cursor <> crDefault then
+    FView.Cursor := crDefault;
+end;
+
+procedure TMainForm.EdgeTick(const ACursor: TPoint; ANow: TDateTime);
+
+  function MsSince(AThen: TDateTime): Int64;
+  begin
+    Result := Round((ANow - AThen) * MSecsPerDay);
+  end;
+
+var
+  O: TEdgeOverlay;
+begin
+  if not FFullScreen then
+    Exit;
+  if (ACursor.X <> FLastCursor.X) or (ACursor.Y <> FLastCursor.Y) then
+  begin
+    FLastCursor := ACursor;
+    FCursorMoved := ANow;
+    ShowPointer;
+  end;
+  for O := Low(TEdgeOverlay) to High(TEdgeOverlay) do
+    if not OverlayAllowed(O) then
+      HideOverlay(O)
+    else if AtEdge(O, ACursor) then
+    begin
+      if not OverlayBar(O).Visible then
+        ShowOverlay(O);
+      FOverlaySeen[O] := ANow;
+    end
+    else if OverlayBar(O).Visible then
+    begin
+      if OnOverlay(O, ACursor) then
+        FOverlaySeen[O] := ANow
+      else if MsSince(FOverlaySeen[O]) > OverlayLingerMs then
+        HideOverlay(O);
+    end;
+  if (FView.Cursor <> crNone) and (MsSince(FCursorMoved) >= PointerRestMs)
+    and PointerOverPage(ACursor) then
+    FView.Cursor := crNone;
 end;
 
 end.

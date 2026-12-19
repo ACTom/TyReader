@@ -27,7 +27,7 @@ object MainForm: TMainForm
     ShowIcon = True
     TabOrder = 0
     object SettingsButton: TTyGlyphButton
-      Left = 822
+      Left = 786
       Top = 4
       Width = 34
       Height = 28
@@ -46,8 +46,28 @@ object MainForm: TMainForm
       GlyphSize = 16
       ShowCaption = False
     end
+    object FullScreenButton: TTyGlyphButton
+      Left = 822
+      Top = 4
+      Width = 34
+      Height = 28
+      Action = actFullScreen
+      Align = alRight
+      BorderSpacing.Top = 4
+      BorderSpacing.Right = 2
+      BorderSpacing.Bottom = 4
+      ShowHint = True
+      TabStop = False
+      TabOrder = 7
+      StyleClass = 'ghost'
+      StyleOverride = 'border-width: 0; padding: 0;'
+      IconFont = LucideIcons
+      GlyphName = 'maximize'
+      GlyphSize = 16
+      ShowCaption = False
+    end
     object BookmarkButton: TTyGlyphButton
-      Left = 714
+      Left = 678
       Top = 4
       Width = 34
       Height = 28
@@ -67,7 +87,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object ModeButton: TTyGlyphButton
-      Left = 786
+      Left = 750
       Top = 4
       Width = 34
       Height = 28
@@ -87,7 +107,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object AutoTurnButton: TTyGlyphButton
-      Left = 750
+      Left = 714
       Top = 4
       Width = 34
       Height = 28
@@ -107,7 +127,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object FindButton: TTyGlyphButton
-      Left = 678
+      Left = 642
       Top = 4
       Width = 34
       Height = 28
@@ -127,7 +147,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object SidebarButton: TTyGlyphButton
-      Left = 642
+      Left = 606
       Top = 4
       Width = 34
       Height = 28
@@ -147,7 +167,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object OpenButton: TTyGlyphButton
-      Left = 606
+      Left = 570
       Top = 4
       Width = 34
       Height = 28
@@ -581,6 +601,7 @@ object MainForm: TMainForm
     end
     object actFullScreen: TAction
       Caption = '全屏'
+      OnExecute = actFullScreenExecute
     end
     object actAutoTurn: TAction
       Caption = '自动翻页'
@@ -763,6 +784,13 @@ object MainForm: TMainForm
     Interval = 5000
     OnTimer = StatusTimerTimer
     Left = 600
+    Top = 120
+  end
+  object EdgeTimer: TTimer
+    Enabled = False
+    Interval = 100
+    OnTimer = EdgeTimerTimer
+    Left = 680
     Top = 120
   end
 end
