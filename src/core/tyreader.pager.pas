@@ -19,6 +19,7 @@ type
     Y: Integer;            // px from the top of the text area
   end;
   TVisibleLines = array of TVisibleLine;
+  PVisibleLines = ^TVisibleLines;
 
   { Keeps the line at the top of the view and moves it by lines, pages,
     paragraphs and pixels. Lays out only the paragraphs it walks over and
@@ -55,10 +56,13 @@ type
     function StartOf(const R: TLineRef): Integer;
     function HeightOf(const R: TLineRef): Integer;
     function Fits(AY: Integer): Boolean;
+    function LastFullTop: Integer;
     function NextRef(var R: TLineRef): Boolean;
     function PrevRef(var R: TLineRef): Boolean;
     function LineAt(APos: Integer; out R: TLineRef): Boolean;
-    function AtEndFrom(R: TLineRef): Boolean;
+    function WalkDown(var R: TLineRef; var AY: Integer; ALastTop: Integer;
+      ALines: PVisibleLines = nil): Boolean;
+    procedure FindScrollEnd(out R: TLineRef; out AOffset: Integer);
     function PageEndingAt(const R: TLineRef): TLineRef;
     function MoveTo(const R: TLineRef; AOffset: Integer): Boolean;
     procedure RememberPages(AFrom, ATo: Integer);
@@ -145,6 +149,12 @@ begin
   Result := AY + FMetrics.LineHeight <= FMetrics.ViewHeight;
 end;
 
+// The greatest top at which a line still fits in full: Fits(AY) = (AY <= LastFullTop).
+function TReaderPager.LastFullTop: Integer;
+begin
+  Result := FMetrics.ViewHeight - FMetrics.LineHeight;
+end;
+
 function TReaderPager.NextRef(var R: TLineRef): Boolean;
 var
   Q: Integer;
@@ -217,18 +227,56 @@ begin
   Result := True;
 end;
 
-// True when, with R at the top and no pixel offset, the last line of the book fits.
-function TReaderPager.AtEndFrom(R: TLineRef): Boolean;
+{ Walks down from R, whose top is at AY: passes R (adds it to ALines when given, moves AY to
+  the next line's top) and goes on while that next top is at most ALastTop. The first line is
+  always passed. True with R on the first line whose top, in AY, is past ALastTop; False with
+  R left on the last line of the book once it has been passed. }
+function TReaderPager.WalkDown(var R: TLineRef; var AY: Integer; ALastTop: Integer;
+  ALines: PVisibleLines): Boolean;
 var
-  Y: Integer;
+  Count: Integer;
 begin
-  Y := 0;
-  repeat
-    Inc(Y, HeightOf(R));
-    if not NextRef(R) then
-      Exit(True);
-  until not Fits(Y);
   Result := False;
+  Count := 0;
+  repeat
+    if ALines <> nil then
+    begin
+      if Count = Length(ALines^) then
+        SetLength(ALines^, Count * 2 + 16);
+      ALines^[Count].Span := Spans(R.Para)[R.Index];
+      ALines^[Count].Y := AY;
+      Inc(Count);
+    end;
+    Inc(AY, HeightOf(R));
+    if not NextRef(R) then
+      Break;
+    Result := AY > ALastTop;
+  until Result;
+  if ALines <> nil then
+    SetLength(ALines^, Count);
+end;
+
+{ Where scrolling down stops: the top line and pixel offset at which the bottom of the last
+  line's box is on the bottom edge of the view; the first line's top when the whole book fits,
+  and never past the last line's top. The book must have lines. }
+procedure TReaderPager.FindScrollEnd(out R: TLineRef; out AOffset: Integer);
+var
+  Back: Int64;   // px from the point looked for down to the top of R
+begin
+  LineAt(FDoc.Length, R);   // the last line
+  Back := Int64(FMetrics.ViewHeight) - FMetrics.LineHeight;
+  if Back < 0 then
+    Back := 0;
+  while Back > 0 do
+  begin
+    if not PrevRef(R) then
+    begin
+      AOffset := 0;
+      Exit;
+    end;
+    Dec(Back, HeightOf(R));
+  end;
+  AOffset := Integer(-Back);   // 0 <= -Back < HeightOf(R)
 end;
 
 // The earliest top whose page still shows R in full (always at least R itself).
@@ -380,14 +428,8 @@ begin
   // the new top is the first line that does not fit on the current page
   R := FTop;
   Y := -FTopOffset;
-  repeat
-    Inc(Y, HeightOf(R));
-    if not NextRef(R) then
-    begin
-      R := PageEndingAt(R);   // the rest of the book was on screen
-      Break;
-    end;
-  until not Fits(Y);
+  if not WalkDown(R, Y, LastFullTop) then
+    R := PageEndingAt(R);   // the rest of the book was on screen
   From := FTopPos;
   if FTopOffset = 0 then
     RememberPages(From, StartOf(R));
@@ -414,7 +456,8 @@ begin
   else
     Exit(False);
   From := FTopPos;
-  if FTopOffset = 0 then
+  // after an offset too: NextPage then comes back to the line that was at the top
+  if StartOf(R) <> From then
     RememberPages(StartOf(R), From);
   Result := MoveTo(R, 0);
 end;
@@ -426,7 +469,7 @@ begin
   if AtEnd then
     Exit(False);
   R.Para := FTop.Para + 1;
-  while (R.Para < FDoc.ParaCount) and FDoc.IsBlankPara(R.Para) do
+  while (R.Para < FDoc.ParaCount) and (LineCount(R.Para) = 0) do   // blank to the layout
     Inc(R.Para);
   if R.Para >= FDoc.ParaCount then
     Exit(False);
@@ -434,23 +477,46 @@ begin
   Result := MoveTo(R, 0);
 end;
 
+{ Moves at most ten view heights (a view height counted as at least one line) per call.
+  Down, it stops where the last line's bottom is on the view's bottom edge (FindScrollEnd).
+  A line-aligned move can leave the top past that point; from there, after scrolling up a
+  little, it scrolls back down at most to the next line's top, and no further. }
 function TReaderPager.ScrollPixels(ADelta: Integer): Boolean;
 var
-  R: TLineRef;
-  Off: Integer;
+  R, EndR: TLineRef;
+  Limit, Off: Int64;
+  EndOff: Integer;
+  Past: Boolean;
+
+  function AtEndLine: Boolean;
+  begin
+    Result := (R.Para = EndR.Para) and (R.Index = EndR.Index);
+  end;
+
 begin
   if not FHasTop or (ADelta = 0) then
     Exit(False);
+  Limit := FMetrics.ViewHeight;
+  if Limit < FMetrics.LineHeight + FMetrics.ParaGap then
+    Limit := FMetrics.LineHeight + FMetrics.ParaGap;
+  Limit := 10 * Limit;
+  Off := ADelta;
+  if Off > Limit then
+    Off := Limit
+  else if Off < -Limit then
+    Off := -Limit;
+  Inc(Off, FTopOffset);
   R := FTop;
-  Off := FTopOffset + ADelta;
   if ADelta > 0 then
   begin
-    if AtEnd then
+    Past := AtEnd;   // at or past the end point
+    if Past and (FTopOffset = 0) then
+      Exit(False);
+    FindScrollEnd(EndR, EndOff);
+    if Past then
     begin
-      // scrolled up from a last page that lies past the GotoEnd top:
-      // allow scrolling back down, at most to the next line
-      if FTopOffset = 0 then
-        Exit(False);
+      if AtEndLine and (FTopOffset = EndOff) then
+        Exit(False);          // resting on the end point
       if Off >= HeightOf(R) then
       begin
         if NextRef(R) then
@@ -458,17 +524,20 @@ begin
         else
           Off := FTopOffset;  // no next line: stay put
       end;
-      Exit(MoveTo(R, Off));
+      Exit(MoveTo(R, Integer(Off)));
     end;
-    while Off >= HeightOf(R) do
+    // before the end point, so EndR lies ahead
+    while not AtEndLine and (Off >= HeightOf(R)) do
     begin
       Dec(Off, HeightOf(R));
-      if not NextRef(R) or AtEndFrom(R) then
+      if not NextRef(R) then
       begin
-        Off := 0;             // stop where the last line is fully visible
+        Off := 0;
         Break;
       end;
     end;
+    if AtEndLine and (Off > EndOff) then
+      Off := EndOff;
   end
   else
     while Off < 0 do
@@ -480,36 +549,39 @@ begin
       end;
       Inc(Off, HeightOf(R));
     end;
-  Result := MoveTo(R, Off);
+  Result := MoveTo(R, Integer(Off));
 end;
 
+{ With a pixel offset the lines cut at the bottom are included too. }
 function TReaderPager.VisibleLines: TVisibleLines;
 var
   R: TLineRef;
-  Y, Count: Integer;
+  Y, LastTop: Integer;
 begin
   Result := nil;
   if not FHasTop then
     Exit;
-  Count := 0;
+  if FTopOffset > 0 then
+    LastTop := FMetrics.ViewHeight - 1
+  else
+    LastTop := LastFullTop;
   R := FTop;
   Y := -FTopOffset;
-  repeat
-    if Count = Length(Result) then
-      SetLength(Result, Count * 2 + 16);
-    Result[Count].Span := Spans(R.Para)[R.Index];
-    Result[Count].Y := Y;
-    Inc(Count);
-    Inc(Y, HeightOf(R));
-    if not NextRef(R) then
-      Break;
-  until ((FTopOffset = 0) and not Fits(Y)) or ((FTopOffset > 0) and (Y >= FMetrics.ViewHeight));
-  SetLength(Result, Count);
+  WalkDown(R, Y, LastTop, @Result);
 end;
 
+{ The last line is in full view, counting the pixel offset; the top line itself always counts
+  (a view shorter than a line). }
 function TReaderPager.AtEnd: Boolean;
+var
+  R: TLineRef;
+  Y: Integer;
 begin
-  Result := not FHasTop or AtEndFrom(FTop);
+  if not FHasTop then
+    Exit(True);
+  R := FTop;
+  Y := -FTopOffset;
+  Result := not WalkDown(R, Y, LastFullTop);
 end;
 
 function TReaderPager.Progress: Double;

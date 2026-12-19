@@ -16,7 +16,7 @@ type
   TTyReaderView = class(TTyCustomControl)
   private type
     TPagerMove = (pmGotoPos, pmGotoStart, pmGotoEnd, pmNextLine, pmPrevLine, pmNextPage,
-      pmPrevPage, pmNextParagraph);
+      pmPrevPage, pmNextParagraph, pmScrollPixels);
     TWideWidths = specialize TFPGMap<Cardinal, Integer>;
   private
     FDoc: TTextDoc;
@@ -49,7 +49,8 @@ type
     function EnsureGeometry(AWidth, AHeight, APPI: Integer): Boolean;
     function CheckGeometry: Boolean;
     procedure RequestRepaint;
-    procedure Move(AMove: TPagerMove; AArg: Integer = 1);
+    { Runs a pager move; when the page moved, repaints, fires OnPositionChanged and is True. }
+    function Move(AMove: TPagerMove; AArg: Integer = 1): Boolean;
     { The x extent, in client px, of the characters of ALine that overlap [AFrom, ATo), from
       the widths the layout used. False when none does. }
     function CellsExtent(const ALine: TVisibleLine; const AText: UnicodeString;
@@ -88,6 +89,17 @@ type
       top and bottom its line's box. An empty rect when that character is not on a visible
       line. }
     function CharRect(APos: Integer): TRect;
+    { Scrolls by ADelta device px, positive towards the end (at most ten page heights a call);
+      down, it stops where the last line's bottom is on the text area's bottom edge. True, with
+      OnPositionChanged, when the page moved. }
+    function ScrollPixels(ADelta: Integer): Boolean;
+    { The last line of the book is in full view, counting a pixel offset. True without a book
+      or with a book that has no lines: there is nothing further to show. }
+    function AtEnd: Boolean;
+    { The text of the lines in full view: the lines of one paragraph joined without a break
+      (with the spaces the layout drops at a break), paragraphs separated by one LF; '' without
+      a book. }
+    function PageText: UnicodeString;
     property HasDoc: Boolean read GetHasDoc;
     property HighlightPos: Integer read FHighlightPos;
     property HighlightLength: Integer read FHighlightLength;
@@ -348,10 +360,11 @@ begin
     Invalidate;
 end;
 
-procedure TTyReaderView.Move(AMove: TPagerMove; AArg: Integer);
+function TTyReaderView.Move(AMove: TPagerMove; AArg: Integer): Boolean;
 var
   OldPos, OldOffset, OldAnchor: Integer;
 begin
+  Result := False;
   if not CheckGeometry then
     Exit;
   OldPos := FPager.TopPos;
@@ -366,10 +379,12 @@ begin
     pmNextPage: FPager.NextPage;
     pmPrevPage: FPager.PrevPage;
     pmNextParagraph: FPager.NextParagraph;
+    pmScrollPixels: FPager.ScrollPixels(AArg);
   end;
   if (FPager.TopPos = OldPos) and (FPager.TopOffset = OldOffset)
     and (FPager.AnchorPos = OldAnchor) then
     Exit;
+  Result := True;
   RequestRepaint;
   if Assigned(FOnPositionChanged) then
     FOnPositionChanged(Self);
@@ -621,6 +636,64 @@ begin
       LineTop := FTextArea.Top + Lines[I].Y;
       Exit(Rect(X1, LineTop, X2, LineTop + FLineHeight));
     end;
+end;
+
+function TTyReaderView.ScrollPixels(ADelta: Integer): Boolean;
+begin
+  Result := Move(pmScrollPixels, ADelta);
+end;
+
+function TTyReaderView.AtEnd: Boolean;
+begin
+  if CheckGeometry then
+    Result := FPager.AtEnd
+  else
+    Result := True;
+end;
+
+function TTyReaderView.PageText: UnicodeString;
+var
+  Lines: TVisibleLines;
+  DocText: UnicodeString;
+  I, AreaHeight, Para, RunPara, RunStart, RunEnd: Integer;
+  Taken: Boolean;
+
+  // the paragraph's lines in full view, from the first one's start to the last one's end
+  procedure TakeRun;
+  begin
+    if RunPara < 0 then
+      Exit;
+    if Taken then
+      Result := Result + #10;
+    Result := Result + Copy(DocText, RunStart + 1, RunEnd - RunStart);
+    Taken := True;
+  end;
+
+begin
+  Result := '';
+  if not CheckGeometry then
+    Exit;
+  Lines := FPager.VisibleLines;
+  DocText := FDoc.Text;
+  AreaHeight := Max(0, FTextArea.Bottom - FTextArea.Top);
+  RunPara := -1;
+  RunStart := 0;
+  RunEnd := 0;
+  Taken := False;
+  for I := 0 to High(Lines) do
+  begin
+    if (Lines[I].Y < 0) or (Lines[I].Y + FLineHeight > AreaHeight) then
+      Continue;   // cut at the top or the bottom
+    Para := FDoc.ParaAt(Lines[I].Span.Start);
+    if Para <> RunPara then
+    begin
+      TakeRun;
+      RunPara := Para;
+      RunStart := Lines[I].Span.Start;
+    end;
+    RunEnd := Lines[I].Span.Start + Lines[I].Span.Len;
+  end;
+  TakeRun;
 end;
 
 procedure TTyReaderView.Paint;

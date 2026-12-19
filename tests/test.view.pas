@@ -54,6 +54,9 @@ type
     procedure SetDocClearsTheHighlight;
     procedure FocusedPageHasNoRing;
     procedure PaintTimeIsMeasured;
+    procedure ViewScrollPixelsMovesAndNotifies;
+    procedure PageTextJoinsTheLinesOfAParagraph;
+    procedure AtEndFollowsTheOffset;
   end;
 
 { Where the look-sample tests write their pictures: out/ next to the test program,
@@ -674,6 +677,107 @@ begin
   finally
     Ctrl.Free;
   end;
+end;
+
+procedure TViewTest.ViewScrollPixelsMovesAndNotifies;
+var
+  N: Integer;
+begin
+  AssertFalse('the book is longer than a page', V.AtEnd);
+  AssertTrue('moved', V.ScrollPixels(5));
+  AssertEquals('notified once', 1, FChanges);
+  N := 0;
+  while V.ScrollPixels(10000) do
+  begin
+    Inc(N);
+    AssertTrue('reaches the end', N < 1000);
+  end;
+  AssertEquals('every move notified', 1 + N, FChanges);
+  AssertTrue(V.AtEnd);
+  AssertFalse('no further', V.ScrollPixels(5));
+  AssertEquals('not notified', 1 + N, FChanges);
+end;
+
+function RunOf(ACh: Word; ACount: Integer): UnicodeString;
+begin
+  Result := '';
+  SetLength(Result, ACount);
+  if ACount > 0 then
+    FillWord(Result[1], ACount, ACh);
+end;
+
+{ No indent, so every line holds N characters: paragraph A takes three lines, B one, C the rest
+  of the page and more. }
+procedure TViewTest.PageTextJoinsTheLinesOfAParagraph;
+const
+  Jia = $7532;
+  Yi = $4E59;
+  Bing = $4E19;
+var
+  D: TTextDoc;
+  S: TReaderSettings;
+  N, CStart, PageEnd, TextBottom: Integer;
+  A, B, T, Head, Rest: UnicodeString;
+  Cell: TRect;
+begin
+  V.Font.PixelsPerInch := 96;
+  S := DefaultSettings;
+  S.IndentChars := 0;
+  V.ApplySettings(S);
+  N := FirstLineLength;   // on the SetUp book's 60-character paragraphs
+  AssertTrue('a line holds fewer than 60 characters', N < 60);
+  A := RunOf(Jia, 2 * N + 2);
+  B := RunOf(Yi, N);
+  CStart := Length(A) + 1 + Length(B) + 1;
+  TextBottom := V.Height - DefaultSettings.MarginBottom;
+  D := TTextDoc.Create(A + #10 + B + #10 + RunOf(Bing, 50 * N));
+  try
+    V.SetDoc(D, 0);
+    T := V.PageText;
+    AssertEquals('the three lines of A in one piece, one LF, B', A + #10 + B,
+      Copy(T, 1, Length(A) + 1 + Length(B)));
+    Rest := Copy(T, Length(A) + 1 + Length(B) + 1, MaxInt);
+    AssertTrue('the page holds a line of C', Rest <> '');
+    AssertTrue('one LF before C', Rest[1] = #10);
+    Delete(Rest, 1, 1);
+    AssertEquals('C has no break', 0, Pos(#10, Rest));
+    AssertEquals('whole lines of C', 0, Length(Rest) mod N);
+    // one pixel down: the first line of A is cut at the top, a line of C may be cut at the bottom
+    AssertTrue(V.ScrollPixels(1));
+    T := V.PageText;
+    Head := RunOf(Jia, N + 2) + #10 + B + #10;
+    AssertEquals('the cut first line is left out', Head, Copy(T, 1, Length(Head)));
+    Rest := Copy(T, Length(Head) + 1, MaxInt);
+    AssertTrue('a line of C is still in full view', Rest <> '');
+    AssertEquals('C has no break', 0, Pos(#10, Rest));
+    PageEnd := CStart + Length(Rest);
+    Cell := V.CharRect(PageEnd - 1);
+    AssertTrue('the last character taken is in full view', Cell.Bottom <= TextBottom);
+    Cell := V.CharRect(PageEnd);
+    AssertTrue('the next one is not', IsRectEmpty(Cell) or (Cell.Bottom > TextBottom));
+  finally
+    V.SetDoc(nil, 0);
+    D.Free;
+  end;
+  AssertEquals('no book, no text', UnicodeString(''), V.PageText);
+end;
+
+{ The end reached by scrolling is where the last line's bottom is on the page's bottom edge. }
+procedure TViewTest.AtEndFollowsTheOffset;
+var
+  N: Integer;
+begin
+  N := 0;
+  while V.ScrollPixels(10000) do
+  begin
+    Inc(N);
+    AssertTrue('reaches the end', N < 1000);
+  end;
+  AssertTrue('at the end', V.AtEnd);
+  AssertTrue(V.ScrollPixels(-3));
+  AssertFalse('the last line is 3 px below the page', V.AtEnd);
+  AssertTrue(V.ScrollPixels(3));
+  AssertTrue('back at the end', V.AtEnd);
 end;
 
 initialization
