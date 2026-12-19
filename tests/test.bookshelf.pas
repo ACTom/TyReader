@@ -60,6 +60,8 @@ type
     procedure CorruptMidRunCountsASetAside;
     procedure ReloadPicksUpAnotherCopysPosition;
     procedure FindPathPrefersTheNewest;
+    procedure RebuildAfterAMissingReadIsStillSeen;
+    procedure RebuildAfterAnIdlessReadIsStillSeen;
   end;
 
 implementation
@@ -833,6 +835,53 @@ begin
   AssertEquals('the newer record', 9, B.Position);
   AssertEquals(TLibrary.FingerprintOf(FA), B.Fingerprint);
   AssertEquals('the older one stays', 2, L.Count);
+end;
+
+{ Another copy set the file aside and nobody wrote it; later a copy writes a library
+  without this copy's books. The read that found the file missing must not make this copy
+  forget the id it knew, or the rebuild goes unseen and its books are dropped. }
+procedure TLibraryTest.RebuildAfterAMissingReadIsStillSeen;
+begin
+  WriteLibrary(2, IdX, [BookJson('1-aa', 'pa', 'a', 1, Stamp1),
+    BookJson('2-bb', 'pb', 'b', 2, Stamp1)]);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  AssertTrue(DeleteFile(FLibFile));
+  L.Reload;
+  AssertEquals('a missing file drops nothing', 2, L.Count);
+  WriteLibrary(2, IdY, [BookJson('3-cc', 'pc', 'c', 3, Stamp2)]);
+  L.Reload;
+  AssertEquals('a, b and c', 3, L.Count);
+  AssertNotNull('a kept', Titled(L, 'a'));
+  AssertNotNull('b kept', Titled(L, 'b'));
+  AssertNotNull('c added', Titled(L, 'c'));
+  L.Save;
+  L2 := Reload;
+  AssertEquals('written back', 3, L2.Count);
+  AssertEquals('under the rebuilt library''s id', IdY, LibraryIdOnDisk);
+end;
+
+{ A copy of an older build wrote the file without an id; then another copy rebuilt it. }
+procedure TLibraryTest.RebuildAfterAnIdlessReadIsStillSeen;
+begin
+  WriteLibrary(2, IdX, [BookJson('1-aa', 'pa', 'a', 1, Stamp1),
+    BookJson('2-bb', 'pb', 'b', 2, Stamp1)]);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  WriteLibrary(1, '', [BookJson('1-aa', 'pa', 'a', 1, Stamp1),
+    BookJson('2-bb', 'pb', 'b', 2, Stamp1)]);
+  L.Reload;
+  AssertEquals(2, L.Count);
+  WriteLibrary(2, IdY, [BookJson('3-cc', 'pc', 'c', 3, Stamp2)]);
+  L.Reload;
+  AssertEquals('a, b and c', 3, L.Count);
+  AssertNotNull('a kept', Titled(L, 'a'));
+  AssertNotNull('b kept', Titled(L, 'b'));
+  AssertNotNull('c added', Titled(L, 'c'));
+  L.Save;
+  L2 := Reload;
+  AssertEquals('written back', 3, L2.Count);
+  AssertEquals('under the rebuilt library''s id', IdY, LibraryIdOnDisk);
 end;
 
 initialization

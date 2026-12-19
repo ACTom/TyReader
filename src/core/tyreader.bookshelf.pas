@@ -38,9 +38,10 @@ type
     this run's unsaved changes. A record dropped by a read stays allocated until Destroy
     (callers may still hold it); only Remove frees one at once.
     The file carries a library id: a copy whose last read found the file missing, corrupt
-    or without an id saves under a new one. A read that finds an id other than the one
-    this run last saw or created takes the file for another copy's rebuild, not a record
-    of removals, and keeps everything of this run's that the file lacks. }
+    or without an id saves under a new one. A read that finds an id other than the last
+    one this run saw or created takes the file for another copy's rebuild, not a record
+    of removals, and keeps everything of this run's that the file lacks; a read that finds
+    no id at all does not make this run forget the one it knew. }
   TLibrary = class
   private
     FFileName: string;
@@ -50,7 +51,8 @@ type
     FLoadResult: TJsonLoadResult;
     FReading: TBookRecord;
     FRetired: array of TBookRecord;   // dropped because another copy removed them; freed at Destroy
-    FLibraryId: string;   // seen at the last read, or created by this run for its save; '' = none
+    FLibraryId: string;   // the last id seen in the file or created by a save; '' = none yet
+    FNeedsNewId: Boolean;   // the last read found no id (file missing, corrupt or id-less)
     FNewerFormat: Boolean;
     FSetAsideCount: Integer;
     procedure Retire(AIndex: Integer);
@@ -134,24 +136,15 @@ begin
     Result := Dt + Tm;
 end;
 
-var
-  GRandomized: Boolean = False;
-
-{ 32 lower-case hex digits. }
+{ A new GUID as 32 lower-case hex digits: unique even for copies started at once. }
 function NewLibraryId: string;
-const
-  Digits = '0123456789abcdef';
 var
-  I: Integer;
+  G: TGUID;
 begin
-  if not GRandomized then
-  begin
-    Randomize;
-    GRandomized := True;
-  end;
-  Result := StringOfChar('0', 32);
-  for I := 1 to Length(Result) do
-    Result[I] := Digits[Random(16) + 1];
+  if CreateGUID(G) <> 0 then
+    raise EInOutError.Create('Cannot create a library id');
+  // GUIDToString gives '{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}'
+  Result := LowerCase(StringReplace(Copy(GUIDToString(G), 2, 36), '-', '', [rfReplaceAll]));
 end;
 
 function TitleOf(const APath: string): string;
@@ -290,8 +283,10 @@ begin
   Result := LoadJsonObject(FFileName, Root);
   if Result = jlCorrupt then
     Inc(FSetAsideCount);
+  // no library on disk: the next save starts a new one; the id known so far stays the
+  // one a later read compares with
   if Result in [jlMissing, jlCorrupt] then
-    FLibraryId := '';   // no id seen: the next save starts a new library
+    FNeedsNewId := True;
   if Root = nil then
     Exit;
   try
@@ -300,7 +295,13 @@ begin
     // an id of '' (an older build wrote the file) is never a rebuild
     FileId := JsonStr(Root, 'libraryId', '');
     Rebuilt := (FileId <> '') and (FLibraryId <> '') and (FileId <> FLibraryId);
-    FLibraryId := FileId;
+    if FileId = '' then
+      FNeedsNewId := True
+    else
+    begin
+      FLibraryId := FileId;
+      FNeedsNewId := False;
+    end;
     for I := 0 to High(FBooks) do
       FBooks[I].OnDisk := False;
     Data := Root.Find('books');
@@ -533,8 +534,11 @@ begin
     Exit;   // never write over what cannot be read; a later save tries again
   if FNewerFormat then
     Exit;   // never write over what a newer build wrote: this one would drop what it adds
-  if FLibraryId = '' then
-    FLibraryId := NewLibraryId;
+  if FNeedsNewId or (FLibraryId = '') then
+  begin
+    FLibraryId := NewLibraryId;   // what other copies will compare with
+    FNeedsNewId := False;
+  end;
   Root := TJSONObject.Create;
   try
     Root.Add('version', LibraryFormat);
