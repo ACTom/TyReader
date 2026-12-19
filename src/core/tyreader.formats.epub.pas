@@ -26,7 +26,8 @@ var
 
 { The text and the chapters of an EPUB book; Encoding beUTF8, FixedEncoding. leUnreadable when
   the file cannot be read; leBadFormat when it is no zip, has no container or rootfile, its OPF
-  cannot be read, its spine is empty, it is encrypted or it has no text at all. A spine
+  cannot be read, its spine is empty, a document its spine reads is encrypted, or it has no
+  text at all. Encrypted fonts and other entries the spine does not read are ignored. A spine
   document that is missing is skipped. Never raises. }
 function ImportEpub(const AFileName: string; AEncoding: TBookEncoding;
   out AContent: TBookContent): TLoadError;
@@ -140,6 +141,9 @@ type
     FSpine: array of string;
     FTocId: string;
     FTitles: TPathTitles;
+    FEncrypted: array of string;   // the entries META-INF/encryption.xml names
+    function ReadEncryption(const B: RawByteString): Boolean;
+    function SpineIsEncrypted: Boolean;
     function ReadOpfPath(out APath: string): Boolean;
     function ReadOpf(const APath: string): Boolean;
     function ItemIndex(const AId: string): Integer;
@@ -1215,6 +1219,90 @@ begin
   Result := DecodeBytes(B, Enc, Used);
 end;
 
+{ The CipherReference URIs of every EncryptedData, resolved against the container's root.
+  False when the file is not XML this reader takes. }
+function TEpubImporter.ReadEncryption(const B: RawByteString): Boolean;
+var
+  Doc: TXMLDocument;
+  N, Ref: TDOMNode;
+  Path: string;
+  Count: Integer;
+begin
+  Doc := ParseXml(B);
+  if Doc = nil then
+    Exit(False);
+  try
+    Count := 0;
+    N := FindElement(Doc, 'EncryptedData');
+    while N <> nil do
+    begin
+      if IsElement(N, 'EncryptedData') then
+      begin
+        Ref := FindElement(N, 'CipherReference');
+        if Ref <> nil then
+        begin
+          Path := ResolveHref('', Attr(Ref, 'URI'));
+          if Path <> '' then
+          begin
+            if Count = Length(FEncrypted) then
+              SetLength(FEncrypted, 2 * Count + 16);
+            FEncrypted[Count] := Path;
+            Inc(Count);
+          end;
+        end;
+      end;
+      N := NextNode(N, Doc);
+    end;
+    SetLength(FEncrypted, Count);
+  finally
+    Doc.Free;
+  end;
+  Result := True;
+end;
+
+{ True when an encrypted entry is a document ReadText would read: the same path, or the same
+  entry of the zip (its name in another case). }
+function TEpubImporter.SpineIsEncrypted: Boolean;
+var
+  SpineFiles: TFPDataHashTable;
+  Item: TFullZipFileEntry;
+  I, K: Integer;
+  Path: string;
+begin
+  Result := False;
+  if FEncrypted = nil then
+    Exit;
+  SpineFiles := TFPDataHashTable.CreateWith(HashSize, @RSHash);
+  try
+    for I := 0 to High(FSpine) do
+    begin
+      K := ItemIndex(FSpine[I]);
+      if (K < 0) or not IsTextDocument(FItems[K].MediaType) then
+        Continue;
+      Path := ResolveHref(FOpfDir, FItems[K].Href);
+      if (Path <> '') and (SpineFiles.Find(Path) = nil) then
+        SpineFiles.Add(Path, nil);
+      Item := FZip.Find(Path);
+      if Item <> nil then
+      begin
+        Path := Item.UTF8ArchiveFileName;
+        if SpineFiles.Find(Path) = nil then
+          SpineFiles.Add(Path, nil);
+      end;
+    end;
+    for I := 0 to High(FEncrypted) do
+    begin
+      if SpineFiles.Find(FEncrypted[I]) <> nil then
+        Exit(True);
+      Item := FZip.Find(FEncrypted[I]);
+      if (Item <> nil) and (SpineFiles.Find(Item.UTF8ArchiveFileName) <> nil) then
+        Exit(True);
+    end;
+  finally
+    SpineFiles.Free;
+  end;
+end;
+
 procedure TEpubImporter.ReadText(out AText: UnicodeString; out AChapters: TTocEntries);
 var
   Book: TBookText;
@@ -1285,9 +1373,13 @@ begin
   AText := '';
   AChapters := nil;
   FZip.ReadDirectory;
-  if FZip.Read('META-INF/encryption.xml', B) and (Pos('EncryptedData', B) > 0) then
-    Exit(leBadFormat);
+  if FZip.Read('META-INF/encryption.xml', B) and (Pos('EncryptedData', B) > 0)
+    and not ReadEncryption(B) then
+    Exit(leBadFormat);   // something is encrypted, and no telling what
+  B := '';
   if not ReadOpfPath(OpfPath) or not ReadOpf(OpfPath) then
+    Exit(leBadFormat);
+  if SpineIsEncrypted then
     Exit(leBadFormat);
   K := ItemIndex(FTocId);
   if K >= 0 then

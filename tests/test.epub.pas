@@ -44,7 +44,8 @@ type
     procedure NoContainer;
     procedure OpfMissingOrBroken;
     procedure EmptySpine;
-    procedure Encrypted;
+    procedure EncryptedSpineDocument;
+    procedure EncryptedFontsStillLoad;
     procedure NoTextAtAll;
     procedure OversizedEntryIsMissing;
     procedure EntryLyingAboutItsSizeIsMissing;
@@ -427,15 +428,53 @@ begin
   AssertBad('no spine');
 end;
 
-procedure TEpubTest.Encrypted;
+{ An encryption.xml: one EncryptedData for each URI, with the given algorithm. }
+function EncryptionXml(const AUris, AAlgorithms: array of UnicodeString): UnicodeString;
+var
+  I: Integer;
+begin
+  Result := '<?xml version="1.0"?>'
+    + '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"'
+    + ' xmlns:enc="http://www.w3.org/2001/04/xmlenc#">';
+  for I := 0 to High(AUris) do
+    Result := Result + '<enc:EncryptedData><enc:EncryptionMethod Algorithm="' + AAlgorithms[I]
+      + '"/><enc:CipherData><enc:CipherReference URI="' + AUris[I] + '"/></enc:CipherData>'
+      + '</enc:EncryptedData>';
+  Result := Result + '</encryption>';
+end;
+
+const
+  cIdpfFonts = 'http://www.idpf.org/2008/embedding';
+  cAdobeFonts = 'http://ns.adobe.com/pdf/enc#RC';
+  cAes = 'http://www.w3.org/2001/04/xmlenc#aes128-cbc';
+
+{ A document the spine reads is encrypted: no text to give. The URI is resolved like an href
+  (percent-decoded, '.' folded), against the container's root. }
+procedure TEpubTest.EncryptedSpineDocument;
 begin
   PutThreeChapters('<p>乙</p>');
-  Put('META-INF/encryption.xml', '<?xml version="1.0"?>'
-    + '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"'
-    + ' xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData>'
-    + '<enc:CipherData><enc:CipherReference URI="OEBPS/Text/c1.xhtml"/></enc:CipherData>'
-    + '</enc:EncryptedData></encryption>');
-  AssertBad('encrypted');
+  Put('META-INF/encryption.xml', EncryptionXml(['OEBPS/Fonts/a.ttf', 'OEBPS/Text/c1.xhtml'],
+    [cIdpfFonts, cAes]));
+  AssertBad('a spine document encrypted');
+  PutThreeChapters('<p>乙</p>');
+  Put('META-INF/encryption.xml', EncryptionXml(['OEBPS/Text/./c%32.xhtml'], [cAes]));
+  AssertBad('the same, its URI written otherwise');
+end;
+
+{ Obfuscated fonts (and other entries the spine does not read) leave the text readable. }
+procedure TEpubTest.EncryptedFontsStillLoad;
+var
+  C: TBookContent;
+begin
+  PutThreeChapters('<p>乙</p>');
+  Put('OEBPS/Fonts/a.ttf', 'not really a font');
+  Put('OEBPS/Fonts/b.otf', 'nor this');
+  Put('OEBPS/Images/c.png', 'nor a picture');
+  Put('META-INF/encryption.xml', EncryptionXml(['OEBPS/Fonts/a.ttf', '/OEBPS/Fonts/b.otf',
+    'OEBPS/Images/c.png'], [cIdpfFonts, cAdobeFonts, cAes]));
+  AssertTrue(Import(C) = leNone);
+  AssertText('text', '甲甲。'#10'乙'#10'丙丙。', C);
+  AssertEquals(3, Length(C.Chapters));
 end;
 
 procedure TEpubTest.NoTextAtAll;
