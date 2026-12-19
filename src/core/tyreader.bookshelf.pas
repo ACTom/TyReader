@@ -36,13 +36,16 @@ type
         Changed: Boolean;   // added or renamed by this run since its last save: wins
       end;
     var
-      Touched: Boolean;      // changed by this run since its last save: wins over the file's
+      // changed by this run since its last save, so they win over the file's:
+      PlaceTouched: Boolean;     // the place: Position, TextLength, PlaceExcerpt
+      DetailsTouched: Boolean;   // the details: Path, Title, LastRead, Encoding, TocPattern
       OnDisk: Boolean;       // found in the file at the last read
       ReadBase: Integer;     // reading time as the file had it at the last read or save
       ReadPending: Integer;  // reading time added by this run since its last save
       Marks: array of TMarkEntry;
       RemovedMarks: array of string;   // ids of bookmarks removed by this run, until saved
     function GetReadSeconds: Integer;
+    function Touched: Boolean;   // either group changed: this run's record, not the file's
   public
     Fingerprint: string;   // '<size>-<md5 of the first 65536 bytes, 32 lower-case hex>'
     Path: string;
@@ -71,13 +74,19 @@ type
     one this run saw or created takes the file for another copy's rebuild, not a record
     of removals, and keeps everything of this run's that the file lacks; a read that finds
     no id at all does not make this run forget the one it knew.
-    A record's own values (place, PlaceExcerpt, Encoding, TocPattern, ...) merge as a
-    whole: changing any of them marks the record changed, and a changed record's values
-    win over the file's. Reading time adds up instead: AddReadingTime makes the library
-    dirty without marking the record changed; every read takes the file's time as the base
-    of every record, changed or not; a save writes the base plus the time this run added
-    since its last save, so the time of several copies is summed and accruing it never
-    writes this run's place over another copy's.
+    A record's own values merge in two groups, each on its own: the place (Position,
+    TextLength, PlaceExcerpt), which only SetPlace changes, and the details (Path, Title,
+    LastRead, Encoding, TocPattern), which OpenBook, SetEncoding and SetTocPattern change.
+    A group this run changed wins over the file's as a whole; a group it did not change
+    follows the file, so changing a detail never writes this run's old place over another
+    copy's, nor a new place another copy's details. A record counts as this run's (kept
+    although the file lacks it) when either group changed; a record kept for a rebuild or
+    for being read is marked changed in both. A successful save clears both marks.
+    Reading time adds up instead: AddReadingTime makes the library dirty without marking
+    the record changed; every read takes the file's time as the base of every record,
+    changed or not; a save writes the base plus the time this run added since its last
+    save, so the time of several copies is summed and accruing it never writes this run's
+    place over another copy's.
     Bookmarks merge one by one, by Id, whether or not their record is changed: a bookmark
     added, renamed or removed by this run wins over the file; the file's others are taken
     as the file has them; one this run has not changed that the file no longer has was
@@ -126,9 +135,11 @@ type
     procedure AddReadingTime(ABook: TBookRecord; ASeconds: Integer);
     { Copies of ABook's bookmarks, sorted by Position, then Created. }
     function Bookmarks(ABook: TBookRecord): TBookmarks;
-    { The new bookmark's id; '' (and nothing added) when a bookmark of ABook already sits
-      at APos, comparing each existing one at ScalePosition(its Position, its TextLength,
-      ATextLength). Raises EInOutError when the system gives no GUID for the id. }
+    { The new bookmark's id; '' (and nothing added) when a bookmark of ABook stored in a
+      text of ATextLength already sits at APos. Bookmarks stored in a text of another length
+      are not compared: where they lie in this text is the caller's to judge (the session
+      relocates them by their excerpts). Raises EInOutError when the system gives no GUID
+      for the id. }
     function AddBookmark(ABook: TBookRecord; APos, ATextLength: Integer;
       const AExcerpt: string; ANow: TDateTime): string;
     { False when ABook has no bookmark AId. }
@@ -223,6 +234,11 @@ end;
 function TitleOf(const APath: string): string;
 begin
   Result := ChangeFileExt(ExtractFileName(APath), '');
+end;
+
+function TBookRecord.Touched: Boolean;
+begin
+  Result := PlaceTouched or DetailsTouched;
 end;
 
 function TBookRecord.GetReadSeconds: Integer;
@@ -480,14 +496,15 @@ begin
   FBooks[High(FBooks)] := ABook;
 end;
 
-{ Reads the file and merges it into memory: a record this run has not changed takes the
-  file's values, a record only the file has is added (unless this run removed it), and a
-  record this run has not changed that the file no longer has (another copy removed it)
-  is dropped, unless it is the book being read or the file is a rebuild: such a record
-  is marked changed, so the next save writes it back. Every record the file has takes the
-  file's reading time as its base, keeping the time this run added, and its bookmarks
-  merge one by one (MergeMarks); those of a record kept although the file lacks it are
-  all marked changed. The first of two records with the same fingerprint wins.
+{ Reads the file and merges it into memory: of a record the file has, the place and the
+  details each take the file's values unless this run changed them; a record only the file
+  has is added (unless this run removed it); a record this run has changed in neither group
+  that the file no longer has (another copy removed it) is dropped, unless it is the book
+  being read or the file is a rebuild: such a record is marked changed in both groups, so
+  the next save writes it back. Every record the file has takes the file's reading time as
+  its base, keeping the time this run added, and its bookmarks merge one by one
+  (MergeMarks); the bookmarks of a record kept although the file lacks it are all marked
+  changed. The first of two records with the same fingerprint wins.
   Memory is left alone unless the result is jlOk. }
 function TLibrary.ReadFile: TJsonLoadResult;
 var
@@ -558,16 +575,21 @@ begin
         FDirty := True;
       // reading time adds up: the file's is the base, changed or not; pending stays
       Rec.ReadBase := JsonInt(Item, 'readSeconds', 0, 0, High(Integer));
-      if Rec.Touched then
-        Continue;
-      Rec.Path := JsonStr(Item, 'path', '');
-      Rec.Title := JsonStr(Item, 'title', '');
-      Rec.Position := JsonInt(Item, 'position', 0, 0, High(Integer));
-      Rec.TextLength := JsonInt(Item, 'textLength', 0, 0, High(Integer));
-      Rec.PlaceExcerpt := JsonStr(Item, 'placeExcerpt', '');
-      Rec.Encoding := JsonStr(Item, 'encoding', 'auto');
-      Rec.LastRead := ParseStamp(JsonStr(Item, 'lastRead', ''));
-      Rec.TocPattern := JsonStr(Item, 'tocPattern', '');
+      // the place and the details each follow the file unless this run changed them
+      if not Rec.PlaceTouched then
+      begin
+        Rec.Position := JsonInt(Item, 'position', 0, 0, High(Integer));
+        Rec.TextLength := JsonInt(Item, 'textLength', 0, 0, High(Integer));
+        Rec.PlaceExcerpt := JsonStr(Item, 'placeExcerpt', '');
+      end;
+      if not Rec.DetailsTouched then
+      begin
+        Rec.Path := JsonStr(Item, 'path', '');
+        Rec.Title := JsonStr(Item, 'title', '');
+        Rec.Encoding := JsonStr(Item, 'encoding', 'auto');
+        Rec.LastRead := ParseStamp(JsonStr(Item, 'lastRead', ''));
+        Rec.TocPattern := JsonStr(Item, 'tocPattern', '');
+      end;
     end;
   finally
     Root.Free;
@@ -579,7 +601,8 @@ begin
         if Rebuilt or (FBooks[I] = FReading) then
         begin
           // not removed elsewhere (a rebuild), or open in this copy: kept and written back
-          FBooks[I].Touched := True;
+          FBooks[I].PlaceTouched := True;
+          FBooks[I].DetailsTouched := True;
           FDirty := True;
         end
         else
@@ -652,7 +675,7 @@ begin
     begin
       MarkRemoved(Result.Fingerprint);   // the file's record under the old fingerprint goes
       Result.Fingerprint := Fp;
-      Result.Touched := True;
+      Result.DetailsTouched := True;
     end;
   end;
   if Result = nil then
@@ -662,29 +685,31 @@ begin
     Result.Encoding := 'auto';
     Add(Result);
     ACreated := True;
-    Result.Touched := True;
+    Result.DetailsTouched := True;
   end;
   Unremove(Fp);
-  // only a real change marks the record: an unchanged one keeps following the file
+  // only a real change marks the details: unchanged ones keep following the file; the
+  // place is SetPlace's alone
   if Result.Path <> APath then
   begin
     Result.Path := APath;
-    Result.Touched := True;
+    Result.DetailsTouched := True;
   end;
   if Result.Title <> TitleOf(APath) then
   begin
     Result.Title := TitleOf(APath);
-    Result.Touched := True;
+    Result.DetailsTouched := True;
   end;
   if Result.LastRead <> ANow then
   begin
     Result.LastRead := ANow;
-    Result.Touched := True;
+    Result.DetailsTouched := True;
   end;
   if Result.Touched then
     FDirty := True;
 end;
 
+{ Marks the place changed, not the details. }
 procedure TLibrary.SetPlace(ABook: TBookRecord; APos, ATextLength: Integer;
   const AExcerpt: string);
 begin
@@ -694,16 +719,17 @@ begin
   ABook.Position := APos;
   ABook.TextLength := ATextLength;
   ABook.PlaceExcerpt := AExcerpt;
-  ABook.Touched := True;
+  ABook.PlaceTouched := True;
   FDirty := True;
 end;
 
+{ Marks the details changed, not the place. }
 procedure TLibrary.SetTocPattern(ABook: TBookRecord; const APattern: string);
 begin
   if ABook.TocPattern = APattern then
     Exit;
   ABook.TocPattern := APattern;
-  ABook.Touched := True;
+  ABook.DetailsTouched := True;
   FDirty := True;
 end;
 
@@ -743,8 +769,8 @@ var
   Entry: TBookRecord.TMarkEntry;
 begin
   for I := 0 to High(ABook.Marks) do
-    if ScalePosition(ABook.Marks[I].Mark.Position, ABook.Marks[I].Mark.TextLength,
-      ATextLength) = APos then
+    if (ABook.Marks[I].Mark.TextLength = ATextLength) and
+      (ABook.Marks[I].Mark.Position = APos) then
       Exit('');
   repeat
     Result := NewMarkId;
@@ -795,12 +821,13 @@ begin
   Result := True;
 end;
 
+{ Marks the details changed, not the place. }
 procedure TLibrary.SetEncoding(ABook: TBookRecord; const AEncoding: string);
 begin
   if ABook.Encoding = AEncoding then
     Exit;
   ABook.Encoding := AEncoding;
-  ABook.Touched := True;
+  ABook.DetailsTouched := True;
   FDirty := True;
 end;
 
@@ -924,7 +951,8 @@ begin
   for I := 0 to High(FBooks) do
   begin
     Rec := FBooks[I];
-    Rec.Touched := False;
+    Rec.PlaceTouched := False;
+    Rec.DetailsTouched := False;
     Rec.ReadBase := Rec.ReadSeconds;
     Rec.ReadPending := 0;
     for K := 0 to High(Rec.Marks) do

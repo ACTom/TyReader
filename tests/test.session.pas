@@ -55,6 +55,7 @@ type
     procedure TocPatternIsRememberedPerBook;
     procedure AppendedTextKeepsThePlaceAndBookmarks;
     procedure AppendedTextAddsNoDuplicateBookmark;
+    procedure AppendedTextAllowsABookmarkAtTheScaledPlace;
     procedure PlaceNearTheOldEndSurvivesAppending;
     procedure ChangedTextScalesThePlace;
     procedure BookmarkExcerptIsTheTextThere;
@@ -735,6 +736,21 @@ begin
   AssertTrue(S.Open(FLong, T2, Err));
   AssertEquals('one is already there', '', S.AddBookmark(3000, T2));
   AssertEquals(1, Length(S.Bookmarks));
+end;
+
+{ Ruling R5a: a bookmark relocated by its excerpt leaves no phantom at its scaled place. }
+procedure TSessionTest.AppendedTextAllowsABookmarkAtTheScaledPlace;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.AddBookmark(3000, T1) <> '');
+  S.Close;
+  AppendFile(FLong, Filler('v', cLongChars));
+  AssertTrue(S.Open(FLong, T2, Err));
+  AssertEquals('where it was', 3000, S.Bookmarks[0].Position);
+  AssertTrue('the scaled place is free', S.AddBookmark(6000, T2) <> '');
+  AssertEquals(2, Length(S.Bookmarks));
+  AssertEquals('the bookmark''s own place is not', '', S.AddBookmark(3000, T2));
+  AssertEquals(2, Length(S.Bookmarks));
 end;
 
 { The text at the place ran to the old end: its excerpt is shorter than the limit. }

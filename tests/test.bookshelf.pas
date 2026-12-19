@@ -66,7 +66,7 @@ type
     procedure RebuildAfterAnIdlessReadIsStillSeen;
     procedure BookmarksRoundTrip;
     procedure DuplicateBookmarkIsRefused;
-    procedure DuplicateIsFoundAcrossLengths;
+    procedure DuplicateCheckIsPerText;
     procedure RenameAndRemoveBookmark;
     procedure BookmarkChangesDoNotTouchThePlace;
     procedure BookmarksFromTwoCopiesMerge;
@@ -82,6 +82,9 @@ type
     procedure TwoCopiesAddTheirReadingTime;
     procedure ReadingTimeDoesNotTouchThePlace;
     procedure ReadingTimeSurvivesAFailedSave;
+    procedure SetTocPatternKeepsAnotherCopysPlace;
+    procedure SetEncodingKeepsAnotherCopysPlace;
+    procedure PlaceChangeKeepsAnotherCopysEncoding;
   end;
 
 implementation
@@ -1011,15 +1014,17 @@ begin
   AssertEquals(1, Length(L.Bookmarks(B)));
 end;
 
-procedure TLibraryTest.DuplicateIsFoundAcrossLengths;
+{ Ruling R5a: the library compares only bookmarks stored in a text of the same length. Where
+  a bookmark of another text lies now is the session's to judge (it relocates by excerpt). }
+procedure TLibraryTest.DuplicateCheckIsPerText;
 var
   B: TBookRecord;
 begin
   B := L.OpenBook(FA, T1);
   AssertTrue(L.AddBookmark(B, 100, 1000, 'x', T1) <> '');
-  AssertEquals('the same place in a longer text', '', L.AddBookmark(B, 200, 2000, 'x', T2));
+  AssertEquals('the same place in the same text', '', L.AddBookmark(B, 100, 1000, 'x', T2));
   AssertEquals(1, Length(L.Bookmarks(B)));
-  AssertTrue('a place next to it', L.AddBookmark(B, 201, 2000, 'y', T2) <> '');
+  AssertTrue('the scaled place in a longer text', L.AddBookmark(B, 200, 2000, 'y', T2) <> '');
   AssertEquals(2, Length(L.Bookmarks(B)));
 end;
 
@@ -1120,6 +1125,7 @@ var
 begin
   A := L.OpenBook(FA, T1);
   L.Reading := A;
+  L.SetPlace(A, 400, 1000, '');
   Id := L.AddBookmark(A, 100, 1000, 'x', T1);
   L.Save;
   L2 := Reload;
@@ -1127,14 +1133,16 @@ begin
   L2.Save;
   L.Reload;
   AssertEquals('kept with the book', Id, MarkIds(L, 'a'));
-  L2.OpenBook(FA, T2);   // a new record, without the bookmark
+  L2.OpenBook(FA, T2);   // a new record, without the bookmark, at place 0
   L2.Save;
   L.Reload;
   AssertEquals('not dropped by the new record', Id, MarkIds(L, 'a'));
+  AssertEquals('the kept record''s place too', 400, A.Position);
   L.Save;
   L3 := Reload;
   try
     AssertEquals('written back', Id, MarkIds(L3, 'a'));
+    AssertEquals(400, PositionIn(L3, 'a'));
   finally
     L3.Free;
   end;
@@ -1410,6 +1418,79 @@ begin
   AssertFalse('saved', L.Dirty);
   L2 := Reload;
   AssertEquals('written once', 30, Titled(L2, 'a').ReadSeconds);
+end;
+
+{ Ruling R5b: the place (position, text length, excerpt) and the book's other details merge
+  separately, so changing a detail never writes this copy's old place. }
+procedure TLibraryTest.SetTocPatternKeepsAnotherCopysPlace;
+var
+  A: TBookRecord;
+  L3: TLibrary;
+begin
+  A := L.OpenBook(FA, T1);
+  L.SetPlace(A, 100, 20000, 'here');
+  L.Save;
+  L2 := Reload;
+  L2.SetPlace(Titled(L2, 'a'), 5000, 20000, 'there');
+  L2.Save;
+  L.SetTocPattern(A, '^w');
+  L.Save;
+  L3 := Reload;
+  try
+    AssertEquals('the other copy''s place', 5000, PositionIn(L3, 'a'));
+    AssertEquals('and its excerpt', 'there', Titled(L3, 'a').PlaceExcerpt);
+    AssertEquals('this copy''s rule', '^w', Titled(L3, 'a').TocPattern);
+  finally
+    L3.Free;
+  end;
+  AssertEquals('this copy''s record follows the file', 5000, A.Position);
+end;
+
+procedure TLibraryTest.SetEncodingKeepsAnotherCopysPlace;
+var
+  A: TBookRecord;
+  L3: TLibrary;
+begin
+  A := L.OpenBook(FA, T1);
+  L.SetPlace(A, 100, 20000, '');
+  L.Save;
+  L2 := Reload;
+  L2.SetPlace(Titled(L2, 'a'), 5000, 20000, '');
+  L2.Save;
+  L.SetEncoding(A, 'gbk');
+  L.Save;
+  L3 := Reload;
+  try
+    AssertEquals('the other copy''s place', 5000, PositionIn(L3, 'a'));
+    AssertEquals('this copy''s encoding', 'gbk', Titled(L3, 'a').Encoding);
+  finally
+    L3.Free;
+  end;
+  AssertEquals('this copy''s record follows the file', 5000, A.Position);
+end;
+
+procedure TLibraryTest.PlaceChangeKeepsAnotherCopysEncoding;
+var
+  A: TBookRecord;
+  L3: TLibrary;
+begin
+  A := L.OpenBook(FA, T1);
+  L.Save;
+  L2 := Reload;
+  L2.SetEncoding(Titled(L2, 'a'), 'gbk');
+  L2.SetTocPattern(Titled(L2, 'a'), '^Part');
+  L2.Save;
+  L.SetPlace(A, 700, 20000, '');
+  L.Save;
+  L3 := Reload;
+  try
+    AssertEquals('this copy''s place', 700, PositionIn(L3, 'a'));
+    AssertEquals('the other copy''s encoding', 'gbk', Titled(L3, 'a').Encoding);
+    AssertEquals('and rule', '^Part', Titled(L3, 'a').TocPattern);
+  finally
+    L3.Free;
+  end;
+  AssertEquals('this copy''s record follows the file', 'gbk', A.Encoding);
 end;
 
 initialization
