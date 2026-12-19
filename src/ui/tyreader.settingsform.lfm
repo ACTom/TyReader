@@ -1,12 +1,12 @@
 object SettingsForm: TSettingsForm
   Left = 0
   Top = 0
-  Width = 496
-  Height = 400
+  Width = 560
+  Height = 500
   BorderStyle = bsDialog
   Caption = '设置'
-  ClientWidth = 496
-  ClientHeight = 400
+  ClientWidth = 560
+  ClientHeight = 500
   Position = poOwnerFormCenter
   StyleClass = 'dialog'
   TitleBar = WindowBar
@@ -16,7 +16,7 @@ object SettingsForm: TSettingsForm
   object WindowBar: TTyTitleBar
     Left = 0
     Top = 0
-    Width = 496
+    Width = 560
     Height = 32
     Align = alTop
     TabOrder = 0
@@ -24,8 +24,8 @@ object SettingsForm: TSettingsForm
   object Pages: TTyPageControl
     Left = 16
     Top = 44
-    Width = 464
-    Height = 296
+    Width = 528
+    Height = 396
     Align = alClient
     BorderSpacing.Left = 16
     BorderSpacing.Top = 12
@@ -48,16 +48,18 @@ object SettingsForm: TSettingsForm
       object FontButton: TTyButton
         Left = 84
         Top = 16
-        Width = 228
+        Width = 238
         Height = 28
+        TabOrder = 0
         OnClick = FontButtonClick
       end
       object FontDefaultButton: TTyButton
-        Left = 320
+        Left = 334
         Top = 16
-        Width = 80
+        Width = 96
         Height = 28
         Caption = '默认'
+        TabOrder = 1
         OnClick = FontDefaultButtonClick
       end
       object FontSizeLabel: TTyLabel
@@ -75,6 +77,7 @@ object SettingsForm: TSettingsForm
         Top = 56
         Width = 96
         Height = 28
+        TabOrder = 2
         MinValue = 6
         MaxValue = 72
         OnValueChange = ControlChanged
@@ -82,7 +85,7 @@ object SettingsForm: TSettingsForm
       object FontSizeUnit: TTyLabel
         Left = 186
         Top = 56
-        Width = 32
+        Width = 40
         Height = 28
         AutoSize = False
         Caption = '磅'
@@ -90,7 +93,7 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
       end
       object LineSpacingLabel: TTyLabel
-        Left = 236
+        Left = 266
         Top = 56
         Width = 64
         Height = 28
@@ -100,19 +103,20 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
       end
       object LineSpacingEdit: TTySpinEdit
-        Left = 304
+        Left = 334
         Top = 56
         Width = 96
         Height = 28
+        TabOrder = 3
         MinValue = 100
         MaxValue = 300
         Increment = 10
         OnValueChange = ControlChanged
       end
       object LineSpacingUnit: TTyLabel
-        Left = 406
+        Left = 436
         Top = 56
-        Width = 32
+        Width = 40
         Height = 28
         AutoSize = False
         Caption = '%'
@@ -134,6 +138,7 @@ object SettingsForm: TSettingsForm
         Top = 96
         Width = 96
         Height = 28
+        TabOrder = 4
         MinValue = 0
         MaxValue = 60
         OnValueChange = ControlChanged
@@ -141,7 +146,7 @@ object SettingsForm: TSettingsForm
       object ParaSpacingUnit: TTyLabel
         Left = 186
         Top = 96
-        Width = 32
+        Width = 40
         Height = 28
         AutoSize = False
         Caption = '像素'
@@ -149,7 +154,7 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
       end
       object IndentLabel: TTyLabel
-        Left = 236
+        Left = 266
         Top = 96
         Width = 64
         Height = 28
@@ -159,27 +164,58 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
       end
       object IndentEdit: TTySpinEdit
-        Left = 304
+        Left = 334
         Top = 96
         Width = 96
         Height = 28
+        TabOrder = 5
         MinValue = 0
         MaxValue = 4
         OnValueChange = ControlChanged
       end
       object IndentUnit: TTyLabel
-        Left = 406
+        Left = 436
         Top = 96
-        Width = 32
+        Width = 40
         Height = 28
         AutoSize = False
         Caption = '字'
         StyleOverride = 'color: var(--muted);'
         ShowAccelChar = False
       end
-      object MarginLeftLabel: TTyLabel
+      object LetterSpacingLabel: TTyLabel
         Left = 16
         Top = 136
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '字距'
+        FocusControl = LetterSpacingEdit
+        ShowAccelChar = False
+      end
+      object LetterSpacingEdit: TTySpinEdit
+        Left = 84
+        Top = 136
+        Width = 96
+        Height = 28
+        TabOrder = 6
+        MinValue = 0
+        MaxValue = 10
+        OnValueChange = ControlChanged
+      end
+      object LetterSpacingUnit: TTyLabel
+        Left = 186
+        Top = 136
+        Width = 40
+        Height = 28
+        AutoSize = False
+        Caption = '像素'
+        StyleOverride = 'color: var(--muted);'
+        ShowAccelChar = False
+      end
+      object MarginLeftLabel: TTyLabel
+        Left = 16
+        Top = 176
         Width = 64
         Height = 28
         AutoSize = False
@@ -189,17 +225,18 @@ object SettingsForm: TSettingsForm
       end
       object MarginLeftEdit: TTySpinEdit
         Left = 84
-        Top = 136
+        Top = 176
         Width = 96
         Height = 28
+        TabOrder = 7
         MinValue = 0
         MaxValue = 300
         OnValueChange = ControlChanged
       end
       object MarginLeftUnit: TTyLabel
         Left = 186
-        Top = 136
-        Width = 32
+        Top = 176
+        Width = 40
         Height = 28
         AutoSize = False
         Caption = '像素'
@@ -207,8 +244,8 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
       end
       object MarginRightLabel: TTyLabel
-        Left = 236
-        Top = 136
+        Left = 266
+        Top = 176
         Width = 64
         Height = 28
         AutoSize = False
@@ -217,18 +254,19 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
       end
       object MarginRightEdit: TTySpinEdit
-        Left = 304
-        Top = 136
+        Left = 334
+        Top = 176
         Width = 96
         Height = 28
+        TabOrder = 8
         MinValue = 0
         MaxValue = 300
         OnValueChange = ControlChanged
       end
       object MarginRightUnit: TTyLabel
-        Left = 406
-        Top = 136
-        Width = 32
+        Left = 436
+        Top = 176
+        Width = 40
         Height = 28
         AutoSize = False
         Caption = '像素'
@@ -237,7 +275,7 @@ object SettingsForm: TSettingsForm
       end
       object MarginTopLabel: TTyLabel
         Left = 16
-        Top = 176
+        Top = 216
         Width = 64
         Height = 28
         AutoSize = False
@@ -247,17 +285,18 @@ object SettingsForm: TSettingsForm
       end
       object MarginTopEdit: TTySpinEdit
         Left = 84
-        Top = 176
+        Top = 216
         Width = 96
         Height = 28
+        TabOrder = 9
         MinValue = 0
         MaxValue = 300
         OnValueChange = ControlChanged
       end
       object MarginTopUnit: TTyLabel
         Left = 186
-        Top = 176
-        Width = 32
+        Top = 216
+        Width = 40
         Height = 28
         AutoSize = False
         Caption = '像素'
@@ -265,8 +304,8 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
       end
       object MarginBottomLabel: TTyLabel
-        Left = 236
-        Top = 176
+        Left = 266
+        Top = 216
         Width = 64
         Height = 28
         AutoSize = False
@@ -275,31 +314,412 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
       end
       object MarginBottomEdit: TTySpinEdit
-        Left = 304
-        Top = 176
+        Left = 334
+        Top = 216
         Width = 96
         Height = 28
+        TabOrder = 10
         MinValue = 0
         MaxValue = 300
         OnValueChange = ControlChanged
       end
       object MarginBottomUnit: TTyLabel
-        Left = 406
-        Top = 176
-        Width = 32
+        Left = 436
+        Top = 216
+        Width = 40
         Height = 28
         AutoSize = False
         Caption = '像素'
         StyleOverride = 'color: var(--muted);'
         ShowAccelChar = False
       end
-      object ScrollBarCheck: TTyCheckBox
+    end
+    object SchemePage: TTyTabSheet
+      Caption = '配色'
+      object SchemeLabel: TTyLabel
+        Left = 16
+        Top = 16
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '配色'
+        FocusControl = SchemeCombo
+        ShowAccelChar = False
+      end
+      object SchemeCombo: TTyComboBox
+        Left = 84
+        Top = 16
+        Width = 200
+        Height = 28
+        TabOrder = 0
+        OnChange = ControlChanged
+      end
+      object BackColorLabel: TTyLabel
+        Left = 16
+        Top = 56
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '背景色'
+        FocusControl = BackColorButton
+        ShowAccelChar = False
+      end
+      object BackColorButton: TTyColorButton
+        Left = 84
+        Top = 56
+        Width = 140
+        Height = 28
+        TabOrder = 1
+        ShowText = True
+        DialogCaption = '背景色'
+        OnColorChange = ControlChanged
+      end
+      object TextColorLabel: TTyLabel
+        Left = 266
+        Top = 56
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '文字色'
+        FocusControl = TextColorButton
+        ShowAccelChar = False
+      end
+      object TextColorButton: TTyColorButton
+        Left = 334
+        Top = 56
+        Width = 140
+        Height = 28
+        TabOrder = 2
+        ShowText = True
+        DialogCaption = '文字色'
+        OnColorChange = ControlChanged
+      end
+      object ImageLabel: TTyLabel
+        Left = 16
+        Top = 96
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '背景图'
+        FocusControl = ImageButton
+        ShowAccelChar = False
+      end
+      object ImageButton: TTyButton
+        Left = 84
+        Top = 96
+        Width = 116
+        Height = 28
+        Caption = '选择图片…'
+        TabOrder = 3
+        OnClick = ImageButtonClick
+      end
+      object ImageClearButton: TTyButton
+        Left = 208
+        Top = 96
+        Width = 96
+        Height = 28
+        Caption = '不用图片'
+        TabOrder = 4
+        OnClick = ImageClearButtonClick
+      end
+      object ImagePathLabel: TTyLabel
+        Left = 84
+        Top = 132
+        Width = 412
+        Height = 24
+        AutoSize = False
+        EllipsisPosition = tepPathEllipsis
+        ShowAccelChar = False
+        ShowHint = True
+        StyleOverride = 'color: var(--muted);'
+      end
+      object ImageModeLabel: TTyLabel
+        Left = 16
+        Top = 168
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '图片摆放'
+        FocusControl = ImageModeCombo
+        ShowAccelChar = False
+      end
+      object ImageModeCombo: TTyComboBox
+        Left = 84
+        Top = 168
+        Width = 140
+        Height = 28
+        TabOrder = 5
+        OnChange = ControlChanged
+      end
+      object PreviewLabel: TTyLabel
+        Left = 16
+        Top = 216
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '预览'
+        ShowAccelChar = False
+      end
+      object Preview: TTyPanel
         Left = 84
         Top = 216
-        Width = 240
+        Width = 412
+        Height = 72
+        TabOrder = 6
+        TabStop = False
+      end
+    end
+    object TurningPage: TTyTabSheet
+      Caption = '翻页'
+      object WheelLinesLabel: TTyLabel
+        Left = 16
+        Top = 16
+        Width = 64
         Height = 28
-        Caption = '显示右侧滚动条'
+        AutoSize = False
+        Caption = '滚轮滚动'
+        FocusControl = WheelLinesEdit
+        ShowAccelChar = False
+      end
+      object WheelLinesEdit: TTySpinEdit
+        Left = 84
+        Top = 16
+        Width = 96
+        Height = 28
+        TabOrder = 0
+        MinValue = 1
+        MaxValue = 10
+        OnValueChange = ControlChanged
+      end
+      object WheelLinesUnit: TTyLabel
+        Left = 186
+        Top = 16
+        Width = 40
+        Height = 28
+        AutoSize = False
+        Caption = '行'
+        StyleOverride = 'color: var(--muted);'
+        ShowAccelChar = False
+      end
+      object ClickToTurnCheck: TTyCheckBox
+        Left = 84
+        Top = 56
+        Width = 360
+        Height = 28
+        Caption = '点击翻页（左边三分之一向前）'
+        TabOrder = 1
         OnChange = ControlChanged
+      end
+      object ScrollBarLabel: TTyLabel
+        Left = 16
+        Top = 96
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '滚动条'
+        FocusControl = ScrollBarCombo
+        ShowAccelChar = False
+      end
+      object ScrollBarCombo: TTyComboBox
+        Left = 84
+        Top = 96
+        Width = 140
+        Height = 28
+        TabOrder = 2
+        OnChange = ControlChanged
+      end
+      object AutoModeLabel: TTyLabel
+        Left = 16
+        Top = 136
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '自动翻页'
+        FocusControl = AutoModeCombo
+        ShowAccelChar = False
+      end
+      object AutoModeCombo: TTyComboBox
+        Left = 84
+        Top = 136
+        Width = 140
+        Height = 28
+        TabOrder = 3
+        OnChange = ControlChanged
+      end
+      object AutoLineLabel: TTyLabel
+        Left = 16
+        Top = 176
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '每行'
+        FocusControl = AutoLineEdit
+        ShowAccelChar = False
+      end
+      object AutoLineEdit: TTySpinEdit
+        Left = 84
+        Top = 176
+        Width = 96
+        Height = 28
+        TabOrder = 4
+        MinValue = 1
+        MaxValue = 60
+        OnValueChange = ControlChanged
+      end
+      object AutoLineUnit: TTyLabel
+        Left = 186
+        Top = 176
+        Width = 40
+        Height = 28
+        AutoSize = False
+        Caption = '秒'
+        StyleOverride = 'color: var(--muted);'
+        ShowAccelChar = False
+      end
+      object AutoPageLabel: TTyLabel
+        Left = 266
+        Top = 176
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '每页'
+        FocusControl = AutoPageEdit
+        ShowAccelChar = False
+      end
+      object AutoPageEdit: TTySpinEdit
+        Left = 334
+        Top = 176
+        Width = 96
+        Height = 28
+        TabOrder = 5
+        MinValue = 5
+        MaxValue = 600
+        OnValueChange = ControlChanged
+      end
+      object AutoPageUnit: TTyLabel
+        Left = 436
+        Top = 176
+        Width = 40
+        Height = 28
+        AutoSize = False
+        Caption = '秒'
+        StyleOverride = 'color: var(--muted);'
+        ShowAccelChar = False
+      end
+      object AutoSpeedLabel: TTyLabel
+        Left = 16
+        Top = 216
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '滚动速度'
+        FocusControl = AutoSpeedTrack
+        ShowAccelChar = False
+      end
+      object AutoSpeedTrack: TTyTrackBar
+        Left = 84
+        Top = 216
+        Width = 238
+        Height = 28
+        TabOrder = 6
+        Min = 1
+        Max = 60
+        Position = 10
+        Frequency = 0
+        OnChange = ControlChanged
+      end
+      object AutoSpeedValue: TTyLabel
+        Left = 334
+        Top = 216
+        Width = 120
+        Height = 28
+        AutoSize = False
+        StyleOverride = 'color: var(--muted);'
+        ShowAccelChar = False
+      end
+    end
+    object ShortcutsPage: TTyTabSheet
+      Caption = '快捷键'
+      object ShortcutList: TTyListView
+        Left = 16
+        Top = 16
+        Width = 496
+        Height = 176
+        TabOrder = 0
+        AutoSort = False
+        Header.Columns = <
+          item
+            Text = '命令'
+            Width = 180
+          end
+          item
+            Text = '快捷键'
+            Width = 290
+          end>
+        OnSelectItem = ShortcutListSelectItem
+      end
+      object ShortcutKeys: TTyListBox
+        Left = 16
+        Top = 204
+        Width = 200
+        Height = 100
+        TabOrder = 1
+        OnSelectionChange = ShortcutKeysSelectionChange
+      end
+      object HotKeyEdit: TTyHotKey
+        Left = 228
+        Top = 204
+        Width = 180
+        Height = 28
+        TabOrder = 2
+        InvalidKeys = []
+        OnChange = HotKeyEditChange
+      end
+      object AddKeyButton: TTyButton
+        Left = 416
+        Top = 204
+        Width = 96
+        Height = 28
+        Caption = '添加'
+        TabOrder = 3
+        OnClick = AddKeyButtonClick
+      end
+      object RemoveKeyButton: TTyButton
+        Left = 228
+        Top = 240
+        Width = 136
+        Height = 28
+        Caption = '删除这个键'
+        TabOrder = 4
+        OnClick = RemoveKeyButtonClick
+      end
+      object ResetCommandButton: TTyButton
+        Left = 372
+        Top = 240
+        Width = 140
+        Height = 28
+        Caption = '恢复这一项'
+        TabOrder = 5
+        OnClick = ResetCommandButtonClick
+      end
+      object ResetAllKeysButton: TTyButton
+        Left = 228
+        Top = 276
+        Width = 136
+        Height = 28
+        Caption = '全部恢复默认'
+        TabOrder = 6
+        OnClick = ResetAllKeysButtonClick
+      end
+      object ShortcutHelp: TTyLabel
+        Left = 16
+        Top = 316
+        Width = 496
+        Height = 40
+        AutoSize = False
+        WordWrap = True
+        ShowAccelChar = False
+        StyleOverride = 'color: var(--muted);'
       end
     end
     object GeneralPage: TTyTabSheet
@@ -320,6 +740,7 @@ object SettingsForm: TSettingsForm
         Width = 200
         Height = 28
         DropDownCount = 12
+        TabOrder = 0
         OnChange = ControlChanged
       end
       object ModeLabel: TTyLabel
@@ -341,50 +762,23 @@ object SettingsForm: TSettingsForm
           '浅色'
           '深色'
         )
+        TabOrder = 1
         OnChange = ControlChanged
-      end
-      object WheelLinesLabel: TTyLabel
-        Left = 16
-        Top = 96
-        Width = 64
-        Height = 28
-        AutoSize = False
-        Caption = '滚轮滚动'
-        FocusControl = WheelLinesEdit
-        ShowAccelChar = False
-      end
-      object WheelLinesEdit: TTySpinEdit
-        Left = 84
-        Top = 96
-        Width = 96
-        Height = 28
-        MinValue = 1
-        MaxValue = 10
-        OnValueChange = ControlChanged
-      end
-      object WheelLinesUnit: TTyLabel
-        Left = 186
-        Top = 96
-        Width = 32
-        Height = 28
-        AutoSize = False
-        Caption = '行'
-        StyleOverride = 'color: var(--muted);'
-        ShowAccelChar = False
       end
       object RestoreCheck: TTyCheckBox
         Left = 84
-        Top = 136
+        Top = 96
         Width = 240
         Height = 28
         Caption = '启动时继续上次阅读'
+        TabOrder = 2
         OnChange = ControlChanged
       end
     end
   end
   object DefaultsButton: TTyButton
     Left = 16
-    Top = 354
+    Top = 454
     Width = 96
     Height = 30
     Anchors = [akLeft, akBottom]
@@ -393,8 +787,8 @@ object SettingsForm: TSettingsForm
     OnClick = DefaultsButtonClick
   end
   object CloseButton: TTyButton
-    Left = 384
-    Top = 354
+    Left = 448
+    Top = 454
     Width = 96
     Height = 30
     Anchors = [akRight, akBottom]
@@ -408,6 +802,18 @@ object SettingsForm: TSettingsForm
     Caption = '阅读字体'
     Options = []
     Left = 200
-    Top = 380
+    Top = 456
+  end
+  object PictureDlg: TTyOpenPictureDialog
+    Options = [ofFileMustExist, ofEnableSizing]
+    Left = 240
+    Top = 456
+  end
+  object SaveTimer: TTimer
+    Enabled = False
+    Interval = 500
+    OnTimer = SaveTimerTimer
+    Left = 280
+    Top = 456
   end
 end

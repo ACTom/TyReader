@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, fpjson,
-  tyreader.jsonfile, tyreader.bookshelf;
+  tyreader.jsonfile, tyreader.bookshelf, test.support;
 
 type
   TLibraryTest = class(TTestCase)
@@ -36,8 +36,6 @@ type
     procedure EditedFileIsAdoptedByPath;
     procedure UnreadableFileGivesNil;
     procedure PersistsAcrossInstances;
-    procedure RestoredPositionScales;
-    procedure CorruptRecordDoesNotBreakRestore;
     procedure ScalePositionClampsBeforeNarrowing;
     procedure RecentIsNewestFirst;
     procedure RemoveForgets;
@@ -87,6 +85,14 @@ type
     procedure SetTocPatternKeepsAnotherCopysPlace;
     procedure SetEncodingKeepsAnotherCopysPlace;
     procedure PlaceChangeKeepsAnotherCopysEncoding;
+    procedure SaveWaitsForTheLock;
+    procedure SaveSkipsWhenLocked;
+    procedure SaveWaitsAsLongAsAsked;
+    procedure UnreadableFileCountsAsSkipped;
+    procedure SkippedSaveKeepsBookmarkMarks;
+    procedure FailedWriteKeepsBookmarkMarks;
+    procedure UncreatableLockFailsTheSaveAtOnce;
+    procedure ReadOnlyLockFileFailsTheSaveAtOnce;
   end;
 
 implementation
@@ -309,11 +315,13 @@ begin
   AssertTrue(B2.Fingerprint <> OldFp);
   AssertEquals('position kept for scaling', 10, B2.Position);
   AssertEquals(17, B2.TextLength);
-  AssertEquals(20, L.RestoredPosition(B2, 34));
   L.Save;
   L2 := Reload;
   AssertEquals('the old fingerprint is gone from the file', 1, L2.Count);
   AssertEquals(B2.Fingerprint, L2.Recent(1)[0].Fingerprint);
+  // phase-2 T5: the place the record carried over reaches the file with it
+  AssertEquals('the place is in the file', 10, L2.Recent(1)[0].Position);
+  AssertEquals('in the text it was stored in', 17, L2.Recent(1)[0].TextLength);
 end;
 
 procedure TLibraryTest.UnreadableFileGivesNil;
@@ -334,37 +342,11 @@ begin
   AssertEquals(500, L2.Recent(1)[0].TextLength);
 end;
 
-procedure TLibraryTest.RestoredPositionScales;
-var
-  B: TBookRecord;
-begin
-  B := L.OpenBook(FA, T1);
-  B.Position := 500;  B.TextLength := 1000;
-  AssertEquals(500, L.RestoredPosition(B, 1000));
-  AssertEquals(1000, L.RestoredPosition(B, 2000));
-  AssertEquals(250, L.RestoredPosition(B, 500));
-  B.TextLength := 0;
-  AssertEquals(0, L.RestoredPosition(B, 300));
-  B.Position := 900;  B.TextLength := 900;
-  AssertEquals(900, L.RestoredPosition(B, 900));
-  B.Position := 5000;  B.TextLength := 5000;
-  AssertEquals(100, L.RestoredPosition(B, 100));
-end;
-
-procedure TLibraryTest.CorruptRecordDoesNotBreakRestore;
-var
-  B: TBookRecord;
-begin
-  B := L.OpenBook(FA, T1);
-  B.Position := 5000;  B.TextLength := 10;
-  AssertEquals(20000000, L.RestoredPosition(B, 20000000));
-  // 500 * 8589935 wraps to a small positive Integer when narrowed too early
-  AssertEquals(8589935, L.RestoredPosition(B, 8589935));
-end;
-
 procedure TLibraryTest.ScalePositionClampsBeforeNarrowing;
 begin
   AssertEquals(20000000, ScalePosition(5000, 10, 20000000));
+  // 500 * 8589935 wraps to a small positive Integer when narrowed too early
+  AssertEquals(8589935, ScalePosition(5000, 10, 8589935));
   AssertEquals(2000000000, ScalePosition(2000000000, 1, 2000000000));
   AssertEquals(0, ScalePosition(-5, 100, 200));
   AssertEquals(0, ScalePosition(50, 100, 0));
@@ -808,6 +790,7 @@ begin
   L.Save;
   AssertTrue('the file is untouched', Before = FileText(FLibFile));
   AssertTrue('the change is kept', L.Dirty);
+  AssertEquals('not a skipped save', 0, L.SkippedSaves);
   L2.Save;
   AssertTrue('seen by the read in Save', L2.NewerFormat);
   AssertTrue('still untouched', Before = FileText(FLibFile));
@@ -1553,6 +1536,241 @@ begin
     L3.Free;
   end;
   AssertEquals('this copy''s record follows the file', 'gbk', A.Encoding);
+end;
+
+{ Another copy is saving: this one waits for it to end, then writes. }
+procedure TLibraryTest.SaveWaitsForTheLock;
+var
+  Lock: TFileLock;
+  Releaser: TLockReleaser;
+  Start, Took: QWord;
+begin
+  L.SetPlace(L.OpenBook(FA, T1), 42, 1000, '');
+  AssertTrue('the other copy has the lock', TFileLock.Acquire(FLibFile, 100, Lock));
+  Releaser := TLockReleaser.Create(Lock, 300);
+  try
+    Start := GetTickCount64;
+    L.Save;
+    Took := GetTickCount64 - Start;
+  finally
+    Releaser.WaitFor;
+    Releaser.Free;
+  end;
+  AssertTrue('waited (' + IntToStr(Took) + ' ms)', Took >= 200);
+  AssertFalse('written', L.Dirty);
+  AssertEquals('not skipped', 0, L.SkippedSaves);
+  L2 := Reload;
+  AssertEquals(42, PositionIn(L2, 'a'));
+end;
+
+{ Another copy holds the lock past the wait: nothing is written, the change waits for a
+  later save, and the skips are counted until a save writes. }
+procedure TLibraryTest.SaveSkipsWhenLocked;
+var
+  Lock: TFileLock;
+  Before: RawByteString;
+begin
+  L.SetPlace(L.OpenBook(FA, T1), 5, 1000, '');
+  L.Save;
+  L.SetPlace(Titled(L, 'a'), 9, 1000, '');
+  Before := FileText(FLibFile);
+  AssertTrue('the other copy has the lock', TFileLock.Acquire(FLibFile, 100, Lock));
+  try
+    L.Save;
+    AssertTrue('nothing written', Before = FileText(FLibFile));
+    AssertTrue('the change is kept', L.Dirty);
+    AssertEquals('skipped once', 1, L.SkippedSaves);
+    L.Save;
+    AssertEquals('twice in a row', 2, L.SkippedSaves);
+  finally
+    Lock.Free;
+  end;
+  L.Save;
+  AssertFalse('written', L.Dirty);
+  AssertEquals('a save that writes ends the run', 0, L.SkippedSaves);
+  L2 := Reload;
+  AssertEquals(9, PositionIn(L2, 'a'));
+end;
+
+{ Final review Minor 3: the wait is the caller's. Asked for none, a save gives up at once,
+  where the default waits LibrarySaveWaitMs (a longer wait: the main window's close,
+  TMainFormTest.CloseWaitsLongerForTheLibrary). }
+procedure TLibraryTest.SaveWaitsAsLongAsAsked;
+var
+  Lock: TFileLock;
+  Start, Took: QWord;
+begin
+  L.SetPlace(L.OpenBook(FA, T1), 42, 1000, '');
+  AssertTrue('the other copy has the lock', TFileLock.Acquire(FLibFile, 100, Lock));
+  try
+    Start := GetTickCount64;
+    L.Save(0);
+    Took := GetTickCount64 - Start;
+  finally
+    Lock.Free;
+  end;
+  AssertTrue('no wait: given up at once (' + IntToStr(Took) + ' ms)', Took < 500);
+  AssertTrue('the change is kept', L.Dirty);
+  AssertEquals('skipped', 1, L.SkippedSaves);
+  L.Save(0);
+  AssertFalse('free: written without a wait', L.Dirty);
+  L2 := Reload;
+  AssertEquals(42, PositionIn(L2, 'a'));
+end;
+
+procedure TLibraryTest.UnreadableFileCountsAsSkipped;
+var
+  Hold: TFileStream;
+begin
+  L.SetPlace(L.OpenBook(FA, T1), 5, 1000, '');
+  L.Save;
+  L.SetPlace(Titled(L, 'a'), 9, 1000, '');
+  Hold := TFileStream.Create(FLibFile, fmOpenReadWrite or fmShareExclusive);
+  try
+    if not LockIsEnforced(FLibFile) then
+      Exit;   // nothing to test where the platform does not enforce the hold
+    L.Save;
+    AssertTrue('the change is kept', L.Dirty);
+    AssertEquals('skipped', 1, L.SkippedSaves);
+  finally
+    Hold.Free;
+  end;
+  L.Save;
+  AssertFalse('written', L.Dirty);
+  AssertEquals(0, L.SkippedSaves);
+end;
+
+{ Triage T2: a bookmark added before a skipped save is still this run's change after it, so
+  neither a read nor another copy's save in between takes it for one removed elsewhere. }
+procedure TLibraryTest.SkippedSaveKeepsBookmarkMarks;
+var
+  A: TBookRecord;
+  Lock: TFileLock;
+  Id: string;
+begin
+  A := L.OpenBook(FA, T1);
+  L.Save;
+  L2 := Reload;
+  Id := L.AddBookmark(A, 100, 1000, 'here', T1);
+  AssertTrue('the other copy has the lock', TFileLock.Acquire(FLibFile, 100, Lock));
+  try
+    L.Save;
+    AssertEquals('skipped', 1, L.SkippedSaves);
+  finally
+    Lock.Free;
+  end;
+  L2.SetPlace(Titled(L2, 'a'), 7, 1000, '');   // the other copy writes meanwhile
+  L2.Save;
+  L.Reload;
+  AssertEquals('kept across a read', Id, MarkIds(L, 'a'));
+  L.Save;
+  AssertFalse('saved', L.Dirty);
+  FreeAndNil(L2);
+  L2 := Reload;
+  AssertEquals('written', Id, MarkIds(L2, 'a'));
+  AssertEquals('with the other copy''s place', 7, PositionIn(L2, 'a'));
+end;
+
+{ Triage T2, for a save that raises: the bookmark stays this run's change and goes out with
+  the next save. }
+procedure TLibraryTest.FailedWriteKeepsBookmarkMarks;
+var
+  A: TBookRecord;
+  Id: string;
+  Raised: Boolean;
+begin
+  A := L.OpenBook(FA, T1);
+  L.Save;
+  L2 := Reload;
+  Id := L.AddBookmark(A, 100, 1000, 'here', T1);
+  ForceDirectories(FLibFile + '.bak');
+  WriteFile(FLibFile + '.bak' + PathDelim + 'x.txt', 'x');
+  Raised := False;
+  try
+    L.Save;
+  except
+    on Exception do
+      Raised := True;
+  end;
+  AssertTrue('save raised', Raised);
+  AssertTrue(DeleteFile(FLibFile + '.bak' + PathDelim + 'x.txt'));
+  AssertTrue(RemoveDir(FLibFile + '.bak'));
+  L2.SetPlace(Titled(L2, 'a'), 7, 1000, '');   // the other copy writes meanwhile
+  L2.Save;
+  L.Reload;
+  AssertEquals('kept across a read', Id, MarkIds(L, 'a'));
+  L.Save;
+  AssertFalse('saved', L.Dirty);
+  FreeAndNil(L2);
+  L2 := Reload;
+  AssertEquals('written', Id, MarkIds(L2, 'a'));
+  AssertEquals('with the other copy''s place', 7, PositionIn(L2, 'a'));
+end;
+
+{ A data folder where nothing can be created (here a file stands where its folder should
+  be): nobody holds the lock, so the save fails at once with the reason, as a write that
+  fails does, instead of waiting for it and counting a skip. }
+procedure TLibraryTest.UncreatableLockFailsTheSaveAtOnce;
+var
+  Lib: TLibrary;
+  Raised: Boolean;
+  Start, Took: QWord;
+begin
+  WriteFile(FDir + 'afile', 'x');
+  Lib := TLibrary.Create(FDir + 'afile' + PathDelim + 'library.json');
+  try
+    Lib.OpenBook(FA, T1);
+    AssertTrue('a change to save', Lib.Dirty);
+    Raised := False;
+    Start := GetTickCount64;
+    try
+      Lib.Save;
+    except
+      on Exception do
+        Raised := True;
+    end;
+    Took := GetTickCount64 - Start;
+    AssertTrue('raised', Raised);
+    AssertTrue('at once (' + IntToStr(Took) + ' ms)', Took < 500);
+    AssertTrue('the change is kept', Lib.Dirty);
+    AssertEquals('not a skipped save', 0, Lib.SkippedSaves);
+  finally
+    Lib.Free;
+  end;
+end;
+
+{ A lock file that exists but cannot be written: no holder letting go would change that,
+  so the save fails at once too. }
+procedure TLibraryTest.ReadOnlyLockFileFailsTheSaveAtOnce;
+var
+  LockName: string;
+  Raised: Boolean;
+  Start, Took: QWord;
+begin
+  LockName := FLibFile + '.lock';
+  WriteFile(LockName, '');
+  L.OpenBook(FA, T1);
+  if FileSetAttr(LockName, faReadOnly) <> 0 then
+    Exit;   // this platform sets no such attribute: nothing to test
+  try
+    if not FileIsReadOnly(LockName) then
+      Exit;   // writable all the same: nothing to test
+    Raised := False;
+    Start := GetTickCount64;
+    try
+      L.Save;
+    except
+      on Exception do
+        Raised := True;
+    end;
+    Took := GetTickCount64 - Start;
+    AssertTrue('raised', Raised);
+    AssertTrue('at once (' + IntToStr(Took) + ' ms)', Took < 500);
+    AssertTrue('the change is kept', L.Dirty);
+    AssertEquals('not a skipped save', 0, L.SkippedSaves);
+  finally
+    FileSetAttr(LockName, faArchive);   // or the clean-up cannot delete it
+  end;
 end;
 
 initialization

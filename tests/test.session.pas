@@ -62,6 +62,8 @@ type
     procedure ChangedTextScalesThePlace;
     procedure BookmarkExcerptIsTheTextThere;
     procedure ReadingTimeAccumulates;
+    procedure RelocateScalesAPlaceWithoutAnExcerpt;
+    procedure StoredRuleThatFailsFallsBackToAutomatic;
   end;
 
 implementation
@@ -892,6 +894,52 @@ begin
   AssertEquals('kept across reopen', 3, S.ReadSeconds);
   L2 := TLibrary.Create(FLibFile);
   AssertEquals('and in the file', 3, RecordOf(L2, FLong).ReadSeconds);
+end;
+
+{ Phase-2 M13: what TLibrary.RestoredPosition's test checked, on the function the session uses. }
+procedure TSessionTest.RelocateScalesAPlaceWithoutAnExcerpt;
+
+  function Relocated(APos, AOldLength, ANewLength: Integer): Integer;
+  var
+    Doc: TTextDoc;
+  begin
+    Doc := TTextDoc.Create(UnicodeString(StringOfChar('x', ANewLength)));
+    try
+      AssertEquals(ANewLength, Doc.Length);
+      Result := RelocatePosition(Doc, APos, AOldLength, '');
+    finally
+      Doc.Free;
+    end;
+  end;
+
+begin
+  AssertEquals('the same length', 500, Relocated(500, 1000, 1000));
+  AssertEquals('twice as long', 1000, Relocated(500, 1000, 2000));
+  AssertEquals('half as long', 250, Relocated(500, 1000, 500));
+  AssertEquals('no length known', 0, Relocated(500, 0, 300));
+  AssertEquals('at the end', 900, Relocated(900, 900, 900));
+  AssertEquals('never past the end', 100, Relocated(5000, 5000, 100));
+end;
+
+{ Phase-2 T5: a rule in the library that fails -- it no longer compiles (the file was edited by
+  hand) or it makes the engine raise while matching -- leaves the book with the automatic TOC. }
+procedure TSessionTest.StoredRuleThatFailsFallsBackToAutomatic;
+var
+  Path: string;
+  B: TBookRecord;
+begin
+  Path := FDir + 'toc.txt';
+  WriteFile(Path, cTocBook);
+  B := Lib.OpenBook(Path, T1);
+  Lib.SetTocPattern(B, '(');
+  AssertTrue(S.Open(Path, T2, Err));
+  AssertEquals('the automatic chapters', 3, Length(S.Toc));
+  AssertTrue(S.Toc[2].Title = UTF8Decode('第三章 结尾'));
+  S.Close;
+  Lib.SetTocPattern(RecordOf(Lib, Path), UTF8Encode(LoopStackPattern));
+  AssertTrue(S.Open(Path, T2 + 1, Err));
+  AssertEquals('automatic again', 3, Length(S.Toc));
+  AssertTrue(S.Toc[0].Title = UTF8Decode('第一章 开始'));
 end;
 
 initialization

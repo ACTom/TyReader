@@ -4,37 +4,70 @@ unit tyreader.strings;
 
 interface
 
+uses
+  tyreader.commands;
+
 resourcestring
   rsAppTitle = 'TyReader';
   rsEndOfBook = '— 全书完 —';
+
+  // commands, as the shortcuts page lists them
+  rsCmdOpen = '打开';
+  rsCmdCloseBook = '关闭本书';
+  rsCmdToggleSidebar = '侧栏';
+  rsCmdToggleMode = '切换明暗';
+  rsCmdSettings = '设置';
+  rsCmdAddBookmark = '加书签';
+  rsCmdJump = '跳转';
+  rsCmdFind = '查找';
+  rsCmdFindNext = '查找下一个';
+  rsCmdFindPrev = '查找上一个';
+  rsCmdTocRules = '目录规则';
+  rsCmdFullScreen = '全屏';
+  rsCmdAutoTurn = '自动翻页';
+  rsCmdSaveAs = '另存为 UTF-8';
+  rsCmdExit = '退出';
+  rsCmdCopyPage = '复制当前页';
+  rsCmdNextLine = '下一行';
+  rsCmdPrevLine = '上一行';
+  rsCmdNextPage = '下一页';
+  rsCmdPrevPage = '上一页';
+  rsCmdNextParagraph = '下一段';
+  rsCmdGotoStart = '到开头';
+  rsCmdGotoEnd = '到末尾';
 
   // main window
   rsTitleWithBook = '%s · TyReader';
   rsRecentRow = '%s · %d%% · %s';
   rsRecentFileMissing = '（文件不在了）';
   rsRemoveBookConfirm = '从列表中移除“%s”？它的阅读位置和 %d 个书签都会删除，书的文件不受影响。';
-  rsRecentEmpty = '把 txt 文件拖进来，或按 Ctrl+O 打开';
+  rsRecentEmpty = '把 txt 文件拖进来，或按 %s 打开';   // %s: the open command's shortcut
+  rsRecentEmptyNoKey = '把 txt 文件拖进来，或点标题栏上的打开按钮';
   rsLibraryCount = '书库里有 %d 本书';
   rsOpenDialogTitle = '打开书籍';
-  rsHintOpen = '打开书籍 (Ctrl+O)';
+  rsOpenFailed = '打不开这本书：%s';   // %s: what went wrong (out of memory on a very large file)
+  rsHintWithShortcut = '%s (%s)';   // a button's hint, its command's first shortcut
+  rsHintOpen = '打开书籍';
   rsHintSettings = '设置';
   rsHintDarkMode = '切换到深色模式';
   rsHintLightMode = '切换到浅色模式';
   rsSettingsReset = '设置文件已损坏，已另存一份并恢复默认设置。';
   rsSettingsUnreadable = '设置文件读不出来，本次对设置的改动不会保存。';
   rsLibraryReset = '书库文件已损坏，已另存一份并新建书库。';
-  rsLibraryUnreadable = '书库文件读不出来，本次的阅读进度不会保存。';
+  rsLibraryUnreadable = '书库文件暂时读不出来，阅读进度先留在内存里，能读时再保存。';
   rsSaveFailed = '保存失败：%s';
   rsLibraryNewer = '书库文件来自更新版本的 TyReader，本次的改动不会保存。';
   rsLibrarySetAside = '书库文件在运行中损坏了，已另存一份，并用本窗口里的书库重写。';
-  rsHintSidebar = '侧栏 (Ctrl+T)';
+  rsLibrarySaveSkipped = '书库文件暂时写不进去（被占用或读不出），阅读进度先留在内存里，稍后会再试。';
+  rsHintSidebar = '侧栏';
   rsTocEmpty = '没有找到章节。右键可以换目录规则。';
   rsTocTruncated = '只列出了前 5000 章';
   rsReadLessThanAMinute = '已读不到 1 分钟';
   rsReadMinutes = '已读 %d 分钟';
   rsReadHours = '已读 %d 小时 %d 分';
   rsBookmarkRow = '%s　%s';
-  rsBookmarksEmpty = '还没有书签。按 Ctrl+B 在当前位置加一个。';
+  rsBookmarksEmpty = '还没有书签。按 %s 在当前位置加一个。';   // %s: the add-bookmark shortcut
+  rsBookmarksEmptyNoKey = '还没有书签。点标题栏上的书签按钮在当前位置加一个。';
   rsBookmarkAdded = '已加书签';
   rsBookmarkExists = '这里已经有书签了';
   rsRenameBookmarkTitle = '重命名书签';
@@ -42,19 +75,27 @@ resourcestring
   rsJumpTitle = '跳转';
   rsJumpPrompt = '输入百分比（如 35%）或第几个字（如 120000）：';
   rsJumpInvalid = '没看懂要跳到哪里：请输入 0–100% 或一个字数';
-  rsHintAddBookmark = '加书签 (Ctrl+B)';
+  rsHintAddBookmark = '加书签';
   rsSearchNoHits = '无结果';
   rsSearchBadPattern = '正则写错了：%s';
   rsSearchMoreHits = '还有 %d 处没有列出，用“下一个”继续';
   rsSearchWrapped = '已回到开头继续';
   rsSearchWrappedToEnd = '已回到末尾继续';
-  rsHintFind = '查找 (Ctrl+F)';
+  rsHintFind = '查找';
   rsFindBoxHint = '查找';
   rsHintRegex = '正则表达式';
-  rsHintFindPrev = '上一个 (Shift+F3)';
-  rsHintFindNext = '下一个 (F3)';
-  rsHintCloseFind = '关闭 (Esc)';
+  rsHintFindPrev = '上一个';
+  rsHintFindNext = '下一个';
+  rsHintCloseFind = '关闭 (Esc)';   // Esc is fixed, not a command: it cannot be changed
   rsTocUpdated = '目录已更新：%d 章';
+  rsAutoTurnEnded = '已到全书末尾，自动翻页停了';
+  rsHintAutoTurnStart = '开始自动翻页';
+  rsHintAutoTurnStop = '停止自动翻页';
+  rsHintFullScreen = '全屏';
+  rsHintLeaveFullScreen = '退出全屏';
+  rsSaveAsTitle = '另存为 UTF-8 文本';
+  rsSaveAsFilter = '文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*';
+  rsSavedAs = '已另存为 %s';
 
   // TOC rules dialog
   rsTocPresetAuto = '自动识别';
@@ -67,7 +108,66 @@ resourcestring
 
   // settings dialog
   rsDefaultFont = '默认字体';
+  rsSchemeTheme = '跟随主题';
+  rsSchemePaper = '纸张';
+  rsSchemeGreen = '护眼绿';
+  rsSchemeNight = '夜间';
+  rsSchemeCustom = '自定义';
+  rsSchemeSample = '雨是从傍晚开始下的，打在青石板上。';
+  rsPictureCenter = '居中';
+  rsPictureStretch = '拉伸';
+  rsPictureTile = '平铺';
+  rsNoPicture = '未选图片';
+  rsPictureDialogTitle = '选择背景图片';
+  rsScrollBarHidden = '不显示';
+  rsScrollBarAuto = '自动隐藏';
+  rsScrollBarAlways = '一直显示';
+  rsAutoTurnLine = '按行';
+  rsAutoTurnPage = '按页';
+  rsAutoTurnScroll = '平滑滚动';
+  rsScrollSpeed = '%d 像素/秒';
+  rsShortcutTaken = '%s 已经用于“%s”。改给现在这个命令吗？';   // the key, the command that has it
+  // one character alone would be a Char constant, which a resourcestring cannot be
+  rsShortcutNone = '—' + '';
+  rsShortcutSeparator = '、' + '';   // between a command's keys in the list
+  // the second sentence: tyreader.commands.ShortcutAllowedFor
+  rsShortcutHelp = '在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。' +
+    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24。';
+
+{ The command's name: rsCmdOpen ... rsCmdGotoEnd. }
+function CommandName(ACommand: TCommand): string;
 
 implementation
+
+function CommandName(ACommand: TCommand): string;
+begin
+  case ACommand of
+    cmOpen: Result := rsCmdOpen;
+    cmCloseBook: Result := rsCmdCloseBook;
+    cmToggleSidebar: Result := rsCmdToggleSidebar;
+    cmToggleMode: Result := rsCmdToggleMode;
+    cmSettings: Result := rsCmdSettings;
+    cmAddBookmark: Result := rsCmdAddBookmark;
+    cmJump: Result := rsCmdJump;
+    cmFind: Result := rsCmdFind;
+    cmFindNext: Result := rsCmdFindNext;
+    cmFindPrev: Result := rsCmdFindPrev;
+    cmTocRules: Result := rsCmdTocRules;
+    cmFullScreen: Result := rsCmdFullScreen;
+    cmAutoTurn: Result := rsCmdAutoTurn;
+    cmSaveAs: Result := rsCmdSaveAs;
+    cmExit: Result := rsCmdExit;
+    cmCopyPage: Result := rsCmdCopyPage;
+    cmNextLine: Result := rsCmdNextLine;
+    cmPrevLine: Result := rsCmdPrevLine;
+    cmNextPage: Result := rsCmdNextPage;
+    cmPrevPage: Result := rsCmdPrevPage;
+    cmNextParagraph: Result := rsCmdNextParagraph;
+    cmGotoStart: Result := rsCmdGotoStart;
+    cmGotoEnd: Result := rsCmdGotoEnd;
+  else
+    Result := '';
+  end;
+end;
 
 end.

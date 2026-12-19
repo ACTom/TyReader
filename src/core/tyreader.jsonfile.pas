@@ -5,18 +5,42 @@ unit tyreader.jsonfile;
 interface
 
 uses
-  fpjson;
+  Classes, fpjson;
 
 type
   TJsonLoadResult = (jlOk, jlMissing, jlCorrupt, jlUnreadable);
+
+  { An exclusive hold on <file>.lock, which every running copy takes around its read, merge
+    and write of a shared file, so that two copies never interleave theirs. Released, the
+    lock file stays: deleting it would race with the next copy creating it. }
+  TFileLock = class
+  private
+    FStream: TFileStream;
+  public
+    { Holds <AFileName>.lock open exclusively; False when another process holds it after
+      ATimeoutMs (polling every 25 ms). Raises at once, with the open's EStreamError and the
+      system's reason, when the lock cannot be had at all: the lock file does not exist and
+      cannot be created (a folder that cannot be written or made), or it is read-only.
+      Free releases it. }
+    class function Acquire(const AFileName: string; ATimeoutMs: Integer;
+      out ALock: TFileLock): Boolean;
+    destructor Destroy; override;
+  end;
 
 { Only jlOk gives a non-nil AObject, which the caller frees. A malformed file is renamed
   to <name>.corrupt-<yyyymmdd-hhnnss> and reported as jlCorrupt. A file that exists but
   cannot be read now (a lock), or a .bak/.tmp left by an interrupted save that cannot be
   put in place now, gives jlUnreadable and is left alone. }
 function LoadJsonObject(const AFileName: string; out AObject: TJSONObject): TJsonLoadResult;
-{ Writes <name>.tmp and then replaces the target. Raises if that fails. }
+{ Writes <name>.tmp and then replaces the target, keeping the old one as <name>.bak until the
+  new one is in place; makes the folder. Raises if that fails. }
 procedure SaveJsonObjectAtomic(const AFileName: string; AObject: TJSONObject);
+{ Writes AText's bytes, as they are, the way SaveJsonObjectAtomic writes its file: a temporary
+  file, on disk before it replaces the target, the old file kept aside until then. The two names
+  it uses beside the target are ones no file or folder has (<name>.tmp, <name>.bak, else with
+  -1, -2 ... after them), so files of the user's own with those names are never touched. The
+  folder must exist. Raises if that fails, the target as it was. }
+procedure SaveTextAtomic(const AFileName: string; const AText: RawByteString);
 
 { A member of AObj, or ADefault when it is missing or of another type. JsonInt clamps the
   number to AMin..AMax and keeps ADefault for one that does not fit an integer. }
@@ -27,7 +51,54 @@ function JsonStr(AObj: TJSONObject; const AKey, ADefault: string): string;
 implementation
 
 uses
-  Classes, SysUtils, jsonparser;
+  SysUtils, jsonparser;
+
+{ fmShareExclusive: a share mode of none on Windows; FPC takes flock(LOCK_EX) for it on Unix,
+  which holds between processes and between two handles of one process alike. }
+class function TFileLock.Acquire(const AFileName: string; ATimeoutMs: Integer;
+  out ALock: TFileLock): Boolean;
+const
+  PollMs = 25;
+var
+  LockName, Dir: string;
+  Stream: TFileStream;
+  Start: QWord;
+begin
+  ALock := nil;
+  LockName := AFileName + '.lock';
+  Dir := ExtractFilePath(AFileName);
+  if Dir <> '' then
+    ForceDirectories(Dir);   // as a save does: the first save into a new directory
+  Start := GetTickCount64;
+  repeat
+    Stream := nil;
+    try
+      Stream := TFileStream.Create(LockName, fmCreate or fmShareExclusive);
+    except
+      on EStreamError do
+        // nobody holds a file that does not exist (a holder's lock is a sharing violation
+        // or EWOULDBLOCK on a file that does), and none lets go of a read-only one: waiting
+        // would not help. Else another copy holds it: try again until the time is up.
+        if not FileExists(LockName) or FileIsReadOnly(LockName) then
+          raise;
+    end;
+    if Stream <> nil then
+    begin
+      ALock := TFileLock.Create;
+      ALock.FStream := Stream;
+      Exit(True);
+    end;
+    if Int64(GetTickCount64 - Start) >= ATimeoutMs then
+      Exit(False);
+    Sleep(PollMs);
+  until False;
+end;
+
+destructor TFileLock.Destroy;
+begin
+  FStream.Free;
+  inherited Destroy;
+end;
 
 function ReadAll(const AFileName: string): RawByteString;
 var
@@ -147,57 +218,83 @@ begin
     Result := jlUnreadable;
 end;
 
-procedure SaveJsonObjectAtomic(const AFileName: string; AObject: TJSONObject);
+{ Writes AText to ATmpName, on disk, then moves AFileName aside to ABakName (a stale one deleted
+  first), ATmpName into its place, and deletes ABakName. Raises if that fails: the target as it
+  was, or -- only the last rename failed -- the new data kept in ATmpName. }
+procedure ReplaceFile(const AFileName, ATmpName, ABakName: string; const AText: RawByteString);
 var
-  Dir, TmpName, BakName, Text: string;
   Stream: TFileStream;
   MadeBak: Boolean;
 begin
-  Dir := ExtractFilePath(AFileName);
-  if Dir <> '' then
-    ForceDirectories(Dir);
-  TmpName := AFileName + '.tmp';
-  BakName := AFileName + '.bak';
-  Text := AObject.FormatJSON;
   try
-    Stream := TFileStream.Create(TmpName, fmCreate);
+    Stream := TFileStream.Create(ATmpName, fmCreate);
     try
-      if Text <> '' then
-        Stream.WriteBuffer(Text[1], Length(Text));
+      if AText <> '' then
+        Stream.WriteBuffer(AText[1], Length(AText));
       // on disk before the renames, or a power failure can leave an empty target
       if not FileFlush(Stream.Handle) then
-        raise EInOutError.CreateFmt('Cannot flush %s', [TmpName]);
+        raise EInOutError.CreateFmt('Cannot flush %s', [ATmpName]);
     finally
       Stream.Free;
     end;
   except
-    DeleteFile(TmpName);
+    DeleteFile(ATmpName);
     raise;
   end;
   MadeBak := False;
   if FileExists(AFileName) then
   begin
-    if FileExists(BakName) and not DeleteFile(BakName) then
+    if FileExists(ABakName) and not DeleteFile(ABakName) then
     begin
-      DeleteFile(TmpName);
-      raise EInOutError.CreateFmt('Cannot remove stale %s', [BakName]);
+      DeleteFile(ATmpName);
+      raise EInOutError.CreateFmt('Cannot remove stale %s', [ABakName]);
     end;
-    if not RenameFile(AFileName, BakName) then
+    if not RenameFile(AFileName, ABakName) then
     begin
-      DeleteFile(TmpName);
+      DeleteFile(ATmpName);
       raise EInOutError.CreateFmt('Cannot back up %s', [AFileName]);
     end;
     MadeBak := True;
   end;
-  if not RenameFile(TmpName, AFileName) then
+  if not RenameFile(ATmpName, AFileName) then
   begin
     if MadeBak then
-      RenameFile(BakName, AFileName);
+      RenameFile(ABakName, AFileName);
     raise EInOutError.CreateFmt('Cannot replace %s; the new data is kept in %s',
-      [AFileName, TmpName]);
+      [AFileName, ATmpName]);
   end;
   if MadeBak then
-    DeleteFile(BakName);
+    DeleteFile(ABakName);
+end;
+
+procedure SaveJsonObjectAtomic(const AFileName: string; AObject: TJSONObject);
+var
+  Dir: string;
+begin
+  Dir := ExtractFilePath(AFileName);
+  if Dir <> '' then
+    ForceDirectories(Dir);
+  // fixed names: LoadJsonObject's Recover finds what an interrupted save left by them
+  ReplaceFile(AFileName, AFileName + '.tmp', AFileName + '.bak', AObject.FormatJSON);
+end;
+
+{ ABase, or ABase-1, ABase-2 ...: the first that names no file or folder. }
+function UnusedName(const ABase: string): string;
+var
+  N: Integer;
+begin
+  Result := ABase;
+  N := 0;
+  while FileExists(Result) or DirectoryExists(Result) do
+  begin
+    Inc(N);
+    Result := ABase + '-' + IntToStr(N);
+  end;
+end;
+
+procedure SaveTextAtomic(const AFileName: string; const AText: RawByteString);
+begin
+  ReplaceFile(AFileName, UnusedName(AFileName + '.tmp'), UnusedName(AFileName + '.bak'), AText);
 end;
 
 function JsonInt(AObj: TJSONObject; const AKey: string; ADefault, AMin, AMax: Integer): Integer;

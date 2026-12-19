@@ -6,6 +6,9 @@ interface
 
 // CR LF, lone CR, U+2028 and U+2029 become LF; other units below U+0020 become spaces.
 function NormalizeText(const S: UnicodeString): UnicodeString;
+// A normalized text with the platform's line break (LineEnding) for every LF: as a text file
+// or the clipboard has it.
+function WithLineEndings(const AText: UnicodeString): UnicodeString;
 
 type
   { A whole book as one normalized string plus an index of paragraph starts.
@@ -72,6 +75,35 @@ begin
     Inc(I);
   end;
   SetLength(Result, O);
+end;
+
+function WithLineEndings(const AText: UnicodeString): UnicodeString;
+var
+  Eol: UnicodeString;
+  I, J, O, Breaks: Integer;
+begin
+  Eol := UnicodeString(LineEnding);
+  if Eol = #10 then
+    Exit(AText);
+  // sized once: a book has a break in every paragraph
+  Breaks := 0;
+  for I := 1 to System.Length(AText) do
+    if AText[I] = #10 then
+      Inc(Breaks);
+  SetLength(Result, System.Length(AText) + Breaks * (System.Length(Eol) - 1));
+  O := 0;
+  for I := 1 to System.Length(AText) do
+    if AText[I] = #10 then
+      for J := 1 to System.Length(Eol) do
+      begin
+        Inc(O);
+        Result[O] := Eol[J];
+      end
+    else
+    begin
+      Inc(O);
+      Result[O] := AText[I];
+    end;
 end;
 
 constructor TTextDoc.Create(const ARawText: UnicodeString);

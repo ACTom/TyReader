@@ -23,6 +23,11 @@ type
 function BreakParagraph(const AText: UnicodeString; AStart, AEnd: Integer;
   const AParams: TLayoutParams; AWidthOf: TCharWidthFunc): TLineSpans;
 function IsNoLineStart(ACodePoint: Cardinal): Boolean;
+{ The code point at 0-based offset P, as the layout reads it: a surrogate pair whose two halves
+  are both before AEnd is one character; a lone half is a character of its own. ALen receives
+  its length in UTF-16 units. The view draws the glyphs with it. }
+function CodePointAt(const AText: UnicodeString; P, AEnd: Integer; out ALen: Integer): Cardinal;
+  inline;
 
 implementation
 
@@ -52,8 +57,7 @@ begin
   Result := (AUnit = #$0020) or (AUnit = #$3000) or (AUnit = #$00A0);
 end;
 
-// Reads the code point at 0-based offset P (limited by AEnd); ALen receives its UTF-16 length.
-function CodePointAt(const AText: UnicodeString; P, AEnd: Integer; out ALen: Integer): Cardinal; inline;
+function CodePointAt(const AText: UnicodeString; P, AEnd: Integer; out ALen: Integer): Cardinal;
 var
   Hi, Lo: Cardinal;
 begin

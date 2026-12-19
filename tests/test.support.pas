@@ -4,6 +4,21 @@ unit test.support;
 
 interface
 
+uses
+  Classes, tyreader.jsonfile;
+
+type
+  { Another copy's save ending: frees ALock after ADelayMs, from a thread of its own. }
+  TLockReleaser = class(TThread)
+  private
+    FLock: TFileLock;
+    FDelayMs: Integer;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(ALock: TFileLock; ADelayMs: Integer);
+  end;
+
 { The run's own data directory, <temp>\tyreader-tests-<pid>\, with a trailing PathDelim;
   created on the first call. The runner points DataDir at it before any test runs, and a
   test that points DataDir elsewhere puts it back, so no test reaches the user's real data
@@ -16,6 +31,9 @@ function TestDataRoot: string;
   "loop stack exceeded". }
 function LoopStackPattern: UnicodeString;
 
+{ False when the platform lets another handle read a file this process holds exclusively. }
+function LockIsEnforced(const AFileName: string): Boolean;
+
 implementation
 
 uses
@@ -23,6 +41,19 @@ uses
 
 var
   GRoot: string = '';
+
+constructor TLockReleaser.Create(ALock: TFileLock; ADelayMs: Integer);
+begin
+  FLock := ALock;
+  FDelayMs := ADelayMs;
+  inherited Create(False);
+end;
+
+procedure TLockReleaser.Execute;
+begin
+  Sleep(FDelayMs);
+  FreeAndNil(FLock);
+end;
 
 function TestDataRoot: string;
 begin
@@ -42,6 +73,20 @@ begin
   Result := 'a';
   for I := 1 to 11 do
     Result := '(' + Result + '){1,2}';
+end;
+
+function LockIsEnforced(const AFileName: string): Boolean;
+var
+  S: TFileStream;
+begin
+  try
+    S := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+    S.Free;
+    Result := False;
+  except
+    on Exception do
+      Result := True;
+  end;
 end;
 
 finalization

@@ -44,8 +44,11 @@ type
       says why. On success the previous book's place is stored, the new one becomes the open
       book, its TOC is built, and the library is saved at once (a failure leaves it dirty). }
     function Open(const APath: string; ANow: TDateTime; out AError: string): Boolean;
-    { Raises when the library cannot be saved; the book is closed anyway. }
-    procedure Close;
+    { Closes the book and saves the library, waiting up to AWaitMs for another copy's lock
+      (TLibrary.Save). Raises when the library cannot be saved; the book is closed anyway.
+      Freed, the session closes with one try for the lock, no wait: an owner that would wait
+      closes it first (the main window does, at its close). }
+    procedure Close(AWaitMs: Integer = LibrarySaveWaitMs);
     { Also rebuilds the TOC. On failure nothing changes. }
     function ChangeEncoding(AEncoding: TBookEncoding; out AError: string): Boolean;
     procedure NotePosition(APos: Integer);
@@ -112,7 +115,7 @@ end;
 destructor TReaderSession.Destroy;
 begin
   try
-    Close;
+    Close(0);   // the owner has had its wait, in Close
   except
     on Exception do
       ;  // nobody is left to tell
@@ -186,10 +189,10 @@ begin
   FTocTruncated := False;
 end;
 
-procedure TReaderSession.Close;
+procedure TReaderSession.Close(AWaitMs: Integer);
 begin
   CloseBook;
-  FLibrary.Save;
+  FLibrary.Save(AWaitMs);
 end;
 
 function TReaderSession.Open(const APath: string; ANow: TDateTime;

@@ -12,21 +12,28 @@ uses
   tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint, tyControls.Alert,
   tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
-  tyreader.search, tyreader.settingsform, tyreader.tocrulesform;
+  tyreader.search, tyreader.settingsform, tyreader.tocrulesform, tyreader.copyform,
+  tyreader.commands;   // after Menus: ShortcutToText is the fixed English form
 
 const
   MaxListedHits = 1000;   // rows of the search results list; the rest are reached with "next"
 
 type
-  TConfirmEvent = function(const AText: string): Boolean of object;
+  // TConfirmEvent is the settings dialog's (tyreader.settingsform), which asks too
+  TQueryEvent = function: Boolean of object;
+  TCopyTextEvent = procedure(const AText: string) of object;
+  { The bars that come over the page in full screen when the pointer reaches an edge. }
+  TEdgeOverlay = (eoTop, eoBottom, eoLeft);
 
   TMainForm = class(TTyForm)
     WindowBar: TTyTitleBar;
+    FullScreenButton: TTyGlyphButton;
     SettingsButton: TTyGlyphButton;
     ModeButton: TTyGlyphButton;
     SidebarButton: TTyGlyphButton;
     FindButton: TTyGlyphButton;
     BookmarkButton: TTyGlyphButton;
+    AutoTurnButton: TTyGlyphButton;
     OpenButton: TTyGlyphButton;
     NoticeBar: TTyAlert;
     BottomBar: TTyPanel;
@@ -69,15 +76,28 @@ type
     actFindNext: TAction;
     actFindPrev: TAction;
     actExit: TAction;
+    actFullScreen: TAction;
+    actAutoTurn: TAction;
+    actSaveAs: TAction;
+    actCopyPage: TAction;
+    actNextLine: TAction;
+    actPrevLine: TAction;
+    actNextPage: TAction;
+    actPrevPage: TAction;
+    actNextParagraph: TAction;
+    actGotoStart: TAction;
+    actGotoEnd: TAction;
     ViewMenu: TTyPopupMenu;
     MenuOpen: TMenuItem;
     MenuCloseBook: TMenuItem;
+    MenuSaveAs: TMenuItem;
     MenuToggleSidebar: TMenuItem;
     MenuAddBookmark: TMenuItem;
     MenuJump: TMenuItem;
     MenuFind: TMenuItem;
     MenuFindNext: TMenuItem;
     MenuFindPrev: TMenuItem;
+    MenuCopyPage: TMenuItem;
     MenuTocRules: TMenuItem;
     EncodingMenu: TMenuItem;
     EncAuto: TMenuItem;
@@ -99,9 +119,11 @@ type
     TocMenu: TTyPopupMenu;
     MenuTocRulesHere: TMenuItem;
     OpenDlg: TTyOpenDialog;
+    SaveDlg: TTySaveDialog;
     SaveTimer: TTimer;
     ClockTimer: TTimer;
     StatusTimer: TTimer;
+    EdgeTimer: TTimer;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -122,6 +144,7 @@ type
     procedure ReadScrollChange(Sender: TObject);
     procedure ReadScrollScroll(Sender: TObject; ScrollCode: TScrollCode;
       var ScrollPos: Integer);
+    procedure ReadScrollMouseEnter(Sender: TObject);
     procedure RecentListDblClick(Sender: TObject);
     procedure RecentListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure RecentListMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
@@ -157,18 +180,49 @@ type
     procedure SearchListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure SearchListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
       X, Y: Integer);
+    procedure FormWindowStateChange(Sender: TObject);
+    procedure actAutoTurnExecute(Sender: TObject);
+    procedure actNextLineExecute(Sender: TObject);
+    procedure actPrevLineExecute(Sender: TObject);
+    procedure actNextPageExecute(Sender: TObject);
+    procedure actPrevPageExecute(Sender: TObject);
+    procedure actNextParagraphExecute(Sender: TObject);
+    procedure actGotoStartExecute(Sender: TObject);
+    procedure actGotoEndExecute(Sender: TObject);
+    procedure actFullScreenExecute(Sender: TObject);
+    procedure EdgeTimerTimer(Sender: TObject);
+    procedure actCopyPageExecute(Sender: TObject);
+    procedure actSaveAsExecute(Sender: TObject);
   private
+    type
+      { Whether a book's file was there when the recent page last learned of it. }
+      TFileState = record
+        Path: string;
+        Exists: Boolean;
+      end;
+    var
+    FFullScreen: Boolean;         // full screen: the bars are hidden or over the page (SetFullScreen)
+    FPreFullScreenMaximized: Boolean;   // the window was maximized when full screen began
+    FOverlaySeen: array[TEdgeOverlay] of TDateTime;   // the pointer last on or near the bar
+    FOverlayHeld: set of TEdgeOverlay;   // brought by a command: stays until the pointer has been on it
+    FLastCursor: TPoint;          // where EdgeTick last saw the pointer
+    FCursorMoved: TDateTime;      // when it last moved
+    FClickArmed: Boolean;         // the left press on the page may still be a click that turns
+    FClickFrom: TPoint;           // where it was pressed, in the view's client px
+    FClickTime: TDateTime;        // when
     FSettings: TReaderSettings;
     FLibrary: TLibrary;
     FSession: TReaderSession;
     FView: TTyReaderView;
     FRecent: TBookRecords;     // the books behind RecentList's rows; empty for the hint row
+    FFileStates: array of TFileState;   // the recent books' files looked for, kept for the run
     FUpdatingProgress: Boolean;
     FSettingsReadOnly: Boolean;   // settings.json could not be read: never write it this run
     FChapter: Integer;            // the TOC entry the view's place is in; -1 none
     FLastActivity: TDateTime;     // the last reading done in the view; 0 never
     FNewerReported: Boolean;      // rsLibraryNewer has been said
     FSetAsideSeen: Integer;       // the library's SetAsideCount already reported
+    FSkipsReported: Boolean;      // rsLibrarySaveSkipped said for the current run of skipped saves
     FMarks: TBookmarks;           // the bookmarks behind BookmarkList's rows, in position order
     FDismissed: string;           // the notice the user closed; not shown again until a save works
     FHits: TSearchHits;           // the last search's hits in the open document, in order
@@ -178,13 +232,29 @@ type
     FSearchedQuery: string;
     FSearchedRegex: Boolean;
     FOnConfirm: TConfirmEvent;
+    FOnInFront: TQueryEvent;
+    FOnCopyText: TCopyTextEvent;
     FRecentRefreshes: Integer;
+    { The shortcuts in effect: the settings' lists with every key on one command only
+      (ApplyShortcuts). The reading commands' keys are only here, for ViewKeyDown. }
+    FKeys: TShortcutMap;
+    FCloseWaitMs: Integer;        // how long PersistState waits for the library's lock (CloseWaitMs)
+    FCloseWaited: Boolean;        // PersistState has had its wait: FormDestroy after FormClose has none
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure ViewMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
       MousePos: TPoint; var Handled: Boolean);
-    procedure SyncProgress;
+    procedure ViewAutoTurnStopped(Sender: TObject);
+    procedure UpdateAutoTurnButton;
+    procedure UpdateHints;
+    function HintName(ACommand: TCommand): string;
+    function KeyText(ACommand: TCommand): string;
+    function RecentEmptyText: string;
+    function BookmarksEmptyText: string;
+    procedure SyncProgress(AAutoMove: Boolean = False);
+    function ProgressValue: Integer;
+    procedure SyncScrollThumb;
     function IdleStatusText: string;
     procedure SetStatusText(const AText: string);
     procedure ShowIdleStatus;
@@ -197,6 +267,7 @@ type
     procedure UpdateChapter;
     procedure FillBookmarkList;
     procedure SelectBookmark(AIndex: Integer);
+    procedure RefillBookmarks(ARow: Integer);
     function SaveNow: Boolean;
     procedure RenameBookmarkQuery(AIndex: Integer);
     procedure GoToChapter(AIndex: Integer);
@@ -209,7 +280,15 @@ type
     function SearchChanged: Boolean;
     procedure UpdateReadTime;
     procedure ShowReadingPage(AReading: Boolean; ARefresh: Boolean = True);
-    procedure RefreshRecentList;
+    { The library read again and the recent page's rows rebuilt from it. A book whose file was
+      not looked for yet this run is looked for now when AProbe, and that is kept for the rest
+      of the run; without AProbe (the window coming to the front) it is shown as there. Only
+      opening a book (OpenBookFile) learns its file's state again. }
+    procedure RefreshRecentList(AProbe: Boolean = True);
+    function FileStateIndex(const APath: string): Integer;
+    procedure NoteFileState(const APath: string; AExists: Boolean);
+    { The recent row's "file missing" mark for APath, as RefreshRecentList says. }
+    function BookFileMissing(const APath: string; AProbe: Boolean): Boolean;
     procedure RefreshEncodingMenu;
     procedure UpdateModeButton;
     procedure UpdateClock;
@@ -225,23 +304,67 @@ type
     function WriteSettings: string;
     function LoadWarning(ASettingsResult, ALibraryResult: TJsonLoadResult): string;
     procedure SettingsDialogChanged(Sender: TObject; const ASettings: TReaderSettings);
+    procedure SettingsDialogSave(Sender: TObject);
+    function SidebarRoom: Integer;
+    procedure FocusPage;
+    function HandleEscape: Boolean;
+    function FullScreenEscape(var Key: Word; Shift: TShiftState): Boolean;
+    procedure EnterFullScreenLayout;
+    procedure LeaveFullScreenLayout;
+    procedure UpdateFullScreenButton;
+    function OverlayBar(AOverlay: TEdgeOverlay): TWinControl;
+    function OverlayBounds(AOverlay: TEdgeOverlay): TRect;
+    function OverlayAllowed(AOverlay: TEdgeOverlay): Boolean;
+    function AtEdge(AOverlay: TEdgeOverlay; const P: TPoint): Boolean;
+    function OnOverlay(AOverlay: TEdgeOverlay; const P: TPoint): Boolean;
+    procedure ShowOverlay(AOverlay: TEdgeOverlay);
+    procedure HideOverlay(AOverlay: TEdgeOverlay);
+    procedure PlaceOverlays;
+    function FormRect(AControl: TControl): TRect;
+    function PointerOverPage(const P: TPoint): Boolean;
+    procedure ShowPointer;
+    procedure ViewMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure ViewMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+      X, Y: Integer);
+    procedure ViewMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+      X, Y: Integer);
+    function WasInFront: Boolean;
+    function NearPress(const P: TPoint): Boolean;
+    procedure UpdateScrollBar(AReading: Boolean);
   protected
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
     { The TOC rules dialog, loaded with the open book's text and rule; the caller shows and
       frees it. }
     function CreateTocRulesDialog: TTocRulesForm;
+    { The copy window (actCopyPage), loaded with the text of the page in view (View.PageText);
+      the caller shows and frees it. }
+    function CreateCopyPageDialog: TCopyPageForm;
+    { The open OpenBookFile asks the session for (APath absolute), at the time now. Virtual so
+      that a test can make it raise, as an open out of memory does. }
+    function OpenInSession(const APath: string; out AError: string): Boolean; virtual;
+    { The search RunSearch runs in the open document, under the hourglass (FindAll). Virtual
+      so that a test can see the pointer while it runs. }
+    function FindHits(const AQuery: UnicodeString; ARegex: Boolean; out AHits: TSearchHits;
+      out ATruncated: Boolean; out AError: string): Boolean; virtual;
+    { Asks for the file actSaveAs saves the book as, offering AFileName (absolute), which it
+      sets to the file chosen; False when the user cancels. The save dialog; virtual so that a
+      test can see the file offered and answer without one. }
+    function ChooseSaveFile(var AFileName: string): Boolean; virtual;
   public
     { The warning strip above the page; it stays until the user closes it. Text said while
       it shows is added to it, once. '' says nothing. }
     procedure ShowNotice(const AText: string);
     { A message in the status line; the idle text comes back after five seconds. }
     procedure ShowStatus(const AText: string);
-    { 0 the chapters, 1 the bookmarks, 2 the search results; shows the sidebar. }
+    { 0 the chapters, 1 the bookmarks, 2 the search results; shows the sidebar. The first two
+      are kept for the next run (SidebarTab), the search results never. In full screen only the
+      tab is chosen, in the sidebar the left edge brings: it does not come over the page, and
+      the sidebar's setting, which is the window's out of full screen, stays as it is. }
     procedure ShowSideTab(AIndex: Integer);
     { One second of reading, counted when a book is open, AActive (the application has the
-      focus), the window is not minimized and the last reading in the view was at most five
-      minutes before ANow. }
+      focus), the window is not minimized, and the view is turning its pages by itself or the
+      user's last reading in it was at most five minutes before ANow. }
     procedure AccrueReading(AActive: Boolean; ANow: TDateTime);
     { Bookmark the view's place. False when no book is open or one is already there (said in
       the status line). The row index is the one in BookmarkList. }
@@ -269,17 +392,84 @@ type
     procedure CloseFindBar;
     property SearchHits: TSearchHits read FHits;
     property CurrentHit: Integer read FCurrentHit;
-    function OpenBookFile(const APath: string): Boolean;   // False + status text on failure; never a dialog
+    { False + status text on failure, an exception out of the open included; never a dialog. }
+    function OpenBookFile(const APath: string): Boolean;
     procedure CloseBook;                                    // back to the recent-books page
-    procedure ApplySettings(const ASettings: TReaderSettings);  // to controller, view, scroll bar; saves
+    { To controller, view, scroll bar (ApplyLook), then saved (StoreSettings). The settings
+      dialog applies with ApplyLook alone and has the save done when its edits stop. }
+    procedure ApplySettings(const ASettings: TReaderSettings);
     property Settings: TReaderSettings read FSettings;
     property View: TTyReaderView read FView;
     property Session: TReaderSession read FSession;
-    { Asked before a book is removed from the recent list; nil asks with a dialog. Tests set
-      it so that no dialog shows. }
+    { Asked before a book is removed from the recent list, and by the settings dialog before a
+      key moves from one command to another; nil asks with a dialog. Tests set it so that no
+      dialog shows. }
     property OnConfirm: TConfirmEvent read FOnConfirm write FOnConfirm;
     { How many times the recent list was rebuilt. }
     property RecentRefreshes: Integer read FRecentRefreshes;
+    { The action of ACommand; every command has one of its own. }
+    function ActionOf(ACommand: TCommand): TAction;
+    { The settings' shortcuts put in effect: a global command's on its action (ShortCut, the
+      others in SecondaryShortCuts); a reading command's in the page's key table only, its
+      action keeping ShortCut = 0, so the find box and the lists keep their keys. A key two
+      commands list is the first one's in TCommand order; a key that types or edits is never a
+      global command's (ShortcutAllowedFor). The hints and the rows of the empty lists follow.
+      ApplySettings and the settings dialog's changes run it. }
+    procedure ApplyShortcuts;
+    { '查找 (Ctrl+F)': the name the command's button shows as its hint and its first shortcut
+      in effect; the name alone when it has none. }
+    function ShortcutHint(ACommand: TCommand): string;
+    { What the window's change to AState means for the page: minimized, auto turning waits;
+      shown again, it goes on. OnWindowStateChange runs it; public for the tests. }
+    procedure WindowStateChanged(AState: TWindowState);
+    { The user's last reading in the view (a key, the wheel, a move not made by auto turning);
+      0 never. Writable for the tests. }
+    property LastActivity: TDateTime read FLastActivity write FLastActivity;
+    { Full screen on or off (actFullScreen, Esc). On: the window covers its monitor (TTyForm's
+      wsFullScreen) and the title bar, the status bar and the sidebar are hidden; the page is laid
+      out once, at the new size. Off: the window state from before (normal or maximized) and the
+      bars laid out as before, the sidebar as its setting says. }
+    procedure SetFullScreen(AOn: Boolean);
+    property IsFullScreen: Boolean read FFullScreen;
+    { What EdgeTimer does every 100 ms in full screen, with the pointer in the form's client
+      coordinates: a bar comes over the page when the pointer reaches its edge (the left one only
+      with a book open) and goes once the pointer has been off it, and 8 px round it, for more
+      than 500 ms; one a command brought (the sidebar by its key) stays until the pointer has
+      been on it, and goes as the others from then on. The pointer resting on the page 3 s is
+      hidden. Nothing when not in full screen. Public for the tests. }
+    procedure EdgeTick(const ACursor: TPoint; ANow: TDateTime);
+    { A press and a release of a mouse button at P on the page (the view's client px) at ANow.
+      With ClickToTurn on, a left click turns a page: back when pressed on the left third of the
+      page, on elsewhere. A click is released within 400 ms of its press, at most 4 px (logical)
+      from it either way, and never dragged further in between (the view's OnMouseMove); a longer
+      press is a hold (it pauses auto turning) and its release turns nothing. Nor does a press
+      that brought the window to the front (OnInFront). The right button is the menu's. The
+      view's OnMouseDown and OnMouseUp run them with the time now; public for the tests. }
+    procedure PagePress(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
+    procedure PageRelease(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
+    { Asked at a left press on the page: was the window in front before it? nil asks
+      Application.Active, which the win32 widgetset brings up to date only once the press that
+      activated the window has been handled (WM_ACTIVATEAPP queues it), so at that press it
+      still says how things were before. Tests set it. }
+    property OnInFront: TQueryEvent read FOnInFront write FOnInFront;
+    { Writes the open book's normalized text to AFileName: UTF-8 without a byte order mark, its
+      lines broken by LineEnding, through a temporary file put in the target's place
+      (SaveTextAtomic; the folder must exist). Over the book's own file it stays that book: read
+      as UTF-8 from then on, the next open finds it by its path, with the same text, the place
+      and the bookmarks where they were. Said in the status line; False, the reason as a notice,
+      when the save fails; False without a book. actSaveAs runs it with the file asked for. }
+    function SaveBookAs(const AFileName: string): Boolean;
+    { Puts AText (UTF-8) on the clipboard: through OnCopyText, else on the system's. What the
+      copy window's 复制并关闭 does with its TextToCopy. }
+    procedure CopyText(const AText: string);
+    { What CopyText puts the text on the clipboard with; nil is the system clipboard. Tests set
+      it, so that no test touches the real one. }
+    property OnCopyText: TCopyTextEvent read FOnCopyText write FOnCopyText;
+    { How long closing the window (FormClose, else FormDestroy) waits for another copy's save to
+      end before it gives up saving the library: DefaultCloseWaitMs, longer than the periodic
+      saves' LibrarySaveWaitMs, since a save skipped then is the last. Waited for once: the
+      other of the two saves makes one try. Tests shorten it. }
+    property CloseWaitMs: Integer read FCloseWaitMs write FCloseWaitMs;
   end;
 
 { How long a book has been read, for the status bar. }
@@ -294,8 +484,10 @@ var
 implementation
 
 uses
+  Clipbrd,
   tyControls.Controller,
-  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.strings;
+  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.textdoc,
+  tyreader.strings;
 
 {$R *.lfm}
 
@@ -303,6 +495,16 @@ const
   ProgressScale = 10000;
   MaxRecent = 50;
   ReadingIdleSeconds = 300;   // longer without reading in the view counts as away
+  SkippedSavesToSay = 3;   // skipped library saves in a row (about 30 s of SaveTimer) that are said
+  MinColumnWidth = 320;    // logical px the reading column keeps beside the sidebar
+  EdgeZone = 4;            // logical px at a full-screen edge that bring its bar
+  OverlayMargin = 8;       // logical px round a bar over the page that still count as on it
+  OverlayLingerMs = 500;   // a bar over the page goes once the pointer has been off it this long
+  PointerRestMs = 3000;    // the pointer resting on the page in full screen this long is hidden
+  ClickSlop = 4;           // logical px a click on the page may move between press and release
+  ClickMs = 400;           // a press on the page held longer is a hold, not a click
+  SearchTab = 2;           // the sidebar's search results: shown for a search, never kept
+  DefaultCloseWaitMs = 10000;   // closing waits this long for another copy's save (CloseWaitMs)
 
 function PercentText(AProgress: Double): string;
 var
@@ -366,6 +568,7 @@ begin
   FSession := TReaderSession.Create(FLibrary);
   FChapter := -1;
   FCurrentHit := -1;
+  FCloseWaitMs := DefaultCloseWaitMs;
 
   FView := TTyReaderView.Create(Self);
   FView.Visible := False;
@@ -378,16 +581,16 @@ begin
   FView.OnResize := @ViewResized;
   FView.OnKeyDown := @ViewKeyDown;
   FView.OnMouseWheel := @ViewMouseWheel;
+  FView.OnMouseMove := @ViewMouseMove;
+  FView.OnMouseDown := @ViewMouseDown;
+  FView.OnMouseUp := @ViewMouseUp;
+  FView.OnAutoTurnStopped := @ViewAutoTurnStopped;
 
   OpenDlg.Filter := BookFileFilter;
   OpenDlg.Title := rsOpenDialogTitle;
-  actOpen.Hint := rsHintOpen;
-  actSettings.Hint := rsHintSettings;
-  actToggleSidebar.Hint := rsHintSidebar;
-  actAddBookmark.Hint := rsHintAddBookmark;
-  actFind.Hint := rsHintFind;
-  actFindNext.Hint := rsHintFindNext;
-  actFindPrev.Hint := rsHintFindPrev;
+  SaveDlg.Filter := rsSaveAsFilter;
+  SaveDlg.Title := rsSaveAsTitle;
+  // the actions' hints come with their shortcuts (ApplyLook -> ApplyShortcuts)
   FindBox.TextHint := rsFindBoxHint;
   RegexButton.Hint := rsHintRegex;
   FindCloseButton.Hint := rsHintCloseFind;
@@ -423,6 +626,12 @@ begin
   SaveTimer.Enabled := False;
   ClockTimer.Enabled := False;
   StatusTimer.Enabled := False;
+  EdgeTimer.Enabled := False;
+  if FView <> nil then
+  begin
+    FView.StopAutoTurn;   // the view's own timer
+    FView.OnAutoTurnStopped := nil;
+  end;
   if FSession <> nil then
     PersistState;   // a failure has nobody left to tell
   if FView <> nil then
@@ -431,6 +640,9 @@ begin
     FView.OnPositionChanged := nil;
     FView.OnKeyDown := nil;
     FView.OnMouseWheel := nil;
+    FView.OnMouseMove := nil;
+    FView.OnMouseDown := nil;
+    FView.OnMouseUp := nil;
   end;
   FreeAndNil(FSession);
   FreeAndNil(FLibrary);
@@ -441,16 +653,25 @@ begin
   ShowNotice(PersistState);
 end;
 
-{ Another copy may have moved a book on while this window was in the background. }
+{ Another copy may have moved a book on while this window was in the background. Its files are
+  not looked for: one on a share out of reach would stall every switch to the window. }
 procedure TMainForm.FormActivate(Sender: TObject);
 begin
   if RecentList.Visible then
-    RefreshRecentList;
+    RefreshRecentList(False);
 end;
 
+{ A narrower window narrows the sidebar (UpdateSidebar); in full screen the bars over the page
+  follow the window's size. }
 procedure TMainForm.FormResize(Sender: TObject);
 begin
+  if FView = nil then
+    Exit;   // the form file is still being read
   SyncProgress;
+  if FFullScreen then
+    PlaceOverlays
+  else
+    UpdateSidebar;
 end;
 
 procedure TMainForm.FormDropFiles(Sender: TObject; const FileNames: array of string);
@@ -474,17 +695,35 @@ end;
 
 function TMainForm.OpenBookFile(const APath: string): Boolean;
 var
-  Error: string;
+  Error, Path: string;
   Place: Integer;
+  Shown: TTextDoc;
 begin
+  // the library keeps the path; a relative one would not be found from elsewhere
+  Path := ExpandFileName(APath);
   // the session frees the current document once the new one has loaded: the view lets go
   // of it first
+  Shown := FSession.Doc;
   Place := FView.Position;
   FView.SetDoc(nil, 0);
-  // the library keeps the path; a relative one would not be found from elsewhere
-  Result := FSession.Open(ExpandFileName(APath), Now, Error);
+  try
+    Result := OpenInSession(Path, Error);
+  except
+    // out of memory on a very large file: a failure like the ones the session reports, so the
+    // page is never left blank
+    on E: Exception do
+    begin
+      Result := False;
+      Error := Format(rsOpenFailed, [E.Message]);
+    end;
+  end;
+  // what the recent page says of the file from now on: there when it opened; else looked for
+  NoteFileState(Path, Result or FileExists(Path));
   ReportLibraryState;   // the open read the library and saved it
-  if Result then
+  // also when the session had taken the new book before an error (out of memory building its
+  // chapters): that book is the open one, and the old document is gone (both were alive at the
+  // swap, so a new one is never at the old one's address)
+  if Result or (FSession.Doc <> Shown) then
   begin
     FView.SetDoc(FSession.Doc, FSession.StartPos);
     ClearSearch;
@@ -496,6 +735,8 @@ begin
     ShowIdleStatus;
     UpdateReadTime;
     FocusView;
+    if not Result then
+      ShowStatus(Error);
   end
   else if FSession.IsOpen then
   begin
@@ -512,6 +753,11 @@ begin
     Caption := rsAppTitle;
     ShowStatus(Error);
   end;
+end;
+
+function TMainForm.OpenInSession(const APath: string; out AError: string): Boolean;
+begin
+  Result := FSession.Open(APath, Now, AError);
 end;
 
 procedure TMainForm.CloseBook;
@@ -550,12 +796,20 @@ begin
   TyDefaultController.ThemeName := FSettings.ThemeName;
   TyDefaultController.Mode := FSettings.ThemeMode;
   FView.ApplySettings(FSettings);
-  ReadScroll.Visible := FSettings.ShowScrollBar and FView.HasDoc;
+  UpdateScrollBar(FView.HasDoc);
+  ApplyShortcuts;
   UpdateModeButton;
-  SidePanel.Width := Scale96ToFont(FSettings.SidebarWidth);
-  SideTabs.TabIndex := FSettings.SidebarTab;
-  SelectSideList(FSettings.SidebarTab);
-  UpdateSidebar;
+  // the tab kept is the chapters' or the bookmarks' (SideTabsChange); an older build kept the
+  // search results too, which a new run has none of
+  if FSettings.SidebarTab = SearchTab then
+    FSettings.SidebarTab := 0;
+  // search results in front stay there while the look changes (the settings dialog)
+  if SideTabs.TabIndex <> SearchTab then
+  begin
+    SideTabs.TabIndex := FSettings.SidebarTab;
+    SelectSideList(FSettings.SidebarTab);
+  end;
+  UpdateSidebar;   // its width too
   SyncProgress;
 end;
 
@@ -574,10 +828,12 @@ begin
   end;
 end;
 
+{ A move the user made is reading; one auto turning made is not (AccrueReading counts auto
+  turning by itself). }
 procedure TMainForm.ViewPositionChanged(Sender: TObject);
 begin
-  SyncProgress;
-  if FView.HasDoc then
+  SyncProgress(FView.LastMoveWasAuto);
+  if FView.HasDoc and not FView.LastMoveWasAuto then
     FLastActivity := Now;
   UpdateChapter;
 end;
@@ -588,14 +844,22 @@ begin
 end;
 
 { A key or the wheel in the view is reading, even where it does not move the page. Esc closes
-  the find bar while it shows. }
+  the find bar while it shows, else leaves full screen (HandleEscape). A reading command's key,
+  the whole combination with its modifiers, runs that command's action: those keys are on no
+  action, so they act here only, while the page has the focus. }
 procedure TMainForm.ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+var
+  Command: TCommand;
 begin
   FLastActivity := Now;
-  if (Key = VK_ESCAPE) and (Shift = []) and FindBar.Visible then
+  if (Key = VK_ESCAPE) and (Shift = []) and HandleEscape then
+    Key := 0
+  // the same reading of a key as the action list's (TCustomActionList.IsShortCut)
+  else if (Key <> 0) and FindShortcutOwner(FKeys, KeyToShortCut(Key, Shift), Command)
+    and (Command in ReadingCommands) then
   begin
-    CloseFindBar;
     Key := 0;
+    ActionOf(Command).Execute;
   end;
 end;
 
@@ -605,9 +869,30 @@ begin
   FLastActivity := Now;   // Handled stays False: the view scrolls
 end;
 
+{ A press dragged further than ClickSlop from where it went down is no click (PageRelease). In
+  full screen a move on the page shows a hidden pointer, and a bar at its edge, at once rather
+  than at the next EdgeTimer tick. }
+procedure TMainForm.ViewMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+var
+  R: TRect;
+begin
+  if FClickArmed and not NearPress(Point(X, Y)) then
+    FClickArmed := False;
+  if not FFullScreen then
+    Exit;
+  R := FormRect(FView);
+  EdgeTick(Point(R.Left + X, R.Top + Y), Now);
+end;
+
 { Brings the session and the progress controls to where the view is. Setting the two
-  controls does not move the view back. }
-procedure TMainForm.SyncProgress;
+  controls does not move the view back. AAutoMove: for a move auto turning made, which leaves the
+  thumb of a scroll bar that fades while idle where it is, unless the pointer is on the bar:
+  TTyScrollBar takes every change of its Position for use, comes back if it had faded out and
+  starts its idle time again if not, and a page turning by itself must neither bring it nor keep
+  it (a thumb moving more often than the idle time would). The thumb catches up when the user
+  moves, when auto turning starts or stops, and when the pointer comes onto the bar
+  (SyncScrollThumb). }
+procedure TMainForm.SyncProgress(AAutoMove: Boolean);
 var
   Value: Integer;
 begin
@@ -616,18 +901,39 @@ begin
   if FView.HasDoc then
   begin
     FSession.NotePosition(FView.Position);
-    Value := Round(FView.Progress * ProgressScale);
     PercentLabel.Caption := PercentText(FView.Progress);
   end
   else
-  begin
-    Value := 0;
     PercentLabel.Caption := '';
-  end;
+  Value := ProgressValue;
   FUpdatingProgress := True;
   try
     ProgressTrack.Position := Value;
-    ReadScroll.Position := Value;
+    if not AAutoMove or (ReadScroll.EffectiveAutoHideMs < 0) or ReadScroll.MouseInClient then
+      ReadScroll.Position := Value;
+  finally
+    FUpdatingProgress := False;
+  end;
+end;
+
+{ The progress controls' value for the view's place. }
+function TMainForm.ProgressValue: Integer;
+begin
+  if FView.HasDoc then
+    Result := Round(FView.Progress * ProgressScale)
+  else
+    Result := 0;
+end;
+
+{ The scroll bar's thumb at the view's place, where an auto turning move may have left it
+  behind (SyncProgress). }
+procedure TMainForm.SyncScrollThumb;
+begin
+  if FView = nil then
+    Exit;
+  FUpdatingProgress := True;
+  try
+    ReadScroll.Position := ProgressValue;
   finally
     FUpdatingProgress := False;
   end;
@@ -669,6 +975,13 @@ begin
     Exit;
   end;
   ScrollPos := ReadScroll.Position;
+end;
+
+{ A bar coming back under the pointer shows the place the page is at, not one auto turning left
+  behind. }
+procedure TMainForm.ReadScrollMouseEnter(Sender: TObject);
+begin
+  SyncScrollThumb;
 end;
 
 procedure TMainForm.ShowNotice(const AText: string);
@@ -733,8 +1046,9 @@ begin
     SetStatusText(IdleStatusText);
 end;
 
-{ What a read of the library found out since the last call, as notices: a file from a newer
-  build (said once a run), a file found damaged and set aside. }
+{ What the reads and saves of the library found out since the last call, as notices: a file
+  from a newer build (said once a run), a file found damaged and set aside, saves skipped
+  SkippedSavesToSay times in a row (said once for each run of skips). }
 procedure TMainForm.ReportLibraryState;
 begin
   if FLibrary.NewerFormat and not FNewerReported then
@@ -747,6 +1061,14 @@ begin
     FSetAsideSeen := FLibrary.SetAsideCount;
     ShowNotice(rsLibrarySetAside);
   end;
+  // the count only climbs by one or drops to 0: below the mark, a save wrote since it was said
+  if FLibrary.SkippedSaves < SkippedSavesToSay then
+    FSkipsReported := False
+  else if not FSkipsReported then
+  begin
+    FSkipsReported := True;
+    ShowNotice(rsLibrarySaveSkipped);
+  end;
 end;
 
 { WriteSettings, with a failure as a notice. }
@@ -756,13 +1078,17 @@ begin
 end;
 
 procedure TMainForm.ShowReadingPage(AReading: Boolean; ARefresh: Boolean);
+var
+  C: TCommand;
 begin
   if not AReading and ARefresh then
     RefreshRecentList;
+  if not AReading then
+    FView.StopAutoTurn;   // SetDoc(nil) has done it already; the recent page never turns
   RecentTitle.Visible := not AReading;
   RecentList.Visible := not AReading;
   FView.Visible := AReading;
-  ReadScroll.Visible := AReading and FSettings.ShowScrollBar;
+  UpdateScrollBar(AReading);
   ProgressTrack.Enabled := AReading;
   actCloseBook.Enabled := AReading;
   actToggleSidebar.Enabled := AReading;
@@ -772,6 +1098,12 @@ begin
   actTocRules.Enabled := AReading;
   actFindNext.Enabled := AReading;
   actFindPrev.Enabled := AReading;
+  actAutoTurn.Enabled := AReading;
+  actSaveAs.Enabled := AReading;
+  for C := Low(TCommand) to High(TCommand) do
+    if C in ReadingCommands then
+      ActionOf(C).Enabled := AReading;
+  UpdateAutoTurnButton;   // a new document stopped auto turning
   if not AReading then
     FindBar.Visible := False;
   UpdateSidebar;
@@ -781,18 +1113,44 @@ begin
     GiveKeysTo(RecentList);
 end;
 
+{ The scroll bar beside the page, as ScrollBarMode says: 'hidden' none; 'always' shown; 'auto'
+  shown and fading out while idle, keeping its width, so nothing moves when it goes. Never
+  without a book (AReading). }
+procedure TMainForm.UpdateScrollBar(AReading: Boolean);
+begin
+  if FSettings.ScrollBarMode = 'always' then
+    ReadScroll.AutoHide := sbahNever
+  else
+    ReadScroll.AutoHide := sbahAuto;
+  ReadScroll.Visible := AReading and (FSettings.ScrollBarMode <> 'hidden');
+end;
+
 { The sidebar and its splitter show while a book is open and the setting says so; the
-  recent-books page has the whole width. }
+  recent-books page has the whole width. The sidebar has its width from the settings, or less
+  where the reading column would keep less than MinColumnWidth beside it, but not less than
+  SidebarMinWidth: a window too narrow for that hides it, its setting untouched. In full screen
+  it is hidden and comes over the page from the left edge (EdgeTick). }
 procedure TMainForm.UpdateSidebar;
 var
   Shown: Boolean;
+  Room, NewWidth: Integer;
 begin
   actToggleSidebar.Checked := FSettings.SidebarVisible;
-  Shown := FSession.IsOpen and FSettings.SidebarVisible;
-  if (SidePanel.Visible = Shown) and (SideSplitter.Visible = Shown) then
+  if FFullScreen then
+  begin
+    if not FSession.IsOpen then
+      HideOverlay(eoLeft);   // the book over the page closed
+    Exit;
+  end;
+  Room := SidebarRoom;
+  Shown := FSession.IsOpen and FSettings.SidebarVisible and (Room >= SidebarMinWidth);
+  NewWidth := Scale96ToFont(Max(SidebarMinWidth, Min(FSettings.SidebarWidth, Room)));
+  if (SidePanel.Visible = Shown) and (SideSplitter.Visible = Shown)
+    and (not Shown or (SidePanel.Width = NewWidth)) then
     Exit;
   DisableAlign;
   try
+    SidePanel.Width := NewWidth;
     SidePanel.Visible := Shown;
     // both are aligned left in the order of their Left: the splitter must come after the panel
     SideSplitter.Left := SidePanel.Left + SidePanel.Width;
@@ -814,17 +1172,33 @@ procedure TMainForm.ShowSideTab(AIndex: Integer);
 begin
   if (AIndex < 0) or (AIndex >= SidebarTabCount) then
     Exit;
-  SideTabs.TabIndex := AIndex;   // OnChange stores it
+  SideTabs.TabIndex := AIndex;   // OnChange stores it, unless it is the search results
   SelectSideList(AIndex);
-  if FSettings.SidebarVisible then
+  // in full screen the sidebar is the one the left edge brings, its setting the window's out of
+  // full screen; over the page it could cover the hit a search went to
+  if FFullScreen or FSettings.SidebarVisible then
     Exit;
   FSettings.SidebarVisible := True;
   UpdateSidebar;
   StoreSettings;
 end;
 
+{ In full screen: the sidebar over the page, as the left edge brings it, its setting -- the
+  window's out of full screen -- left alone; brought by the key, it stays until the pointer has
+  been on it (EdgeTick). }
 procedure TMainForm.actToggleSidebarExecute(Sender: TObject);
 begin
+  if FFullScreen then
+  begin
+    if SidePanel.Visible then
+      HideOverlay(eoLeft)
+    else if OverlayAllowed(eoLeft) then
+    begin
+      ShowOverlay(eoLeft);
+      Include(FOverlayHeld, eoLeft);
+    end;
+    Exit;
+  end;
   FSettings.SidebarVisible := not FSettings.SidebarVisible;
   UpdateSidebar;
   if not FSettings.SidebarVisible then
@@ -832,6 +1206,8 @@ begin
   StoreSettings;
 end;
 
+{ The chapters or the bookmarks chosen are kept for the next run; the search results are not:
+  that run has none, and opens on the tab chosen before them. }
 procedure TMainForm.SideTabsChange(Sender: TObject);
 var
   Tab: Integer;
@@ -840,24 +1216,39 @@ begin
     Exit;   // the form file is still being read
   Tab := SideTabs.TabIndex;
   SelectSideList(Tab);
-  if (Tab < 0) or (Tab >= SidebarTabCount) or (Tab = FSettings.SidebarTab) then
+  if (Tab < 0) or (Tab >= SidebarTabCount) or (Tab = SearchTab)
+    or (Tab = FSettings.SidebarTab) then
     Exit;
   FSettings.SidebarTab := Tab;
   StoreSettings;
 end;
 
-{ The width is kept in logical px, so it means the same on a screen of another scale. }
+{ The width is kept in logical px, so it means the same on a screen of another scale. A drag
+  stops where the reading column would keep less than MinColumnWidth. }
 procedure TMainForm.SideSplitterMoved(Sender: TObject);
 var
   W: Integer;
 begin
-  W := EnsureRange(ScaleFontTo96(SidePanel.Width), SidebarMinWidth, SidebarMaxWidth);
+  W := EnsureRange(ScaleFontTo96(SidePanel.Width), SidebarMinWidth,
+    Max(SidebarMinWidth, Min(SidebarMaxWidth, SidebarRoom)));
   if SidePanel.Width <> Scale96ToFont(W) then
     SidePanel.Width := Scale96ToFont(W);   // a drag past the limit stays at the limit
   if W = FSettings.SidebarWidth then
     Exit;
   FSettings.SidebarWidth := W;
   StoreSettings;
+end;
+
+{ The widest the sidebar can be now, logical px: what the window leaves beside the splitter,
+  the scroll bar and MinColumnWidth of reading column. }
+function TMainForm.SidebarRoom: Integer;
+var
+  Avail: Integer;
+begin
+  Avail := ClientWidth - SideSplitter.Width;
+  if ReadScroll.Visible then
+    Dec(Avail, ReadScroll.Width);
+  Result := ScaleFontTo96(Avail) - MinColumnWidth;
 end;
 
 { The chapters of the open book, a hint when it has none, and a last row when there are more
@@ -917,46 +1308,41 @@ end;
 
 procedure TMainForm.TocListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
-  if (Key <> VK_RETURN) or (Shift <> []) then
+  if FullScreenEscape(Key, Shift) or (Key <> VK_RETURN) or (Shift <> []) then
     Exit;   // the arrows only move the selection
   GoToChapter(TocList.ItemIndex);
   Key := 0;
 end;
 
-{ A left click: the press selected the row, the release goes there. }
-procedure TMainForm.TocListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
-  X, Y: Integer);
-var
-  Row: Integer;
+{ The row of AList a mouse button released at (X, Y) clicked: the list selects a row on the left
+  press, so a left release on the selected row is a click on it. -1 for any other release: of
+  another button, on another row, or below the rows. The sidebar lists go to that row. }
+function ClickedRow(AList: TTyListBox; AButton: TMouseButton; X, Y: Integer): Integer;
 begin
-  if Button <> mbLeft then
+  Result := -1;
+  if AButton <> mbLeft then
     Exit;
-  Row := TocList.ItemAtPos(Point(X, Y), True);
-  if (Row >= 0) and (Row = TocList.ItemIndex) then
-    GoToChapter(Row);
+  Result := AList.ItemAtPos(Point(X, Y), True);
+  if Result <> AList.ItemIndex then
+    Result := -1;
 end;
 
-{ The bookmarks of the open book, in position order, or a hint row when there are none. }
+procedure TMainForm.TocListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+  X, Y: Integer);
+begin
+  GoToChapter(ClickedRow(TocList, Button, X, Y));   // -1 goes nowhere
+end;
+
+{ The bookmarks of the open book, in position order (as the session gives them), or a hint row
+  when there are none. }
 procedure TMainForm.FillBookmarkList;
 var
-  I, J: Integer;
-  Tmp: TBookmark;
+  I: Integer;
   Shown: string;
 begin
   FMarks := nil;
   if FSession.IsOpen then
     FMarks := FSession.Bookmarks;
-  for I := 1 to High(FMarks) do   // insertion sort: few, and mostly in order already
-  begin
-    Tmp := FMarks[I];
-    J := I - 1;
-    while (J >= 0) and (FMarks[J].Position > Tmp.Position) do
-    begin
-      FMarks[J + 1] := FMarks[J];
-      Dec(J);
-    end;
-    FMarks[J + 1] := Tmp;
-  end;
   BookmarkList.Items.BeginUpdate;
   try
     BookmarkList.Items.Clear;
@@ -973,7 +1359,7 @@ begin
         BookmarkList.Items.Add(Shown);
       end;
       if Length(FMarks) = 0 then
-        BookmarkList.Items.Add(rsBookmarksEmpty);
+        BookmarkList.Items.Add(BookmarksEmptyText);
     end;
   finally
     BookmarkList.Items.EndUpdate;
@@ -1035,11 +1421,18 @@ begin
     on E: Exception do
       ShowNotice(Format(rsSaveFailed, [E.Message]));
   end;
-  if not Result then
-    Exit;
-  SaveNow;
+  if Result then
+    SaveNow;
+  RefillBookmarks(AIndex);
+end;
+
+{ The list again after a rename or a delete, done or not: one that failed found the bookmark
+  removed by another copy, whose row goes now; other copies' changes show too. ARow is selected,
+  or the last row when there are fewer. }
+procedure TMainForm.RefillBookmarks(ARow: Integer);
+begin
   FillBookmarkList;
-  SelectBookmark(AIndex);
+  SelectBookmark(ARow);
 end;
 
 function TMainForm.DeleteBookmarkAt(AIndex: Integer): Boolean;
@@ -1053,11 +1446,9 @@ begin
     on E: Exception do
       ShowNotice(Format(rsSaveFailed, [E.Message]));
   end;
-  if not Result then
-    Exit;
-  SaveNow;
-  FillBookmarkList;
-  SelectBookmark(AIndex);
+  if Result then
+    SaveNow;
+  RefillBookmarks(AIndex);
 end;
 
 procedure TMainForm.GoToBookmarkAt(AIndex: Integer);
@@ -1111,7 +1502,7 @@ end;
 
 procedure TMainForm.BookmarkListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
-  if Shift <> [] then
+  if FullScreenEscape(Key, Shift) or (Shift <> []) then
     Exit;
   case Key of
     VK_RETURN: GoToBookmarkAt(BookmarkList.ItemIndex);
@@ -1132,17 +1523,10 @@ begin
     BookmarkList.ItemIndex := BookmarkList.ItemAtPos(Point(X, Y), True);
 end;
 
-{ A left click: the press selected the row, the release goes there. }
 procedure TMainForm.BookmarkListMouseUp(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
-var
-  Row: Integer;
 begin
-  if Button <> mbLeft then
-    Exit;
-  Row := BookmarkList.ItemAtPos(Point(X, Y), True);
-  if (Row >= 0) and (Row = BookmarkList.ItemIndex) then
-    GoToBookmarkAt(Row);
+  GoToBookmarkAt(ClickedRow(BookmarkList, Button, X, Y));   // -1 goes nowhere
 end;
 
 procedure TMainForm.MenuBookmarkGoClick(Sender: TObject);
@@ -1243,7 +1627,7 @@ begin
   OldCursor := Screen.Cursor;
   Screen.Cursor := crHourGlass;
   try
-    Found := FindAll(FSession.Doc.Text, UTF8Decode(AQuery), ARegex, Hits, Truncated, Error);
+    Found := FindHits(UTF8Decode(AQuery), ARegex, Hits, Truncated, Error);
   finally
     Screen.Cursor := OldCursor;
   end;
@@ -1264,10 +1648,16 @@ begin
     Exit;
   end;
   FillSearchList;
-  ShowSideTab(2);
+  ShowSideTab(SearchTab);
   From := FView.Position - 1;   // a hit right at the place is the first
   Index := NextHit(FHits, From);
   GoToHit(Index, FHits[Index].Position <= From);
+end;
+
+function TMainForm.FindHits(const AQuery: UnicodeString; ARegex: Boolean;
+  out AHits: TSearchHits; out ATruncated: Boolean; out AError: string): Boolean;
+begin
+  Result := FindAll(FSession.Doc.Text, AQuery, ARegex, AHits, ATruncated, AError);
 end;
 
 procedure TMainForm.FindNext;
@@ -1389,31 +1779,24 @@ end;
 
 procedure TMainForm.SearchListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
-  if (Key <> VK_RETURN) or (Shift <> []) then
+  if FullScreenEscape(Key, Shift) or (Key <> VK_RETURN) or (Shift <> []) then
     Exit;   // the arrows only move the selection
   GoToSearchRow(SearchList.ItemIndex);
   Key := 0;
 end;
 
-{ A left click: the press selected the row, the release goes there. }
 procedure TMainForm.SearchListMouseUp(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
-var
-  Row: Integer;
 begin
-  if Button <> mbLeft then
-    Exit;
-  Row := SearchList.ItemAtPos(Point(X, Y), True);
-  if (Row >= 0) and (Row = SearchList.ItemIndex) then
-    GoToSearchRow(Row);
+  GoToSearchRow(ClickedRow(SearchList, Button, X, Y));   // -1 goes nowhere
 end;
 
 procedure TMainForm.AccrueReading(AActive: Boolean; ANow: TDateTime);
 begin
   if not FSession.IsOpen then
     Exit;
-  if AActive and (WindowState <> wsMinimized) and (FLastActivity > 0)
-    and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000) then
+  if AActive and (WindowState <> wsMinimized) and (FView.AutoTurning or ((FLastActivity > 0)
+    and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000))) then
     FSession.AddReadingTime(1);
   UpdateReadTime;   // another copy's time comes in with a save, too
 end;
@@ -1426,7 +1809,42 @@ begin
     ReadTimeLabel.Caption := '';
 end;
 
-procedure TMainForm.RefreshRecentList;
+function TMainForm.FileStateIndex(const APath: string): Integer;
+begin
+  for Result := 0 to High(FFileStates) do
+    if SameFileName(FFileStates[Result].Path, APath) then
+      Exit;
+  Result := -1;
+end;
+
+procedure TMainForm.NoteFileState(const APath: string; AExists: Boolean);
+var
+  I: Integer;
+begin
+  I := FileStateIndex(APath);
+  if I < 0 then
+  begin
+    I := Length(FFileStates);
+    SetLength(FFileStates, I + 1);
+    FFileStates[I].Path := APath;
+  end;
+  FFileStates[I].Exists := AExists;
+end;
+
+function TMainForm.BookFileMissing(const APath: string; AProbe: Boolean): Boolean;
+var
+  I: Integer;
+begin
+  I := FileStateIndex(APath);
+  if (I < 0) and AProbe then
+  begin
+    NoteFileState(APath, FileExists(APath));
+    I := High(FFileStates);
+  end;
+  Result := (I >= 0) and not FFileStates[I].Exists;
+end;
+
+procedure TMainForm.RefreshRecentList(AProbe: Boolean);
 var
   I, Percent: Integer;
   Rec: TBookRecord;
@@ -1458,12 +1876,12 @@ begin
       else
         Day := '—';
       Row := Format(rsRecentRow, [Rec.Title, Percent, Day]);
-      if not FileExists(Rec.Path) then
+      if BookFileMissing(Rec.Path, AProbe) then
         Row := Row + rsRecentFileMissing;
       RecentList.Items.Add(Row);
     end;
     if Length(FRecent) = 0 then
-      RecentList.Items.Add(rsRecentEmpty);
+      RecentList.Items.Add(RecentEmptyText);
   finally
     RecentList.Items.EndUpdate;
   end;
@@ -1489,15 +1907,20 @@ end;
 procedure TMainForm.UpdateModeButton;
 begin
   if FSettings.ThemeMode = 'dark' then
-  begin
-    ModeButton.GlyphName := 'sun';
-    actToggleMode.Hint := rsHintLightMode;
-  end
+    ModeButton.GlyphName := 'sun'
   else
-  begin
     ModeButton.GlyphName := 'moon';
-    actToggleMode.Hint := rsHintDarkMode;
-  end;
+  actToggleMode.Hint := ShortcutHint(cmToggleMode);
+end;
+
+{ Play while the pages stand still, pause while they turn. }
+procedure TMainForm.UpdateAutoTurnButton;
+begin
+  if FView.AutoTurning then
+    AutoTurnButton.GlyphName := 'pause'
+  else
+    AutoTurnButton.GlyphName := 'play';
+  actAutoTurn.Hint := ShortcutHint(cmAutoTurn);
 end;
 
 procedure TMainForm.UpdateClock;
@@ -1569,7 +1992,7 @@ end;
 
 procedure TMainForm.RecentListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
-  if Shift <> [] then
+  if FullScreenEscape(Key, Shift) or (Shift <> []) then
     Exit;
   case Key of
     VK_RETURN: OpenRecent(RecentList.ItemIndex);
@@ -1628,6 +2051,7 @@ begin
     ShowStatus(Error);
   end;
   RefreshEncodingMenu;
+  UpdateAutoTurnButton;   // a new document stopped auto turning
 end;
 
 procedure TMainForm.actOpenExecute(Sender: TObject);
@@ -1709,12 +2133,20 @@ begin
   Result := TSettingsForm.Create(Self);
   Result.LoadFrom(FSettings);
   Result.OnSettingsChanged := @SettingsDialogChanged;
+  Result.OnSaveSettings := @SettingsDialogSave;
+  Result.OnConfirm := @Confirm;   // the shortcuts page asks as the main form does
 end;
 
-{ Every change in the dialog is applied, and saved, as it is made. }
+{ Every change in the dialog is applied as it is made; the file is written when the dialog
+  asks (SettingsDialogSave), once the changes stop or it closes. }
 procedure TMainForm.SettingsDialogChanged(Sender: TObject; const ASettings: TReaderSettings);
 begin
-  ApplySettings(ASettings);
+  ApplyLook(ASettings);
+end;
+
+procedure TMainForm.SettingsDialogSave(Sender: TObject);
+begin
+  StoreSettings;
 end;
 
 procedure TMainForm.actExitExecute(Sender: TObject);
@@ -1722,15 +2154,17 @@ begin
   Close;
 end;
 
-{ Stores the place and the library; a failure is a notice, a success lets the notice the
-  user closed come back should it be needed again. }
+{ Stores the place and the library; a failure is a notice, a save that wrote lets the notice the
+  user closed come back should it be needed again -- one skipped (another copy's lock, a file
+  that cannot be read now) does not. }
 function TMainForm.SaveNow: Boolean;
 begin
   Result := False;
   try
     FSession.Flush;
     Result := True;
-    FDismissed := '';
+    if FLibrary.SkippedSaves = 0 then
+      FDismissed := '';
   except
     on E: Exception do
       ShowNotice(Format(rsSaveFailed, [E.Message]));
@@ -1770,45 +2204,746 @@ begin
     if OnScreen then
     begin
       Position := poDesigned;
-      BoundsRect := R;
+      // also the restored bounds: a window that starts maximized has had no normal state for
+      // LCL to note them from (StoreWindowPlacement reads them)
+      SetRestoredBounds(R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top);
     end;
   end;
   if FSettings.WindowMaximized then
     WindowState := wsMaximized;
 end;
 
+{ The normal bounds -- the ones it has in the normal state, else the restored bounds LCL notes
+  of every normal state (none yet: the ones stored last time stay) -- and whether it is
+  maximized, or was when full screen began. Full screen itself is never kept; minimized, the
+  maximized flag stays as stored. }
 procedure TMainForm.StoreWindowPlacement;
+var
+  R: TRect;
 begin
-  case WindowState of
-    wsNormal:
-      begin
-        FSettings.WindowLeft := Left;
-        FSettings.WindowTop := Top;
-        FSettings.WindowWidth := Width;
-        FSettings.WindowHeight := Height;
-        FSettings.WindowMaximized := False;
-      end;
-    wsMaximized:
-      FSettings.WindowMaximized := True;   // keep the normal bounds stored last time
+  if not FFullScreen and (WindowState = wsNormal) then
+    R := BoundsRect
+  else
+    R := Bounds(RestoredLeft, RestoredTop, RestoredWidth, RestoredHeight);
+  if (R.Right > R.Left) and (R.Bottom > R.Top) then
+  begin
+    FSettings.WindowLeft := R.Left;
+    FSettings.WindowTop := R.Top;
+    FSettings.WindowWidth := R.Right - R.Left;
+    FSettings.WindowHeight := R.Bottom - R.Top;
   end;
+  if FFullScreen then
+    FSettings.WindowMaximized := FPreFullScreenMaximized
+  else
+    case WindowState of
+      wsNormal: FSettings.WindowMaximized := False;
+      wsMaximized: FSettings.WindowMaximized := True;
+    end;
 end;
 
 { Saves everything a later run needs; FormClose and FormDestroy each do it, so either
-  alone is enough. The failure as status text, '' when everything was saved. }
+  alone is enough. The library waits up to CloseWaitMs for another copy's save to end, the
+  first time only: after a save that wrote there is nothing left to write, and a lock that
+  outlasted that wait is tried once more, not waited for again. The failure as status text,
+  '' when everything was saved (or the library's save skipped). }
 function TMainForm.PersistState: string;
+var
+  Wait: Integer;
 begin
   StoreWindowPlacement;
   Result := WriteSettings;
+  if FCloseWaited then
+    Wait := 0
+  else
+    Wait := FCloseWaitMs;
+  FCloseWaited := True;
   if FSession.IsOpen then
-  begin
     FView.SetDoc(nil, 0);
-    try
-      FSession.Close;
-    except
-      on E: Exception do
-        Result := Format(rsSaveFailed, [E.Message]);
+  try
+    if FSession.IsOpen then
+      FSession.Close(Wait)
+    else
+      FLibrary.Save(Wait);   // what an earlier save skipped (a book closed or removed from the list)
+  except
+    on E: Exception do
+      Result := Format(rsSaveFailed, [E.Message]);
+  end;
+end;
+
+{ --- commands and their shortcuts --- }
+
+function TMainForm.ActionOf(ACommand: TCommand): TAction;
+begin
+  Result := nil;
+  case ACommand of
+    cmOpen: Result := actOpen;
+    cmCloseBook: Result := actCloseBook;
+    cmToggleSidebar: Result := actToggleSidebar;
+    cmToggleMode: Result := actToggleMode;
+    cmSettings: Result := actSettings;
+    cmAddBookmark: Result := actAddBookmark;
+    cmJump: Result := actJump;
+    cmFind: Result := actFind;
+    cmFindNext: Result := actFindNext;
+    cmFindPrev: Result := actFindPrev;
+    cmTocRules: Result := actTocRules;
+    cmFullScreen: Result := actFullScreen;
+    cmAutoTurn: Result := actAutoTurn;
+    cmSaveAs: Result := actSaveAs;
+    tyreader.commands.cmExit: Result := actExit;   // a form has a CMExit of its own
+    cmCopyPage: Result := actCopyPage;
+    cmNextLine: Result := actNextLine;
+    cmPrevLine: Result := actPrevLine;
+    cmNextPage: Result := actNextPage;
+    cmPrevPage: Result := actPrevPage;
+    cmNextParagraph: Result := actNextParagraph;
+    cmGotoStart: Result := actGotoStart;
+    cmGotoEnd: Result := actGotoEnd;
+  end;
+end;
+
+{ Every key goes to one command: the first, in TCommand order, that lists it and may have it
+  (EffectiveShortcuts). A settings file edited by hand can give a key to two commands, list it
+  twice for one, or give a global command a key that types; the shortcuts page shows the keys
+  the same way and does not let that happen. }
+procedure TMainForm.ApplyShortcuts;
+var
+  C: TCommand;
+  I: Integer;
+  Act: TAction;
+begin
+  FKeys := EffectiveShortcuts(FSettings.Shortcuts);
+  for C := Low(TCommand) to High(TCommand) do
+  begin
+    // a key the focused control leaves in its KeyDown goes to the action that has it, before
+    // the control can type it: on an action, a reading command's Space would never reach the
+    // find box
+    Act := ActionOf(C);
+    Act.SecondaryShortCuts.Clear;
+    if (C in ReadingCommands) or (Length(FKeys[C]) = 0) then
+      Act.ShortCut := 0
+    else
+    begin
+      Act.ShortCut := FKeys[C][0];
+      for I := 1 to High(FKeys[C]) do
+        Act.SecondaryShortCuts.AddObject(ShortcutToText(FKeys[C][I]),
+          TObject(PtrUInt(FKeys[C][I])));
     end;
   end;
+  UpdateHints;
+  // the rows of the empty lists say how to fill them
+  if (Length(FRecent) = 0) and (RecentList.Count = 1) then
+    RecentList.Items[0] := RecentEmptyText;
+  if FSession.IsOpen and (Length(FMarks) = 0) and (BookmarkList.Count = 1) then
+    BookmarkList.Items[0] := BookmarksEmptyText;
+end;
+
+{ The first shortcut of ACommand in effect, as text; '' when it has none. }
+function TMainForm.KeyText(ACommand: TCommand): string;
+begin
+  Result := '';
+  if Length(FKeys[ACommand]) > 0 then
+    Result := ShortcutToText(FKeys[ACommand][0]);
+end;
+
+{ The words of ACommand's hint, without the shortcut: what its button does now. }
+function TMainForm.HintName(ACommand: TCommand): string;
+begin
+  case ACommand of
+    cmOpen: Result := rsHintOpen;
+    cmToggleSidebar: Result := rsHintSidebar;
+    cmSettings: Result := rsHintSettings;
+    cmAddBookmark: Result := rsHintAddBookmark;
+    cmFind: Result := rsHintFind;
+    cmFindNext: Result := rsHintFindNext;
+    cmFindPrev: Result := rsHintFindPrev;
+    cmToggleMode:
+      if FSettings.ThemeMode = 'dark' then
+        Result := rsHintLightMode
+      else
+        Result := rsHintDarkMode;
+    cmAutoTurn:
+      if (FView <> nil) and FView.AutoTurning then
+        Result := rsHintAutoTurnStop
+      else
+        Result := rsHintAutoTurnStart;
+    cmFullScreen:
+      if FFullScreen then
+        Result := rsHintLeaveFullScreen
+      else
+        Result := rsHintFullScreen;
+  else
+    Result := CommandName(ACommand);
+  end;
+end;
+
+function TMainForm.ShortcutHint(ACommand: TCommand): string;
+var
+  Key: string;
+begin
+  Result := HintName(ACommand);
+  Key := KeyText(ACommand);
+  if Key <> '' then
+    Result := Format(rsHintWithShortcut, [Result, Key]);
+end;
+
+{ An action's hint is its controls' hint. }
+procedure TMainForm.UpdateHints;
+var
+  C: TCommand;
+begin
+  for C := Low(TCommand) to High(TCommand) do
+    ActionOf(C).Hint := ShortcutHint(C);
+end;
+
+function TMainForm.RecentEmptyText: string;
+begin
+  if KeyText(cmOpen) <> '' then
+    Result := Format(rsRecentEmpty, [KeyText(cmOpen)])
+  else
+    Result := rsRecentEmptyNoKey;
+end;
+
+function TMainForm.BookmarksEmptyText: string;
+begin
+  if KeyText(cmAddBookmark) <> '' then
+    Result := Format(rsBookmarksEmpty, [KeyText(cmAddBookmark)])
+  else
+    Result := rsBookmarksEmptyNoKey;
+end;
+
+{ --- auto turning --- }
+
+procedure TMainForm.actAutoTurnExecute(Sender: TObject);
+begin
+  if FView.AutoTurning then
+    FView.StopAutoTurn
+  else
+    FView.StartAutoTurn;   // nothing at the end of the book
+  UpdateAutoTurnButton;
+  SyncScrollThumb;   // where auto turning left it behind
+end;
+
+{ It reached the end of the book. }
+procedure TMainForm.ViewAutoTurnStopped(Sender: TObject);
+begin
+  UpdateAutoTurnButton;
+  SyncScrollThumb;
+  ShowStatus(rsAutoTurnEnded);
+end;
+
+procedure TMainForm.WindowStateChanged(AState: TWindowState);
+begin
+  if FView = nil then
+    Exit;   // the form file is still being read
+  if AState = wsMinimized then
+    FView.PauseAutoTurn(apMinimized)
+  else
+    FView.ResumeAutoTurn(apMinimized);
+  // the window left full screen by itself -- the restore button of the title bar over the page,
+  // a double-click on it -- or went into it: the bars follow. Minimized it stays full screen.
+  if FFullScreen and (AState in [wsNormal, wsMaximized]) then
+    LeaveFullScreenLayout
+  else if not FFullScreen and (AState = wsFullScreen) then
+  begin
+    FPreFullScreenMaximized := False;   // not known: the window went there without SetFullScreen
+    EnterFullScreenLayout;
+  end;
+end;
+
+procedure TMainForm.FormWindowStateChange(Sender: TObject);
+begin
+  WindowStateChanged(WindowState);
+end;
+
+{ --- the reading commands: their keys act on the page only (ViewKeyDown) --- }
+
+procedure TMainForm.actNextLineExecute(Sender: TObject);
+begin
+  FView.NextLine;
+end;
+
+procedure TMainForm.actPrevLineExecute(Sender: TObject);
+begin
+  FView.PrevLine;
+end;
+
+procedure TMainForm.actNextPageExecute(Sender: TObject);
+begin
+  FView.NextPage;
+end;
+
+procedure TMainForm.actPrevPageExecute(Sender: TObject);
+begin
+  FView.PrevPage;
+end;
+
+procedure TMainForm.actNextParagraphExecute(Sender: TObject);
+begin
+  FView.NextParagraph;
+end;
+
+procedure TMainForm.actGotoStartExecute(Sender: TObject);
+begin
+  FView.GotoStart;
+end;
+
+procedure TMainForm.actGotoEndExecute(Sender: TObject);
+begin
+  FView.GotoEnd;
+end;
+
+{ --- full screen: the bars over the page, the pointer --- }
+
+procedure TMainForm.actFullScreenExecute(Sender: TObject);
+begin
+  SetFullScreen(not FFullScreen);
+end;
+
+procedure TMainForm.EdgeTimerTimer(Sender: TObject);
+begin
+  EdgeTick(ScreenToClient(Mouse.CursorPos), Now);
+end;
+
+procedure TMainForm.SetFullScreen(AOn: Boolean);
+begin
+  if AOn = FFullScreen then
+    Exit;
+  DisableAlign;   // the page is laid out once, at the window's new size
+  try
+    if AOn then
+    begin
+      FPreFullScreenMaximized := WindowState = wsMaximized;
+      EnterFullScreenLayout;
+      WindowState := wsFullScreen;
+    end
+    else
+    begin
+      LeaveFullScreenLayout;
+      // TTyForm brings back the bounds from before full screen
+      if FPreFullScreenMaximized then
+        WindowState := wsMaximized
+      else
+        WindowState := wsNormal;
+    end;
+  finally
+    EnableAlign;
+  end;
+end;
+
+{ The bars hidden and out of the layout (alNone: shown over the page later, they take nothing
+  from it), the edges watched. }
+procedure TMainForm.EnterFullScreenLayout;
+var
+  O: TEdgeOverlay;
+  Refocus: Boolean;
+begin
+  FFullScreen := True;
+  Refocus := (ActiveControl <> nil) and (WindowBar.ContainsControl(ActiveControl)
+    or BottomBar.ContainsControl(ActiveControl) or SidePanel.ContainsControl(ActiveControl));
+  DisableAlign;
+  try
+    WindowBar.Visible := False;
+    WindowBar.Align := alNone;
+    BottomBar.Visible := False;
+    BottomBar.Align := alNone;
+    SidePanel.Visible := False;
+    SidePanel.Align := alNone;
+    SideSplitter.Visible := False;
+  finally
+    EnableAlign;
+  end;
+  for O := Low(TEdgeOverlay) to High(TEdgeOverlay) do
+    FOverlaySeen[O] := 0;
+  FOverlayHeld := [];
+  FLastCursor := Point(Low(Integer), Low(Integer));   // the first tick counts as a move
+  FCursorMoved := 0;
+  EdgeTimer.Enabled := True;
+  if Refocus then
+    FocusPage;
+  UpdateFullScreenButton;
+end;
+
+{ The bars back in the layout as they were -- the title bar above the notice strip, the sidebar
+  before its splitter -- and shown, the sidebar as its setting says; the pointer shown. }
+procedure TMainForm.LeaveFullScreenLayout;
+var
+  Refocus: Boolean;
+begin
+  FFullScreen := False;
+  EdgeTimer.Enabled := False;
+  ShowPointer;
+  Refocus := (ActiveControl <> nil) and SidePanel.ContainsControl(ActiveControl);
+  DisableAlign;
+  try
+    // aligned in the order of their places (TWinControl.AlignControls), not by the order the
+    // bars were last brought over the page in
+    SidePanel.Align := alLeft;
+    SidePanel.Left := 0;
+    WindowBar.Align := alTop;
+    WindowBar.Top := 0;
+    NoticeBar.Top := WindowBar.Height;
+    WindowBar.Visible := True;
+    BottomBar.Align := alBottom;
+    BottomBar.Top := ClientHeight - BottomBar.Height;
+    BottomBar.Visible := True;
+    UpdateSidebar;   // shown or hidden, the splitter after it
+  finally
+    EnableAlign;
+  end;
+  if Refocus and not SidePanel.Visible then
+    FocusPage;
+  UpdateFullScreenButton;
+end;
+
+procedure TMainForm.UpdateFullScreenButton;
+begin
+  if FFullScreen then
+    FullScreenButton.GlyphName := 'minimize'
+  else
+    FullScreenButton.GlyphName := 'maximize';
+  actFullScreen.Hint := ShortcutHint(cmFullScreen);
+end;
+
+{ The keys go to the page: the book, or the recent list without one. }
+procedure TMainForm.FocusPage;
+begin
+  if FView.HasDoc then
+    FocusView
+  else
+    GiveKeysTo(RecentList);
+end;
+
+{ Esc on the page or on a bar over it: closes the find bar while it shows, else leaves full
+  screen. False when it has nothing to do. }
+function TMainForm.HandleEscape: Boolean;
+begin
+  Result := True;
+  if FindBar.Visible then
+    CloseFindBar
+  else if FFullScreen then
+    SetFullScreen(False)
+  else
+    Result := False;
+end;
+
+{ A list's key: in full screen the sidebar's lists are over the page and the recent list is the
+  page, so Esc there is the page's (HandleEscape). True, the key taken, when it was. }
+function TMainForm.FullScreenEscape(var Key: Word; Shift: TShiftState): Boolean;
+begin
+  Result := (Key = VK_ESCAPE) and (Shift = []) and FFullScreen and HandleEscape;
+  if Result then
+    Key := 0;
+end;
+
+function TMainForm.OverlayBar(AOverlay: TEdgeOverlay): TWinControl;
+begin
+  case AOverlay of
+    eoTop: Result := WindowBar;
+    eoBottom: Result := BottomBar;
+  else
+    Result := SidePanel;
+  end;
+end;
+
+{ Where the bar goes over the page: along its edge of the form, the whole length of it. }
+function TMainForm.OverlayBounds(AOverlay: TEdgeOverlay): TRect;
+begin
+  case AOverlay of
+    eoTop: Result := Rect(0, 0, ClientWidth, WindowBar.Height);
+    eoBottom: Result := Rect(0, ClientHeight - BottomBar.Height, ClientWidth, ClientHeight);
+  else
+    Result := Rect(0, 0, SidePanel.Width, ClientHeight);
+  end;
+end;
+
+{ The sidebar only with a book open. }
+function TMainForm.OverlayAllowed(AOverlay: TEdgeOverlay): Boolean;
+begin
+  Result := (AOverlay <> eoLeft) or FSession.IsOpen;
+end;
+
+{ P in the form, within EdgeZone of the bar's edge. }
+function TMainForm.AtEdge(AOverlay: TEdgeOverlay; const P: TPoint): Boolean;
+var
+  Zone: Integer;
+begin
+  Result := PtInRect(Rect(0, 0, ClientWidth, ClientHeight), P);
+  if not Result then
+    Exit;
+  Zone := Scale96ToFont(EdgeZone);
+  case AOverlay of
+    eoTop: Result := P.Y < Zone;
+    eoBottom: Result := P.Y >= ClientHeight - Zone;
+  else
+    Result := P.X < Zone;
+  end;
+end;
+
+{ P on the bar or within OverlayMargin of it; or a control on it has the mouse (a drag on the
+  progress track that went off the bar) or the open popup menu (a bookmark's). }
+function TMainForm.OnOverlay(AOverlay: TEdgeOverlay; const P: TPoint): Boolean;
+var
+  Bar: TWinControl;
+  R: TRect;
+begin
+  Bar := OverlayBar(AOverlay);
+  R := Bar.BoundsRect;
+  InflateRect(R, Scale96ToFont(OverlayMargin), Scale96ToFont(OverlayMargin));
+  Result := PtInRect(R, P) or Bar.ContainsControl(GetCaptureControl)
+    or ((ActivePopupMenu <> nil) and (ActivePopupMenu.PopupComponent is TControl)
+      and Bar.ContainsControl(TControl(ActivePopupMenu.PopupComponent)));
+end;
+
+procedure TMainForm.ShowOverlay(AOverlay: TEdgeOverlay);
+var
+  Bar: TWinControl;
+begin
+  Bar := OverlayBar(AOverlay);
+  Bar.BoundsRect := OverlayBounds(AOverlay);
+  Bar.Visible := True;
+  Bar.BringToFront;   // over the page and whatever else is there
+end;
+
+{ A bar that goes with the keys on it gives them to the page. }
+procedure TMainForm.HideOverlay(AOverlay: TEdgeOverlay);
+var
+  Bar: TWinControl;
+  Refocus: Boolean;
+begin
+  Exclude(FOverlayHeld, AOverlay);
+  Bar := OverlayBar(AOverlay);
+  if not Bar.Visible then
+    Exit;
+  Refocus := (ActiveControl <> nil) and Bar.ContainsControl(ActiveControl);
+  Bar.Visible := False;
+  if Refocus then
+    FocusPage;
+end;
+
+{ The bars over the page follow the window's size. }
+procedure TMainForm.PlaceOverlays;
+var
+  O: TEdgeOverlay;
+begin
+  for O := Low(TEdgeOverlay) to High(TEdgeOverlay) do
+    if OverlayBar(O).Visible then
+      OverlayBar(O).BoundsRect := OverlayBounds(O);
+end;
+
+{ AControl's bounds in the form's client coordinates. }
+function TMainForm.FormRect(AControl: TControl): TRect;
+var
+  C: TControl;
+begin
+  Result := Bounds(0, 0, AControl.Width, AControl.Height);
+  C := AControl;
+  while (C <> nil) and (C <> Self) do
+  begin
+    OffsetRect(Result, C.Left, C.Top);
+    C := C.Parent;
+  end;
+end;
+
+{ P on the book's page and on no bar over it. }
+function TMainForm.PointerOverPage(const P: TPoint): Boolean;
+var
+  O: TEdgeOverlay;
+begin
+  Result := FView.Visible and PtInRect(FormRect(FView), P);
+  if Result then
+    for O := Low(TEdgeOverlay) to High(TEdgeOverlay) do
+      if OverlayBar(O).Visible and PtInRect(OverlayBar(O).BoundsRect, P) then
+        Exit(False);
+end;
+
+procedure TMainForm.ShowPointer;
+begin
+  if FView.Cursor <> crDefault then
+    FView.Cursor := crDefault;
+end;
+
+procedure TMainForm.EdgeTick(const ACursor: TPoint; ANow: TDateTime);
+
+  function MsSince(AThen: TDateTime): Int64;
+  begin
+    Result := Round((ANow - AThen) * MSecsPerDay);
+  end;
+
+var
+  O: TEdgeOverlay;
+begin
+  if not FFullScreen then
+    Exit;
+  if (ACursor.X <> FLastCursor.X) or (ACursor.Y <> FLastCursor.Y) then
+  begin
+    FLastCursor := ACursor;
+    FCursorMoved := ANow;
+    ShowPointer;
+  end;
+  for O := Low(TEdgeOverlay) to High(TEdgeOverlay) do
+    if not OverlayAllowed(O) then
+      HideOverlay(O)
+    else if AtEdge(O, ACursor) then
+    begin
+      if not OverlayBar(O).Visible then
+        ShowOverlay(O);
+      FOverlaySeen[O] := ANow;
+      Exclude(FOverlayHeld, O);   // the pointer's from now on
+    end
+    else if OverlayBar(O).Visible then
+    begin
+      if OnOverlay(O, ACursor) then
+      begin
+        FOverlaySeen[O] := ANow;
+        Exclude(FOverlayHeld, O);
+      end
+      else if not (O in FOverlayHeld) and (MsSince(FOverlaySeen[O]) > OverlayLingerMs) then
+        HideOverlay(O);
+    end;
+  if (FView.Cursor <> crNone) and (MsSince(FCursorMoved) >= PointerRestMs)
+    and PointerOverPage(ACursor) then
+    FView.Cursor := crNone;
+end;
+
+{ --- click to turn pages --- }
+
+procedure TMainForm.ViewMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+  X, Y: Integer);
+begin
+  PagePress(Button, Point(X, Y), Now);
+end;
+
+procedure TMainForm.ViewMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+  X, Y: Integer);
+begin
+  PageRelease(Button, Point(X, Y), Now);
+end;
+
+function TMainForm.WasInFront: Boolean;
+begin
+  if Assigned(FOnInFront) then
+    Result := FOnInFront()
+  else
+    Result := Application.Active;
+end;
+
+{ P within ClickSlop of where the page was pressed, either way. }
+function TMainForm.NearPress(const P: TPoint): Boolean;
+var
+  Slop: Integer;
+begin
+  Slop := Scale96ToFont(ClickSlop);
+  Result := (Abs(P.X - FClickFrom.X) <= Slop) and (Abs(P.Y - FClickFrom.Y) <= Slop);
+end;
+
+procedure TMainForm.PagePress(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
+begin
+  if AButton <> mbLeft then
+    Exit;
+  FClickFrom := P;
+  FClickTime := ANow;
+  FClickArmed := FSettings.ClickToTurn and FView.HasDoc and WasInFront;
+end;
+
+procedure TMainForm.PageRelease(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
+begin
+  if (AButton <> mbLeft) or not FClickArmed then
+    Exit;
+  FClickArmed := False;
+  if not NearPress(P) or (Round((ANow - FClickTime) * MSecsPerDay) > ClickMs)
+    or not FSettings.ClickToTurn or not FView.HasDoc then
+    Exit;
+  FLastActivity := ANow;   // reading, even at an end of the book where the page stays
+  if FClickFrom.X * 3 < FView.ClientWidth then
+    FView.PrevPage
+  else
+    FView.NextPage;
+end;
+
+{ --- copy the page; save as UTF-8 --- }
+
+{ A reading command (by default Ctrl+C on the page): the copy window; 复制并关闭 copies what it
+  says. }
+procedure TMainForm.actCopyPageExecute(Sender: TObject);
+var
+  Dialog: TCopyPageForm;
+begin
+  if not FView.HasDoc then
+    Exit;
+  Dialog := CreateCopyPageDialog;
+  try
+    if Dialog.ShowModal = mrOk then
+      CopyText(Dialog.TextToCopy);
+  finally
+    Dialog.Free;
+  end;
+end;
+
+function TMainForm.CreateCopyPageDialog: TCopyPageForm;
+begin
+  Result := TCopyPageForm.Create(Self);
+  Result.LoadText(FView.PageText);
+end;
+
+procedure TMainForm.CopyText(const AText: string);
+begin
+  if Assigned(FOnCopyText) then
+    FOnCopyText(AText)
+  else
+    Clipboard.AsText := AText;
+end;
+
+{ Offers <name>-UTF8.txt in the book's folder, so the habitual Enter, Enter never writes over the
+  book being read: normalized text and a lossy decode would stay in it for good. Choosing the
+  book's own file still saves over it (the dialog asks before it replaces a file), and a book read
+  in another encoding becomes UTF-8. }
+procedure TMainForm.actSaveAsExecute(Sender: TObject);
+var
+  Target: string;
+begin
+  if not FSession.IsOpen then
+    Exit;
+  Target := ChangeFileExt(FSession.Book.Path, '') + '-UTF8.txt';
+  if ChooseSaveFile(Target) then
+    SaveBookAs(Target);
+end;
+
+function TMainForm.ChooseSaveFile(var AFileName: string): Boolean;
+begin
+  SaveDlg.InitialDir := ExtractFilePath(AFileName);
+  SaveDlg.FileName := ExtractFileName(AFileName);
+  Result := SaveDlg.Execute;
+  if Result then
+    AFileName := SaveDlg.FileName;
+end;
+
+function TMainForm.SaveBookAs(const AFileName: string): Boolean;
+var
+  Target: string;
+begin
+  Result := False;
+  if not FSession.IsOpen then
+    Exit;
+  Target := ExpandFileName(AFileName);
+  try
+    SaveTextAtomic(Target, UTF8Encode(WithLineEndings(FSession.Doc.Text)));
+  except
+    on E: Exception do
+    begin
+      ShowNotice(Format(rsSaveFailed, [E.Message]));
+      Exit;
+    end;
+  end;
+  Result := True;
+  // the file read now is UTF-8 whatever it was read as: the next open must read it so to find
+  // the same text, and the place in it
+  if SameFileName(Target, FSession.Book.Path) then
+  begin
+    FLibrary.SetEncoding(FSession.Book, EncodingToName(beUTF8));
+    SaveNow;   // a failure is a notice; the encoding stays in this run's library
+  end;
+  ShowStatus(Format(rsSavedAs, [ExtractFileName(Target)]));
 end;
 
 end.

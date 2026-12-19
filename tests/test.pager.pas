@@ -44,6 +44,12 @@ type
     procedure DegenerateMetrics;
     procedure MemoIsRefreshedByMemoDrivenMoves;
     procedure ScrollsBackDownAfterScrollingUpOnTheLastPage;
+    procedure HugeScrollDeltaDoesNotOverflow;
+    procedure ScrollStopsSmoothlyAtTheEnd;
+    procedure LongScrollIsLinear;
+    procedure PrevPageWithAnOffset;
+    procedure NextParagraphSkipsBlankLines;
+    procedure ScrollEndIsKeptUntilConfigure;
   end;
 
 implementation
@@ -367,6 +373,162 @@ begin
   AssertTrue('scroll back down', P.ScrollPixels(5));
   AssertEquals(108, P.TopPos);  AssertEquals(0, P.TopOffset);
   AssertFalse('no further', P.ScrollPixels(5));
+end;
+
+{ A short book (8 lines of 30 px, under three 100 px pages), so one call reaches the end:
+  a call moves at most ten view heights. The first call leaves a pixel offset, which the
+  huge delta once overflowed into a negative offset. }
+procedure TPagerTest.HugeScrollDeltaDoesNotOverflow;
+var
+  V: TVisibleLines;
+begin
+  Build(MakeDoc(8));
+  AssertTrue(P.ScrollPixels(7));
+  AssertTrue('to the end', P.ScrollPixels(High(Integer)));
+  AssertTrue('no negative offset', P.TopOffset >= 0);
+  AssertTrue('at the end', P.AtEnd);
+  V := P.VisibleLines;
+  AssertEquals('the last line is shown', 42, V[High(V)].Span.Start);
+  AssertFalse('no further', P.ScrollPixels(High(Integer)));
+  AssertTrue('back', P.ScrollPixels(Low(Integer)));
+  AssertEquals('at the start', 0, P.TopPos);
+  AssertEquals(0, P.TopOffset);
+  AssertFalse(P.ScrollPixels(Low(Integer)));
+end;
+
+{ From the last page but one, one pixel at a time: every step moves the text up by exactly one
+  pixel, and the scroll stops where the last line's bottom is on the bottom edge of the view.
+  With 110 px the line-aligned last page shows the last line higher than that. }
+procedure TPagerTest.ScrollStopsSmoothlyAtTheEnd;
+var
+  Before, After: TVisibleLines;
+  J, Steps, LastStart, Top, Off: Integer;
+  Step: string;
+begin
+  Build(MixedDoc, 110);
+  P.GotoEnd;
+  Before := P.VisibleLines;
+  LastStart := Before[High(Before)].Span.Start;
+  AssertTrue(P.PrevPage);
+  AssertFalse('the last line is below this page', P.AtEnd);
+  Steps := 0;
+  Before := P.VisibleLines;
+  Top := P.TopPos;
+  Off := P.TopOffset;
+  while P.ScrollPixels(1) do
+  begin
+    Inc(Steps);
+    Step := 'step ' + IntToStr(Steps) + ': ';
+    AssertTrue(Step + 'ends', Steps < 1000);
+    AssertTrue(Step + 'forward', (P.TopPos > Top) or ((P.TopPos = Top) and (P.TopOffset > Off)));
+    After := P.VisibleLines;
+    // the line now at the top was on screen before, one pixel lower
+    J := 0;
+    while (J <= High(Before)) and (Before[J].Span.Start <> After[0].Span.Start) do
+      Inc(J);
+    AssertTrue(Step + 'the top line was on screen', J <= High(Before));
+    AssertEquals(Step + 'one pixel', Before[J].Y - 1, After[0].Y);
+    Before := After;
+    Top := P.TopPos;
+    Off := P.TopOffset;
+  end;
+  AssertTrue('scrolled more than a line', Steps > Metrics.LineHeight);
+  AssertTrue(P.AtEnd);
+  AssertEquals('the last line is the last one shown', LastStart, Before[High(Before)].Span.Start);
+  AssertEquals('its bottom is on the bottom edge', Metrics.ViewHeight,
+    Before[High(Before)].Y + Metrics.LineHeight);
+  AssertFalse('no further', P.ScrollPixels(1));
+  AssertEquals(Top, P.TopPos);
+  AssertEquals(Off, P.TopOffset);
+end;
+
+{ 100 calls of ten view heights (2,000,000 px) into a 5 MB book (2.5 million UTF-16 units,
+  about 490,000 lines of 20 and 30 px): each call finds the end once instead of testing for
+  it on every line it passes. }
+procedure TPagerTest.LongScrollIsLinear;
+const
+  ParaChars = 60;
+  ParaCount = 41000;
+var
+  S: UnicodeString;
+  I, Moved: Integer;
+  T0, Ms: QWord;
+begin
+  S := '';
+  SetLength(S, ParaCount * (ParaChars + 1) - 1);
+  FillWord(S[1], Length(S), $4E2D);
+  for I := 1 to ParaCount - 1 do
+    S[I * (ParaChars + 1)] := #10;
+  Build(S, 2000);
+  Moved := 0;
+  T0 := GetTickCount64;
+  for I := 1 to 100 do
+    if P.ScrollPixels(10 * Metrics.ViewHeight) then
+      Inc(Moved);
+  Ms := GetTickCount64 - T0;
+  AssertEquals('every call moves', 100, Moved);
+  AssertFalse('the end is still ahead', P.AtEnd);
+  AssertTrue(Format('100 calls took %d ms', [Ms]), Ms < 300);
+end;
+
+{ Lines start every 6 units and are 30 px apart; 3 fit in 100 px. }
+procedure TPagerTest.PrevPageWithAnOffset;
+var
+  V: TVisibleLines;
+begin
+  Build(MakeDoc(20));
+  P.GotoPos(60);
+  AssertTrue(P.ScrollPixels(7));
+  AssertEquals(60, P.TopPos);
+  AssertEquals(7, P.TopOffset);
+  AssertTrue(P.PrevPage);
+  AssertEquals(0, P.TopOffset);
+  AssertEquals('the page that ends with the half-hidden line', 48, P.TopPos);
+  V := P.VisibleLines;
+  AssertEquals('that line is the last one shown', 60, V[High(V)].Span.Start);
+  AssertTrue('in full', V[High(V)].Y + Metrics.LineHeight <= Metrics.ViewHeight);
+  AssertTrue(P.NextPage);
+  AssertEquals('back to the line from before the scroll', 60, P.TopPos);
+  AssertEquals(0, P.TopOffset);
+end;
+
+{ Paragraph starts: text at 0; blank at 6 (two U+3000), 9 (two tabs, which the text turns into
+  spaces) and 12 (tab, U+3000, space); text at 16, 22, ... }
+procedure TPagerTest.NextParagraphSkipsBlankLines;
+var
+  V: TVisibleLines;
+begin
+  Build(Cjk(5) + #10#$3000#$3000#10#9#9#10#9#$3000' '#10 + MakeDoc(10));
+  V := P.VisibleLines;
+  AssertEquals('the layout gives the blank paragraphs no line', 16, V[1].Span.Start);
+  AssertTrue(P.NextParagraph);
+  AssertEquals('the blank paragraphs are skipped', 16, P.TopPos);
+  AssertTrue(P.NextParagraph);
+  AssertEquals(22, P.TopPos);
+end;
+
+{ 260 one-line paragraphs: the four whose lines lead up to the scroll end (256..259) share the
+  layout cache's slots with the four at the top of the book (0..3), so finding the end again on
+  every step down would lay both groups out again each time. The end is found once; a new
+  configuration (here a taller view) finds it again. }
+procedure TPagerTest.ScrollEndIsKeptUntilConfigure;
+var
+  I: Integer;
+  V: TVisibleLines;
+begin
+  Build(MakeDoc(260));
+  AssertTrue(P.ScrollPixels(1));   // finds the end, which pushes 1..3 out
+  AssertTrue(P.ScrollPixels(1));   // lays 1..3 out again
+  FCalls := 0;
+  for I := 1 to 7 do   // to offset 9; from 10 on the walk to the page's end reaches paragraph 4
+    AssertTrue(P.ScrollPixels(1));
+  AssertEquals('nothing laid out again on the way down', 0, FCalls);
+  Metrics.ViewHeight := 160;
+  P.Configure(Params, Metrics, @WidthOf);
+  while P.ScrollPixels(1000) do ;
+  V := P.VisibleLines;
+  AssertEquals('the last line is the last one shown', 259 * 6, V[High(V)].Span.Start);
+  AssertEquals('its bottom is on the new bottom edge', 160, V[High(V)].Y + Metrics.LineHeight);
 end;
 
 initialization

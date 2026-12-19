@@ -9,6 +9,7 @@ uses
 
 const
   LibraryFormat = 2;   // the file format this build writes, as "version"
+  LibrarySaveWaitMs = 2000;   // how long a save waits for the lock another copy holds
 
 { Maps a position in a text of AOldLength to the same relative place in a text of
   ANewLength. The result is always within 0..ANewLength. }
@@ -116,6 +117,11 @@ type
     - Newer format. A read that sees a "version" above LibraryFormat sets NewerFormat:
       memory still merges what this build understands, but no save writes the file for the
       rest of the run, since this build would drop what the newer one added.
+    - One save at a time. A save holds <file>.lock from its read to its write, so no copy
+      writes between another's read and write (the later write would drop the earlier
+      one's changes). A save that does not get the lock in its wait (LibrarySaveWaitMs by
+      default) writes nothing and keeps every mark, as one that cannot read the file does
+      (SkippedSaves counts both).
     A successful save clears every mark: the place and details groups, the bookmarks'
     Changed flags, the removals and the time added. }
   TLibrary = class
@@ -131,6 +137,7 @@ type
     FNeedsNewId: Boolean;   // the last read found no id (file missing, corrupt or id-less)
     FNewerFormat: Boolean;
     FSetAsideCount: Integer;
+    FSkippedSaves: Integer;
     procedure Retire(AIndex: Integer);
     function GetCount: Integer;
     function Find(const AFingerprint: string): TBookRecord;
@@ -167,17 +174,19 @@ type
     { False when ABook has no bookmark AId. }
     function RenameBookmark(ABook: TBookRecord; const AId, AName: string): Boolean;
     function RemoveBookmark(ABook: TBookRecord; const AId: string): Boolean;
-    function RestoredPosition(ABook: TBookRecord; ANewLength: Integer): Integer;
     function Recent(AMax: Integer): TBookRecords;
     procedure Remove(ABook: TBookRecord);
     { Reads the file again as a save does, without writing. A file found missing or corrupt
       while memory holds records makes the library dirty: the next save writes it back. }
     procedure Reload;
-    { Reads the file again and writes it merged with this run's changes. No-op when
-      nothing changed, when the file cannot be read now (it may be intact on disk; Dirty
-      stays True and the next save tries again), and once NewerFormat is set (Dirty stays
-      True). Raises when writing fails; Dirty then stays True. }
-    procedure Save;
+    { Reads the file again and writes it merged with this run's changes, holding the
+      file's lock (TFileLock) from the read to the write; another copy's lock is waited for
+      up to AWaitMs (0: one try). No-op when nothing changed; when another copy holds the
+      lock past AWaitMs, or the file cannot be read now (it may be intact on disk): Dirty
+      stays True, SkippedSaves counts it and the next save tries again; and once NewerFormat
+      is set (Dirty stays True). Raises when writing fails, and at once when the lock file
+      cannot be created or written at all (see TFileLock.Acquire); Dirty then stays True. }
+    procedure Save(AWaitMs: Integer = LibrarySaveWaitMs);
     property Count: Integer read GetCount;
     property Dirty: Boolean read FDirty;
     property LoadResult: TJsonLoadResult read FLoadResult;   // of the read at Create
@@ -189,6 +198,10 @@ type
     property NewerFormat: Boolean read FNewerFormat;
     { Reads after the one at Create that found the file corrupt and set it aside. }
     property SetAsideCount: Integer read FSetAsideCount;
+    { Saves in a row that wrote nothing although the library was dirty: the file could not
+      be read, or another copy held the lock past the save's wait. 0 after a save that
+      wrote. A save that raises, and one held back by NewerFormat, leave it as it is. }
+    property SkippedSaves: Integer read FSkippedSaves;
   end;
 
 implementation
@@ -861,11 +874,6 @@ begin
   FDirty := True;
 end;
 
-function TLibrary.RestoredPosition(ABook: TBookRecord; ANewLength: Integer): Integer;
-begin
-  Result := ScalePosition(ABook.Position, ABook.TextLength, ANewLength);
-end;
-
 function TLibrary.Recent(AMax: Integer): TBookRecords;
 var
   Sorted: TBookRecords;
@@ -915,8 +923,9 @@ begin
     end;
 end;
 
-procedure TLibrary.Save;
+procedure TLibrary.Save(AWaitMs: Integer);
 var
+  Lock: TFileLock;
   Root, Item, MarkItem: TJSONObject;
   Books, MarkItems: TJSONArray;
   I, K: Integer;
@@ -926,55 +935,68 @@ var
 begin
   if not FDirty then
     Exit;
-  FileState := ReadFile;
-  if FileState = jlUnreadable then
-    Exit;   // never write over what cannot be read; a later save tries again
-  if FNewerFormat then
-    Exit;   // never write over what a newer build wrote: this one would drop what it adds
-  if FNeedsNewId or (FLibraryId = '') then
+  // the read, the merge and the write go together: no other copy writes in between
+  if not TFileLock.Acquire(FFileName, AWaitMs, Lock) then
   begin
-    FLibraryId := NewLibraryId;   // what other copies will compare with
-    FNeedsNewId := False;
+    Inc(FSkippedSaves);   // another copy holds the file; a later save tries again
+    Exit;
   end;
-  Root := TJSONObject.Create;
   try
-    Root.Add('version', LibraryFormat);
-    Root.Add('libraryId', FLibraryId);
-    Books := TJSONArray.Create;
-    Root.Add('books', Books);
-    for I := 0 to High(FBooks) do
+    FileState := ReadFile;
+    if FileState = jlUnreadable then
     begin
-      Rec := FBooks[I];   // the read above dropped what another copy removed
-      Item := TJSONObject.Create;
-      Item.Add('fingerprint', Rec.Fingerprint);
-      Item.Add('path', Rec.Path);
-      Item.Add('title', Rec.Title);
-      Item.Add('position', Rec.Position);
-      Item.Add('textLength', Rec.TextLength);
-      Item.Add('placeExcerpt', Rec.PlaceExcerpt);
-      Item.Add('encoding', Rec.Encoding);
-      Item.Add('lastRead', FormatStamp(Rec.LastRead));
-      Item.Add('tocPattern', Rec.TocPattern);
-      Item.Add('readSeconds', Rec.ReadSeconds);
-      MarkItems := TJSONArray.Create;
-      Item.Add('bookmarks', MarkItems);
-      Marks := Bookmarks(Rec);
-      for K := 0 to High(Marks) do
-      begin
-        MarkItem := TJSONObject.Create;
-        MarkItem.Add('id', Marks[K].Id);
-        MarkItem.Add('position', Marks[K].Position);
-        MarkItem.Add('textLength', Marks[K].TextLength);
-        MarkItem.Add('name', Marks[K].Name);
-        MarkItem.Add('excerpt', Marks[K].Excerpt);
-        MarkItem.Add('created', FormatStamp(Marks[K].Created));
-        MarkItems.Add(MarkItem);
-      end;
-      Books.Add(Item);
+      Inc(FSkippedSaves);   // never write over what cannot be read; a later save tries again
+      Exit;
     end;
-    SaveJsonObjectAtomic(FFileName, Root);
+    if FNewerFormat then
+      Exit;   // never write over what a newer build wrote: this one would drop what it adds
+    if FNeedsNewId or (FLibraryId = '') then
+    begin
+      FLibraryId := NewLibraryId;   // what other copies will compare with
+      FNeedsNewId := False;
+    end;
+    Root := TJSONObject.Create;
+    try
+      Root.Add('version', LibraryFormat);
+      Root.Add('libraryId', FLibraryId);
+      Books := TJSONArray.Create;
+      Root.Add('books', Books);
+      for I := 0 to High(FBooks) do
+      begin
+        Rec := FBooks[I];   // the read above dropped what another copy removed
+        Item := TJSONObject.Create;
+        Item.Add('fingerprint', Rec.Fingerprint);
+        Item.Add('path', Rec.Path);
+        Item.Add('title', Rec.Title);
+        Item.Add('position', Rec.Position);
+        Item.Add('textLength', Rec.TextLength);
+        Item.Add('placeExcerpt', Rec.PlaceExcerpt);
+        Item.Add('encoding', Rec.Encoding);
+        Item.Add('lastRead', FormatStamp(Rec.LastRead));
+        Item.Add('tocPattern', Rec.TocPattern);
+        Item.Add('readSeconds', Rec.ReadSeconds);
+        MarkItems := TJSONArray.Create;
+        Item.Add('bookmarks', MarkItems);
+        Marks := Bookmarks(Rec);
+        for K := 0 to High(Marks) do
+        begin
+          MarkItem := TJSONObject.Create;
+          MarkItem.Add('id', Marks[K].Id);
+          MarkItem.Add('position', Marks[K].Position);
+          MarkItem.Add('textLength', Marks[K].TextLength);
+          MarkItem.Add('name', Marks[K].Name);
+          MarkItem.Add('excerpt', Marks[K].Excerpt);
+          MarkItem.Add('created', FormatStamp(Marks[K].Created));
+          MarkItems.Add(MarkItem);
+        end;
+        Books.Add(Item);
+      end;
+      SaveJsonObjectAtomic(FFileName, Root);
+    finally
+      Root.Free;
+    end;
   finally
-    Root.Free;
+    Lock.Free;
   end;
   // written: the file's values win again until this run changes a record or a bookmark,
   // and the time added so far is in the file's
@@ -991,6 +1013,7 @@ begin
   end;
   FRemoved := nil;
   FDirty := False;
+  FSkippedSaves := 0;
 end;
 
 end.

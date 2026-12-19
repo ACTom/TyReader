@@ -3,11 +3,12 @@ program tyreadertests;
 {$mode objfpc}{$H+}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms, consoletestrunner,
   tyControls.BuiltinThemes, tyControls.Controller,
   tyreader.paths, test.support,
   test.smoke, test.encoding, test.formats, test.textdoc, test.toc, test.layout, test.pager, test.settings,
-  test.bookshelf, test.session, test.view, test.mainform, test.cmdline, test.settingsform, test.search, test.tocrulesform, test.lang;
+  test.bookshelf, test.session, test.view, test.mainform, test.cmdline, test.settingsform, test.search, test.tocrulesform, test.lang, test.commands, test.copyform;
 
 type
   TTyTestRunner = class(consoletestrunner.TTestRunner)
