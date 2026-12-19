@@ -92,6 +92,8 @@ type
     procedure UnreadableFileCountsAsSkipped;
     procedure SkippedSaveKeepsBookmarkMarks;
     procedure FailedWriteKeepsBookmarkMarks;
+    procedure UncreatableLockFailsTheSaveAtOnce;
+    procedure ReadOnlyLockFileFailsTheSaveAtOnce;
   end;
 
 implementation
@@ -1727,6 +1729,72 @@ begin
   L2 := Reload;
   AssertEquals('written', Id, MarkIds(L2, 'a'));
   AssertEquals('with the other copy''s place', 7, PositionIn(L2, 'a'));
+end;
+
+{ A data folder where nothing can be created (here a file stands where its folder should
+  be): nobody holds the lock, so the save fails at once with the reason, as a write that
+  fails does, instead of waiting for it and counting a skip. }
+procedure TLibraryTest.UncreatableLockFailsTheSaveAtOnce;
+var
+  Lib: TLibrary;
+  Raised: Boolean;
+  Start, Took: QWord;
+begin
+  WriteFile(FDir + 'afile', 'x');
+  Lib := TLibrary.Create(FDir + 'afile' + PathDelim + 'library.json');
+  try
+    Lib.OpenBook(FA, T1);
+    AssertTrue('a change to save', Lib.Dirty);
+    Raised := False;
+    Start := GetTickCount64;
+    try
+      Lib.Save;
+    except
+      on Exception do
+        Raised := True;
+    end;
+    Took := GetTickCount64 - Start;
+    AssertTrue('raised', Raised);
+    AssertTrue('at once (' + IntToStr(Took) + ' ms)', Took < 500);
+    AssertTrue('the change is kept', Lib.Dirty);
+    AssertEquals('not a skipped save', 0, Lib.SkippedSaves);
+  finally
+    Lib.Free;
+  end;
+end;
+
+{ A lock file that exists but cannot be written: no holder letting go would change that,
+  so the save fails at once too. }
+procedure TLibraryTest.ReadOnlyLockFileFailsTheSaveAtOnce;
+var
+  LockName: string;
+  Raised: Boolean;
+  Start, Took: QWord;
+begin
+  LockName := FLibFile + '.lock';
+  WriteFile(LockName, '');
+  L.OpenBook(FA, T1);
+  if FileSetAttr(LockName, faReadOnly) <> 0 then
+    Exit;   // this platform sets no such attribute: nothing to test
+  try
+    if not FileIsReadOnly(LockName) then
+      Exit;   // writable all the same: nothing to test
+    Raised := False;
+    Start := GetTickCount64;
+    try
+      L.Save;
+    except
+      on Exception do
+        Raised := True;
+    end;
+    Took := GetTickCount64 - Start;
+    AssertTrue('raised', Raised);
+    AssertTrue('at once (' + IntToStr(Took) + ' ms)', Took < 500);
+    AssertTrue('the change is kept', L.Dirty);
+    AssertEquals('not a skipped save', 0, L.SkippedSaves);
+  finally
+    FileSetAttr(LockName, faArchive);   // or the clean-up cannot delete it
+  end;
 end;
 
 initialization

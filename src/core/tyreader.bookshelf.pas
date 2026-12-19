@@ -184,7 +184,8 @@ type
       another copy holds the lock past LibrarySaveWaitMs, or the file cannot be read now (it
       may be intact on disk): Dirty stays True, SkippedSaves counts it and the next save
       tries again; and once NewerFormat is set (Dirty stays True). Raises when writing
-      fails; Dirty then stays True. }
+      fails, and at once when the lock file cannot be created or written at all (see
+      TFileLock.Acquire); Dirty then stays True. }
     procedure Save;
     property Count: Integer read GetCount;
     property Dirty: Boolean read FDirty;

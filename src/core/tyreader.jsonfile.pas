@@ -18,7 +18,10 @@ type
     FStream: TFileStream;
   public
     { Holds <AFileName>.lock open exclusively; False when another process holds it after
-      ATimeoutMs (polling every 25 ms). Free releases it. }
+      ATimeoutMs (polling every 25 ms). Raises at once, with the open's EStreamError and the
+      system's reason, when the lock cannot be had at all: the lock file does not exist and
+      cannot be created (a folder that cannot be written or made), or it is read-only.
+      Free releases it. }
     class function Acquire(const AFileName: string; ATimeoutMs: Integer;
       out ALock: TFileLock): Boolean;
     destructor Destroy; override;
@@ -66,7 +69,11 @@ begin
       Stream := TFileStream.Create(LockName, fmCreate or fmShareExclusive);
     except
       on EStreamError do
-        ;   // another holder: try again until the time is up
+        // nobody holds a file that does not exist (a holder's lock is a sharing violation
+        // or EWOULDBLOCK on a file that does), and none lets go of a read-only one: waiting
+        // would not help. Else another copy holds it: try again until the time is up.
+        if not FileExists(LockName) or FileIsReadOnly(LockName) then
+          raise;
     end;
     if Stream <> nil then
     begin

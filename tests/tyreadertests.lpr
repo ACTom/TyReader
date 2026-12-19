@@ -3,6 +3,7 @@ program tyreadertests;
 {$mode objfpc}{$H+}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms, consoletestrunner,
   tyControls.BuiltinThemes, tyControls.Controller,
   tyreader.paths, test.support,
