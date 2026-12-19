@@ -37,6 +37,7 @@ type
     FTextArea: TRect;
     FLineHeight, FParaGap, FLetterSpacing: Integer;
     FWheelRest: Integer;
+    FHighlightPos, FHighlightLength: Integer;   // length 0 = no highlight
     function GetHasDoc: Boolean;
     function GetPosition: Integer;
     function GetProgress: Double;
@@ -49,6 +50,12 @@ type
     function CheckGeometry: Boolean;
     procedure RequestRepaint;
     procedure Move(AMove: TPagerMove; AArg: Integer = 1);
+    { The x extent, in client px, of the characters of ALine that overlap [AFrom, ATo), from
+      the widths the layout used. False when none does. }
+    function CellsExtent(const ALine: TVisibleLine; const AText: UnicodeString;
+      AFrom, ATo: Integer; out ALeft, ARight: Integer): Boolean;
+    procedure PaintHighlight(APainter: TTyPainter; const ALines: TVisibleLines;
+      const AText: UnicodeString);
     procedure PaintLines(APainter: TTyPainter; AColor: TTyColor);
     procedure PaintEndMarker(APainter: TTyPainter; const ALast: TVisibleLine; AColor: TTyColor);
     procedure CMWantSpecialKey(var Message: TLMKey); message CM_WANTSPECIALKEY;
@@ -74,7 +81,16 @@ type
     procedure GotoStart;
     procedure GotoEnd;
     procedure RenderTo(ACanvas: TCanvas; const ARect: TRect; APPI: Integer);
+    { Marks ALength UTF-16 units from APos with the theme's text-selection colour; ALength <= 0
+      clears the mark. SetDoc clears it too. }
+    procedure SetHighlight(APos, ALength: Integer);
+    { The cell of the character at APos in client px: left and right from the layout widths,
+      top and bottom its line's box. An empty rect when that character is not on a visible
+      line. }
+    function CharRect(APos: Integer): TRect;
     property HasDoc: Boolean read GetHasDoc;
+    property HighlightPos: Integer read FHighlightPos;
+    property HighlightLength: Integer read FHighlightLength;
     property Position: Integer read GetPosition;
     property Progress: Double read GetProgress;
     property TextLength: Integer read GetTextLength;
@@ -138,7 +154,7 @@ implementation
 
 uses
   Math, LazUTF8,
-  tyControls.StyleModel, tyControls.Css.AddOns,
+  tyControls.Controller, tyControls.StyleModel, tyControls.Css.AddOns,
   tyreader.platform, tyreader.strings;
 
 const
@@ -151,6 +167,26 @@ const
 function ScaledPx(AValue, APPI: Integer): Integer; inline;
 begin
   Result := MulDiv(AValue, APPI, DefaultPPI);
+end;
+
+{ The code point at 0-based offset P, read as the layout reads it: a surrogate pair whose two
+  halves are both before AEnd is one character. ALen receives its length in UTF-16 units. }
+function CodePointAt(const AText: UnicodeString; P, AEnd: Integer; out ALen: Integer): Cardinal;
+var
+  Hi, Lo: Cardinal;
+begin
+  Hi := Ord(AText[P + 1]);
+  ALen := 1;
+  Result := Hi;
+  if (Hi >= $D800) and (Hi <= $DBFF) and (P + 1 < AEnd) then
+  begin
+    Lo := Ord(AText[P + 2]);
+    if (Lo >= $DC00) and (Lo <= $DFFF) then
+    begin
+      Result := $10000 + ((Hi - $D800) shl 10) + (Lo - $DC00);
+      ALen := 2;
+    end;
+  end;
 end;
 
 { TTyReaderView }
@@ -343,6 +379,8 @@ begin
   FDoc := ADoc;
   FConfigured := False;
   FWheelRest := 0;
+  FHighlightPos := 0;
+  FHighlightLength := 0;
   if FDoc <> nil then
   begin
     FPager := TReaderPager.Create(FDoc);
@@ -430,10 +468,60 @@ begin
     Faint, taCenter, tlTop, False);
 end;
 
+function TTyReaderView.CellsExtent(const ALine: TVisibleLine; const AText: UnicodeString;
+  AFrom, ATo: Integer; out ALeft, ARight: Integer): Boolean;
+var
+  P, N, X, W, LineEnd: Integer;
+begin
+  Result := False;
+  ALeft := 0;
+  ARight := 0;
+  LineEnd := ALine.Span.Start + ALine.Span.Len;
+  if (ALine.Span.Start >= ATo) or (LineEnd <= AFrom) then
+    Exit;
+  P := ALine.Span.Start;
+  X := FTextArea.Left + ALine.Span.Indent;
+  while (P < LineEnd) and (P < ATo) do
+  begin
+    W := CharWidth(CodePointAt(AText, P, LineEnd, N)) + FLetterSpacing;
+    if P + N > AFrom then
+    begin
+      if not Result then
+        ALeft := X;
+      Result := True;
+      ARight := X + W;
+    end;
+    Inc(X, W);
+    Inc(P, N);
+  end;
+end;
+
+{ Fills the highlighted part of every visible line, the line's full height, in the background
+  colour of the theme's TyTextSelection (as TTyEdit fills selected text). }
+procedure TTyReaderView.PaintHighlight(APainter: TTyPainter; const ALines: TVisibleLines;
+  const AText: UnicodeString);
+var
+  Fill: TTyFill;
+  I, X1, X2, LineTop, HighlightEnd: Integer;
+begin
+  if FHighlightLength <= 0 then
+    Exit;
+  HighlightEnd := FHighlightPos + FHighlightLength;
+  Fill := Default(TTyFill);
+  Fill.Kind := tfkSolid;
+  Fill.Color := ActiveController.Model.ResolveStyle('TyTextSelection', '', []).Background.Color;
+  for I := 0 to High(ALines) do
+    if CellsExtent(ALines[I], AText, FHighlightPos, HighlightEnd, X1, X2) then
+    begin
+      LineTop := FTextArea.Top + ALines[I].Y;
+      APainter.FillBackground(Rect(X1, LineTop, X2, LineTop + FLineHeight), Fill, 0);
+    end;
+end;
+
 procedure TTyReaderView.PaintLines(APainter: TTyPainter; AColor: TTyColor);
 var
   Lines: TVisibleLines;
-  I, P, N, X, LineTop, Right: Integer;
+  I, P, N, X, LineTop, Right, LineEnd: Integer;
   Cp: Cardinal;
   DocText: UnicodeString;
   Glyph: string;
@@ -446,6 +534,8 @@ begin
   // keep the top and bottom margins clean when the first or last line is cut by a pixel scroll
   APainter.Bitmap.ClipRect := APainter.Dev(Rect(0, FTextArea.Top, FCfgWidth, FTextArea.Bottom));
   try
+    // behind all the text, so no fill covers a glyph that reaches into the next line's box
+    PaintHighlight(APainter, Lines, DocText);
     for I := 0 to High(Lines) do
     begin
       LineTop := FTextArea.Top + Lines[I].Y;
@@ -457,15 +547,10 @@ begin
       else
       begin
         P := Lines[I].Span.Start;
-        while P < Lines[I].Span.Start + Lines[I].Span.Len do
+        LineEnd := Lines[I].Span.Start + Lines[I].Span.Len;
+        while P < LineEnd do
         begin
-          N := 1;
-          Cp := Ord(DocText[P + 1]);
-          if (Cp >= $D800) and (Cp <= $DBFF) and (P + 1 < Lines[I].Span.Start + Lines[I].Span.Len) then
-          begin
-            N := 2;
-            Cp := $10000 + ((Cp - $D800) shl 10) + (Ord(DocText[P + 2]) - $DC00);
-          end;
+          Cp := CodePointAt(DocText, P, LineEnd, N);   // the glyphs the layout measured
           Glyph := UTF8Encode(Copy(DocText, P + 1, N));
           APainter.DrawText(Rect(X, LineTop, Right, LineTop + FLineHeight), Glyph, FFontName,
             FSettings.FontSize, 400, AColor, taLeftJustify, tlTop, False);
@@ -503,6 +588,37 @@ begin
   finally
     P.Free;
   end;
+end;
+
+procedure TTyReaderView.SetHighlight(APos, ALength: Integer);
+begin
+  if ALength <= 0 then
+  begin
+    APos := 0;
+    ALength := 0;
+  end;
+  if (APos = FHighlightPos) and (ALength = FHighlightLength) then
+    Exit;
+  FHighlightPos := APos;
+  FHighlightLength := ALength;
+  RequestRepaint;
+end;
+
+function TTyReaderView.CharRect(APos: Integer): TRect;
+var
+  Lines: TVisibleLines;
+  I, X1, X2, LineTop: Integer;
+begin
+  Result := Rect(0, 0, 0, 0);
+  if not CheckGeometry then
+    Exit;
+  Lines := FPager.VisibleLines;
+  for I := 0 to High(Lines) do
+    if CellsExtent(Lines[I], FDoc.Text, APos, APos + 1, X1, X2) then
+    begin
+      LineTop := FTextArea.Top + Lines[I].Y;
+      Exit(Rect(X1, LineTop, X2, LineTop + FLineHeight));
+    end;
 end;
 
 procedure TTyReaderView.Paint;

@@ -10,6 +10,8 @@ uses
   tyreader.textdoc, tyreader.settings, tyreader.platform, tyreader.view;
 
 type
+  TColorGrid = array of array of TFPColor;
+
   { Exposes the protected key handler to the tests. }
   TViewProbe = class(TTyReaderView)
   public
@@ -21,7 +23,11 @@ type
     Doc: TTextDoc;
     V: TViewProbe;
     FChanges: Integer;
+    FCtrl: TTyStyleController;
     procedure Changed(Sender: TObject);
+    procedure PrepareForPixels;
+    function RenderPixels: TColorGrid;
+    function FirstLineLength: Integer;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -40,6 +46,12 @@ type
     procedure ClearingTheDocumentResets;
     procedure WritesLookSamples;
     procedure LocalControllerDoesNotLeak;
+    procedure CharRectFollowsTheLayout;
+    procedure CharCellsCountLetterSpacingAndSurrogatePairs;
+    procedure HighlightPaintsBehindTheHit;
+    procedure HighlightAcrossTwoLines;
+    procedure HighlightOffScreenPaintsNothing;
+    procedure SetDocClearsTheHighlight;
   end;
 
 { Where the look-sample tests write their pictures: out/ next to the test program,
@@ -79,9 +91,6 @@ begin
   for I := 2 to 200 do
     Result := Result + #10 + Para;
 end;
-
-type
-  TColorGrid = array of array of TFPColor;
 
 function Snapshot(ABmp: TBitmap): TColorGrid;
 var
@@ -139,8 +148,56 @@ end;
 
 procedure TViewTest.TearDown;
 begin
+  if FCtrl <> nil then
+  begin
+    V.Controller := nil;
+    FreeAndNil(FCtrl);
+  end;
   V.Free;
   Doc.Free;
+end;
+
+{ The pixel tests' setting: the application's theme on a controller of the test's own (the
+  global one stays as the runner set it), 96 PPI and double line spacing, so there is clear
+  space above the glyphs. }
+procedure TViewTest.PrepareForPixels;
+var
+  S: TReaderSettings;
+begin
+  FCtrl := TTyStyleController.Create(nil);
+  FCtrl.ThemeName := 'default';
+  FCtrl.Mode := 'light';
+  V.Controller := FCtrl;
+  V.Font.PixelsPerInch := 96;   // CharRect answers in the geometry of the 96 PPI render
+  S := DefaultSettings;
+  S.LineSpacingPct := 200;
+  V.ApplySettings(S);
+end;
+
+function TViewTest.RenderPixels: TColorGrid;
+var
+  Bmp: TBitmap;
+begin
+  Bmp := Render(V, 400, 300, 96);
+  try
+    Result := Snapshot(Bmp);
+  finally
+    Bmp.Free;
+  end;
+end;
+
+// characters on the first line of the first paragraph
+function TViewTest.FirstLineLength: Integer;
+begin
+  Result := 1;
+  while (Result < Doc.Length) and (V.CharRect(Result).Top = V.CharRect(0).Top) do
+    Inc(Result);
+end;
+
+// the pixel in the middle of a character cell, one below the top of its line box
+function AboveGlyph(const APx: TColorGrid; const ACell: TRect): TFPColor;
+begin
+  Result := APx[(ACell.Left + ACell.Right) div 2, ACell.Top + 1];
 end;
 
 procedure TViewTest.RendersInkInsideTheMargins;
@@ -311,8 +368,9 @@ var
   S: TTyReaderView;
   Ctrl: TTyStyleController;
   GlobalTheme, GlobalMode: string;
+  Hit: UnicodeString;
 
-  procedure Save(const AMode: string; AW, AH, APPI: Integer);
+  procedure Save(const AName, AMode: string; AW, AH, APPI: Integer);
   var
     Bmp: TBitmap;
     Png: TPortableNetworkGraphic;
@@ -323,7 +381,7 @@ var
     Png := TPortableNetworkGraphic.Create;
     try
       Png.Assign(Bmp);
-      Png.SaveToFile(LookSampleDir + Format('view-%s-%d.png', [AMode, APPI]));
+      Png.SaveToFile(LookSampleDir + Format('%s-%s-%d.png', [AName, AMode, APPI]));
     finally
       Png.Free;
       Bmp.Free;
@@ -341,10 +399,15 @@ begin
     Ctrl.ThemeName := 'default';
     S.Controller := Ctrl;
     S.SetDoc(Sample, 0);
-    Save('light', 800, 600, 96);
-    Save('light', 1200, 900, 144);
-    Save('dark', 800, 600, 96);
-    Save('dark', 1200, 900, 144);
+    Save('view', 'light', 800, 600, 96);
+    Save('view', 'light', 1200, 900, 144);
+    Save('view', 'dark', 800, 600, 96);
+    Save('view', 'dark', 1200, 900, 144);
+    // a hit that runs over a line end, as a search result shows it
+    Hit := UTF8Decode('铜钱大小的深色圆斑');
+    S.SetHighlight(Pos(Hit, Sample.Text) - 1, Length(Hit));
+    Save('view-highlight', 'light', 800, 600, 96);
+    Save('view-highlight', 'dark', 1200, 900, 144);
   finally
     S.Controller := nil;
     Ctrl.Free;
@@ -352,6 +415,7 @@ begin
     Sample.Free;
   end;
   AssertTrue(FileExists(LookSampleDir + 'view-light-96.png'));
+  AssertTrue(FileExists(LookSampleDir + 'view-highlight-dark-144.png'));
   AssertEquals('global ThemeName untouched', GlobalTheme, TyDefaultController.ThemeName);
   AssertEquals('global Mode untouched', GlobalMode, TyDefaultController.Mode);
 end;
@@ -388,6 +452,129 @@ begin
   After := MarginPixel;
   AssertFalse('the local dark controller is used', SameRGB(Dark, Before));
   AssertTrue('the view is back on the global theme', SameRGB(After, Before));
+end;
+
+procedure TViewTest.CharRectFollowsTheLayout;
+var
+  First, Prev, Cell: TRect;
+  W, P: Integer;
+begin
+  PrepareForPixels;
+  First := V.CharRect(0);   // the first character of the book, after the paragraph's indent
+  W := First.Right - First.Left;
+  AssertTrue('the cell has a width', W > 0);
+  // no letter spacing: a cell is one CJK width, the indent IndentChars of them
+  AssertEquals('left margin + indent', DefaultSettings.MarginLeft + DefaultSettings.IndentChars * W,
+    First.Left);
+  AssertEquals('the first line box starts at the top margin', DefaultSettings.MarginTop, First.Top);
+  AssertTrue('the cell is as tall as the line', First.Bottom > First.Top);
+  Prev := First;
+  for P := 1 to 10 do
+  begin
+    Cell := V.CharRect(P);
+    AssertEquals(Format('left of %d', [P]), Prev.Right, Cell.Left);
+    AssertEquals(Format('top of %d', [P]), First.Top, Cell.Top);
+    AssertEquals(Format('bottom of %d', [P]), First.Bottom, Cell.Bottom);
+    Prev := Cell;
+  end;
+  Cell := V.CharRect(FirstLineLength);
+  AssertEquals('the second line starts at the margin', DefaultSettings.MarginLeft, Cell.Left);
+  AssertEquals('the second line box follows the first', First.Bottom, Cell.Top);
+  AssertTrue('a character on a later page has no cell', IsRectEmpty(V.CharRect(Doc.Length - 1)));
+end;
+
+procedure TViewTest.CharCellsCountLetterSpacingAndSurrogatePairs;
+var
+  D: TTextDoc;
+  S: TReaderSettings;
+  Plain, A, Pair, B: TRect;
+begin
+  PrepareForPixels;
+  D := TTextDoc.Create(UnicodeString('中') + WideChar($D840) + WideChar($DC00) + UnicodeString('中'));
+  try
+    S := DefaultSettings;
+    S.IndentChars := 0;
+    V.ApplySettings(S);
+    V.SetDoc(D, 0);
+    Plain := V.CharRect(0);
+    S.LetterSpacing := 3;
+    V.ApplySettings(S);
+    A := V.CharRect(0);
+    Pair := V.CharRect(1);
+    B := V.CharRect(3);
+    AssertEquals('no indent', DefaultSettings.MarginLeft, A.Left);
+    AssertEquals('letter spacing widens the cell', Plain.Right - Plain.Left + 3, A.Right - A.Left);
+    AssertEquals('the pair follows', A.Right, Pair.Left);
+    AssertTrue('both halves of the pair are one cell', EqualRect(Pair, V.CharRect(2)));
+    AssertEquals('the next character follows the pair', Pair.Right, B.Left);
+    AssertEquals('the same character, the same cell', A.Right - A.Left, B.Right - B.Left);
+  finally
+    V.SetDoc(nil, 0);
+    D.Free;
+  end;
+end;
+
+procedure TViewTest.HighlightPaintsBehindTheHit;
+var
+  Px: TColorGrid;
+  Page: TFPColor;
+begin
+  PrepareForPixels;
+  Px := RenderPixels;
+  AssertTrue('nothing above the glyphs without a highlight',
+    SameRGB(AboveGlyph(Px, V.CharRect(5)), Px[2, 2]));
+  V.SetHighlight(4, 4);
+  AssertEquals(4, V.HighlightPos);
+  AssertEquals(4, V.HighlightLength);
+  Px := RenderPixels;
+  Page := Px[2, 2];   // the page background, in the margin
+  AssertFalse('the hit is filled', SameRGB(AboveGlyph(Px, V.CharRect(5)), Page));
+  AssertTrue('the rest of the line is not', SameRGB(AboveGlyph(Px, V.CharRect(12)), Page));
+end;
+
+procedure TViewTest.HighlightAcrossTwoLines;
+var
+  Px: TColorGrid;
+  Page: TFPColor;
+  L: Integer;
+begin
+  PrepareForPixels;
+  L := FirstLineLength;
+  V.SetHighlight(L - 2, 4);
+  Px := RenderPixels;
+  Page := Px[2, 2];
+  AssertFalse('the end of the first line', SameRGB(AboveGlyph(Px, V.CharRect(L - 1)), Page));
+  AssertFalse('the start of the second line', SameRGB(AboveGlyph(Px, V.CharRect(L)), Page));
+  AssertTrue('before the hit', SameRGB(AboveGlyph(Px, V.CharRect(L - 4)), Page));
+  AssertTrue('after the hit', SameRGB(AboveGlyph(Px, V.CharRect(L + 3)), Page));
+end;
+
+procedure TViewTest.HighlightOffScreenPaintsNothing;
+var
+  Plain, Lit: TColorGrid;
+  X, Y: Integer;
+begin
+  PrepareForPixels;
+  Plain := RenderPixels;
+  V.SetHighlight(Doc.Length - 100, 5);
+  AssertTrue('the hit is on a later page', IsRectEmpty(V.CharRect(Doc.Length - 100)));
+  Lit := RenderPixels;
+  for Y := 0 to 299 do
+    for X := 0 to 399 do
+      if not SameRGB(Plain[X, Y], Lit[X, Y]) then
+        Fail(Format('pixel (%d, %d) changed', [X, Y]));
+end;
+
+procedure TViewTest.SetDocClearsTheHighlight;
+begin
+  V.SetHighlight(10, 3);
+  AssertEquals(10, V.HighlightPos);
+  AssertEquals(3, V.HighlightLength);
+  V.SetDoc(Doc, 0);
+  AssertEquals('SetDoc clears it', 0, V.HighlightLength);
+  V.SetHighlight(10, 3);
+  V.SetHighlight(10, 0);
+  AssertEquals('a zero length clears it', 0, V.HighlightLength);
 end;
 
 initialization
