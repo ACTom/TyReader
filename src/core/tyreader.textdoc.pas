@@ -24,6 +24,10 @@ type
     function ParaEnd(AIndex: Integer): Integer;
     function ParaAt(APos: Integer): Integer;
     function IsBlankPara(AIndex: Integer): Boolean;
+    { The text from APos (clamped to 0..Length): leading blanks (space, tab, U+3000, U+00A0, LF)
+      skipped, every LF turned into a space, at most AMaxChars characters (a surrogate pair counts
+      as one and is never split). }
+    function Excerpt(APos, AMaxChars: Integer): UnicodeString;
     property Text: UnicodeString read FText;
     property Length: Integer read GetLength;
     property ParaCount: Integer read GetParaCount;
@@ -155,6 +159,45 @@ begin
       Exit(False);
   end;
   Result := True;
+end;
+
+function TTextDoc.Excerpt(APos, AMaxChars: Integer): UnicodeString;
+var
+  I, N, O, Taken: Integer;
+  C: WideChar;
+begin
+  Result := '';
+  N := System.Length(FText);
+  if APos < 0 then
+    APos := 0;
+  if (APos >= N) or (AMaxChars <= 0) then
+    Exit;
+  I := APos + 1;
+  while (I <= N) and ((FText[I] = ' ') or (FText[I] = #9) or (FText[I] = #10)
+    or (FText[I] = WideChar($3000)) or (FText[I] = WideChar($00A0))) do
+    Inc(I);
+  SetLength(Result, 2 * AMaxChars);  // a character is at most two units
+  O := 0;
+  Taken := 0;
+  while (I <= N) and (Taken < AMaxChars) do
+  begin
+    C := FText[I];
+    Inc(O);
+    if C = #10 then
+      Result[O] := ' '
+    else
+      Result[O] := C;
+    if (C >= WideChar($D800)) and (C <= WideChar($DBFF)) and (I < N)
+      and (FText[I + 1] >= WideChar($DC00)) and (FText[I + 1] <= WideChar($DFFF)) then
+    begin
+      Inc(I);
+      Inc(O);
+      Result[O] := FText[I];
+    end;
+    Inc(I);
+    Inc(Taken);
+  end;
+  SetLength(Result, O);
 end;
 
 end.
