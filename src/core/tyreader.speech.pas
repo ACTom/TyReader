@@ -32,7 +32,10 @@ type
     A chunk of only punctuation, symbols and blanks ('……', '＊＊＊') is skipped, never sent.
     The owner calls Tick about every 200 ms; it must Stop before freeing or replacing the
     document it passed to Start. Three chunks in a row already done at the first Tick after
-    they started mean the engine says nothing: the reader stops and fires OnFailed. }
+    they started mean the engine says nothing: the reader stops and fires OnFailed. Only a
+    chunk with at least QuickChunkMinUnits speakable units counts: a short line of dialogue
+    may be over that soon at a fast rate, so a shorter one neither adds to the count nor
+    starts it again. }
   TSpeechReader = class
   private
     FEngine: TSpeechEngine;
@@ -44,10 +47,13 @@ type
     FOnFailed: TNotifyEvent;
     FTicks: Integer;         // Ticks since the chunk being spoken was started
     FQuickChunks: Integer;   // chunks in a row done at their first Tick
+    FChunkCounts: Boolean;   // the chunk being spoken is long enough to count for FQuickChunks
     FInTick: Boolean;
     function BlankRange(AStart, AEnd: Integer): Boolean;
     // something in [AStart, AEnd) is to be said: not only punctuation, symbols and blanks
     function HasSpeech(AStart, AEnd: Integer): Boolean;
+    // [AStart, AEnd) has at least AMin units that are said
+    function HasSpeechUnits(AStart, AEnd, AMin: Integer): Boolean;
     function NextChunk(APos: Integer; out AStart, AEnd: Integer): Boolean;
     function ChunkText: UnicodeString;
     // speaks the first chunk from APos on with something to say, or finishes when the book has
@@ -70,6 +76,7 @@ implementation
 
 const
   QuickChunksToFail = 3;
+  QuickChunkMinUnits = 6;   // the speakable units a chunk needs to count as a quick finish
 
 function IsBlankChar(C: WideChar): Boolean; inline;
 begin
@@ -157,6 +164,21 @@ begin
   Result := False;
 end;
 
+function TSpeechReader.HasSpeechUnits(AStart, AEnd, AMin: Integer): Boolean;
+var
+  I, N: Integer;
+begin
+  N := 0;
+  for I := AStart to AEnd - 1 do
+    if not IsSilent(FDoc.Text[I + 1]) then
+    begin
+      Inc(N);
+      if N >= AMin then
+        Exit(True);
+    end;
+  Result := False;
+end;
+
 function TSpeechReader.NextChunk(APos: Integer; out AStart, AEnd: Integer): Boolean;
 var
   Para, ParaEnd, Limit, Cut, I: Integer;
@@ -233,6 +255,7 @@ begin
     FActive := True;
     FChunkStart := S;
     FChunkEnd := E;
+    FChunkCounts := HasSpeechUnits(S, E, QuickChunkMinUnits);
     FTicks := 0;
     FEngine.Speak(ChunkText);
     if Assigned(FOnProgress) then
@@ -271,10 +294,13 @@ begin
     Inc(FTicks);
     if FEngine.Speaking then
       Exit;
-    if FTicks = 1 then
-      Inc(FQuickChunks)
-    else
-      FQuickChunks := 0;
+    if FChunkCounts then   // a shorter chunk leaves the count as it is
+    begin
+      if FTicks = 1 then
+        Inc(FQuickChunks)
+      else
+        FQuickChunks := 0;
+    end;
     if FQuickChunks >= QuickChunksToFail then
     begin
       Stop;

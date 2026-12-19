@@ -72,6 +72,7 @@ type
     procedure ConversionConvertsImporterChapters;
     procedure PlaceStoredInOneConversionIsFoundInAnother;
     procedure ChangeEncodingKeepsTheConversion;
+    procedure TocRuleFollowsTheConversion;
     procedure ConversionWithoutABook;
   end;
 
@@ -1181,6 +1182,39 @@ begin
   AssertTrue(S.ChangeEncoding(beAuto, SErr));
   AssertTrue('still traditional', S.Doc.Text = ConvertHan(UTF8Decode(cHans), hcTraditional));
   AssertTrue(S.Conversion = hcTraditional);
+end;
+
+{ Review M2: a rule keeps the characters it was typed in, and finds the chapters whatever the
+  book is shown in: it is converted as the text is before it is used. }
+procedure TSessionTest.TocRuleFollowsTheConversion;
+const
+  cSections: UTF8String = '第1节 开始'#10'正文。'#10'第2节 发展'#10'正文。'#10'第3节 结尾'#10'正文。';
+  cRule: UTF8String = '^第[0-9]+节';
+var
+  Path: string;
+begin
+  Path := FDir + 'sections.txt';
+  WriteFile(Path, cSections);
+  AssertTrue(S.Open(Path, T1, SErr));
+  AssertTrue(S.SetTocPattern(UTF8Decode(cRule), Err));
+  AssertEquals('the rule as typed', 3, Length(S.Toc));
+  S.SetConversion(hcTraditional);
+  AssertTrue('shown traditional', Pos(UTF8Decode('第2節 發展'), S.Doc.Text) > 0);
+  AssertEquals('the simplified rule finds the traditional chapters', 3, Length(S.Toc));
+  AssertTrue(S.Toc[1].Title = UTF8Decode('第2節 發展'));
+  AssertTrue('stored as typed', UTF8Decode(S.Book.TocPattern) = UTF8Decode(cRule));
+  // set while traditional, and when the book is opened again so
+  AssertTrue(S.SetTocPattern(UTF8Decode(cRule), Err));
+  AssertEquals(3, Length(S.Toc));
+  AssertTrue(UTF8Decode(S.Book.TocPattern) = UTF8Decode(cRule));
+  S.Close;
+  AssertTrue(S.Open(Path, T2, SErr));
+  AssertEquals('reopened traditional', 3, Length(S.Toc));
+  // a rule typed in traditional finds the chapters shown in simplified
+  S.SetConversion(hcSimplified);
+  AssertTrue(S.SetTocPattern(UTF8Decode('^第[0-9]+節'), Err));
+  AssertEquals(3, Length(S.Toc));
+  AssertTrue(S.Toc[2].Title = UTF8Decode('第3节 结尾'));
 end;
 
 procedure TSessionTest.ConversionWithoutABook;

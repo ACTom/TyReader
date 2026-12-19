@@ -8,7 +8,7 @@ uses
   Classes, SysUtils, Types, Controls, Graphics, FileUtil, fpcunit, testregistry,
   tyControls.Controller, tyControls.Form, tyControls.TyLabel, tyControls.Button,
   tyControls.Edit, tyControls.ComboBox, tyControls.ListBox,
-  tyreader.textdoc, tyreader.toc, tyreader.strings, tyreader.tocrulesform,
+  tyreader.textdoc, tyreader.toc, tyreader.strings, tyreader.hanconv, tyreader.tocrulesform,
   test.view, test.support;
 
 type
@@ -26,6 +26,7 @@ type
     procedure PresetFillsThePattern;
     procedure EditingSwitchesToCustom;
     procedure PreviewFollowsThePattern;
+    procedure PreviewFollowsTheConversion;
     procedure BadPatternDisablesApply;
     procedure CustomKeepsItsText;
     procedure PresetCaptionsComeFromTheStrings;
@@ -135,6 +136,31 @@ begin
   AssertEquals(0, F.PreviewList.Count);
   AssertEquals(rsTocNoMatch, F.HintLabel.Caption);
   AssertTrue('no match still applies', F.ApplyButton.Enabled);
+end;
+
+{ Review M2: the preview converts the rule as the book is shown; Pattern stays as typed. }
+procedure TTocRulesFormTest.PreviewFollowsTheConversion;
+var
+  Shown: TTextDoc;
+begin
+  Shown := TTextDoc.Create(ConvertHan(UnicodeString(DocText), hcTraditional));
+  try
+    AssertTrue('the fixture reads differently', Pos(UnicodeString('開始'), Shown.Text) > 0);
+    F.LoadFrom(Shown, '^第.章　开始', hcTraditional);
+    AssertEquals('the simplified rule finds the traditional heading', 1, F.PreviewList.Count);
+    AssertEquals('第一章　開始', F.PreviewList.Items[0]);
+    AssertTrue('as typed', F.Pattern = '^第.章　开始');
+    F.PatternEdit.Text := '^第.章　继续';
+    F.PreviewTimerTimer(F.PreviewTimer);
+    AssertEquals('typed, too', 1, F.PreviewList.Count);
+    AssertEquals('第二章　繼續', F.PreviewList.Items[0]);
+    AssertTrue(F.Pattern = '^第.章　继续');
+    F.LoadFrom(Shown, '^第.章　开始');
+    AssertEquals('without the mode: as typed, so nothing', 0, F.PreviewList.Count);
+    F.LoadFrom(nil, '');
+  finally
+    Shown.Free;
+  end;
 end;
 
 procedure TTocRulesFormTest.BadPatternDisablesApply;

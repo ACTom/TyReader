@@ -62,7 +62,9 @@ function SchemeColors(const AScheme: string; out ABack, AText: Cardinal): Boolea
 function LoadSettings(const AFileName: string; out ASettings: TReaderSettings): TJsonLoadResult;
 procedure SaveSettings(const AFileName: string; const ASettings: TReaderSettings);
 { Whether AShortcut may be the boss key, which acts in every program: it has Ctrl, Alt or Meta
-  (the Windows key), so it never types, and ShortcutToText names it, so it can be stored. }
+  (the Windows key), so it never types; it is none of the editing chords global commands are
+  refused (IsEditingChord: Ctrl+A, C, V, X, Z, Y, Ctrl+Ins ...), so it never takes paste or
+  undo from other programs; and ShortcutToText names it, so it can be stored. }
 function BossKeyAllowed(AShortcut: Word): Boolean;
 
 implementation
@@ -116,7 +118,8 @@ end;
 
 function BossKeyAllowed(AShortcut: Word): Boolean;
 begin
-  Result := (AShortcut and (scCtrl or scAlt or scMeta) <> 0) and (ShortcutToText(AShortcut) <> '');
+  Result := (AShortcut and (scCtrl or scAlt or scMeta) <> 0) and not IsEditingChord(AShortcut)
+    and (ShortcutToText(AShortcut) <> '');
 end;
 
 { The boss key the file names, if BossKeyAllowed allows it; else ADefault. }

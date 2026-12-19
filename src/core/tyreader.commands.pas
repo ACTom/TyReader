@@ -94,6 +94,9 @@ function EffectiveShortcuts(const AMap: TShortcutMap): TShortcutMap;
   X, Z, Y, Ctrl+Ins, Ctrl+Left/Right, Ctrl+Shift+Left/Right, Ctrl+Backspace, Ctrl+Del,
   Ctrl+Home/End and Ctrl+Shift+Home/End. False for 0 and for modifiers without a key. }
 function ShortcutAllowedFor(ACommand: TCommand; AShortcut: Word): Boolean;
+{ One of the editing chords ShortcutAllowedFor lists, which edit a text field though they have
+  Ctrl. }
+function IsEditingChord(AShortcut: Word): Boolean;
 
 implementation
 
@@ -397,7 +400,6 @@ begin
   Result := Map;
 end;
 
-{ A chord that edits a text field although it has Ctrl (ShortcutAllowedFor). }
 function IsEditingChord(AShortcut: Word): Boolean;
 var
   Key: Word;

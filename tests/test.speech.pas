@@ -69,6 +69,8 @@ type
     procedure ThreeInstantFinishesFail;
     procedure TwoInstantFinishesThenANormalOneGoOn;
     procedure StartCountsInstantFinishesAfresh;
+    procedure ShortInstantChunksDoNotFail;
+    procedure ShortChunksNeitherCountNorReset;
     procedure TickInsideTickDoesNothing;
     procedure UnspeakableChunksAreSkipped;
     procedure UnspeakableTailFinishes;
@@ -411,10 +413,11 @@ begin
 end;
 
 { An engine that fails without a word (SAPI error, spd-say with no server) is done at once every
-  time: the reader would turn a page every tick. }
+  time: the reader would turn a page every tick. Each chunk here has exactly the six speakable
+  units that make one count. }
 procedure TSpeechTest.ThreeInstantFinishesFail;
 begin
-  Open('甲'#10'乙'#10'丙'#10'丁'#10'戊');
+  Open('甲甲甲甲甲甲'#10'乙乙乙乙乙乙'#10'丙丙丙丙丙丙'#10'丁丁丁丁丁丁'#10'戊戊戊戊戊戊');
   FReader.Start(FDoc, 0);
   FinishAtOnce;
   FinishAtOnce;
@@ -433,9 +436,14 @@ begin
   AssertEquals(1, FFailed);
 end;
 
+{ Six chunks of six speakable units each: every one counts. }
+const
+  SixLongLines = '甲甲甲甲甲甲'#10'乙乙乙乙乙乙'#10'丙丙丙丙丙丙'#10'丁丁丁丁丁丁'#10'戊戊戊戊戊戊'#10
+    + '己己己己己己';
+
 procedure TSpeechTest.TwoInstantFinishesThenANormalOneGoOn;
 begin
-  Open('甲'#10'乙'#10'丙'#10'丁'#10'戊'#10'己');
+  Open(SixLongLines);
   FReader.Start(FDoc, 0);
   FinishAtOnce;     // 甲
   FinishAtOnce;     // 乙
@@ -447,12 +455,12 @@ begin
   FinishAtOnce;     // 戊
   AssertEquals(0, FFailed);
   AssertTrue(FReader.Active);
-  AssertTrue(FEngine.Spoken[5] = '己');
+  AssertTrue(FEngine.Spoken[5] = '己己己己己己');
 end;
 
 procedure TSpeechTest.StartCountsInstantFinishesAfresh;
 begin
-  Open('甲'#10'乙'#10'丙'#10'丁'#10'戊'#10'己');
+  Open(SixLongLines);
   FReader.Start(FDoc, 0);
   FinishAtOnce;
   FinishAtOnce;
@@ -461,6 +469,38 @@ begin
   FinishAtOnce;
   AssertEquals(0, FFailed);
   AssertTrue(FReader.Active);
+end;
+
+{ Review M4: a line of dialogue may well be over within a tick at a fast rate. A chunk with
+  fewer than six speakable units says nothing about the engine. }
+procedure TSpeechTest.ShortInstantChunksDoNotFail;
+begin
+  // 1, 1, 1 and 5 speakable units, then a long line
+  Open('“嗯。”'#10'“好。”'#10'“走！”'#10'甲乙丙丁戊。'#10'己己己己己己');
+  FReader.Start(FDoc, 0);
+  FinishAtOnce;
+  FinishAtOnce;
+  FinishAtOnce;
+  FinishAtOnce;
+  AssertEquals('short chunks done at once are no silence', 0, FFailed);
+  AssertTrue(FReader.Active);
+  AssertEquals(5, Length(FEngine.Spoken));
+  AssertTrue(FEngine.Spoken[4] = '己己己己己己');
+end;
+
+{ A short chunk neither adds to the count of quick finishes nor starts it again. }
+procedure TSpeechTest.ShortChunksNeitherCountNorReset;
+begin
+  Open('甲甲甲甲甲甲'#10'乙乙乙乙乙乙'#10'“嗯。”'#10'丙丙丙丙丙丙'#10'丁丁丁丁丁丁');
+  FReader.Start(FDoc, 0);
+  FinishAtOnce;     // 甲: one
+  FinishAtOnce;     // 乙: two
+  FinishSpeaking;   // 嗯, slowly: no reset
+  AssertEquals(0, FFailed);
+  AssertTrue(FReader.Active);
+  FinishAtOnce;     // 丙: three
+  AssertEquals('the short chunk between did not start the count again', 1, FFailed);
+  AssertFalse(FReader.Active);
 end;
 
 procedure TSpeechTest.TickInsideTickDoesNothing;

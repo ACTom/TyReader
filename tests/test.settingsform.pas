@@ -1529,6 +1529,8 @@ begin
   AssertEquals('and a letter alone', KeyCtrlAltB, F.BossKeyEdit.HotKey);
   F.BossKeyEdit.HotKey := scShift or VK_DELETE;
   AssertEquals('and Shift+Del', KeyCtrlAltB, F.BossKeyEdit.HotKey);
+  F.BossKeyEdit.HotKey := scCtrl or (VK_A + 21);
+  AssertEquals('and Ctrl+V, an editing chord', KeyCtrlAltB, F.BossKeyEdit.HotKey);
   AssertEquals('none of them is a change', 1, FEvents);
   AssertEquals(KeyCtrlAltB, F.Current.BossKey);
 end;

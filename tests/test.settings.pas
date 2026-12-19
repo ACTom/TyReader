@@ -848,6 +848,16 @@ begin
   AssertFalse('modifiers without a key', BossKeyAllowed(scCtrl or scAlt));
   // the keypad's separator; Ctrl+; ($BA) has a name since phase 4
   AssertFalse('a key the file cannot name', BossKeyAllowed(scCtrl or $6C));
+  // review M1: the editing chords global commands are refused (IsEditingChord), which the boss
+  // key would take from every program
+  AssertFalse('Ctrl+V pastes', BossKeyAllowed(scCtrl or (VK_A + 21)));
+  AssertFalse('Ctrl+Z undoes', BossKeyAllowed(scCtrl or (VK_A + 25)));
+  AssertFalse('Ctrl+A selects all', BossKeyAllowed(scCtrl or VK_A));
+  AssertFalse('Ctrl+Ins copies', BossKeyAllowed(scCtrl or VK_INSERT));
+  AssertTrue('Ctrl+Q is no editing chord', BossKeyAllowed(scCtrl or (VK_A + 16)));
+  WriteFixture('{"bossKey": "Ctrl+V"}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('an editing chord: the default', 'Ctrl+Q', ShortcutToText(T.BossKey));
   WriteFixture('{"bossKey": "Q"}');
   AssertTrue(LoadSettings(FFile, T) = jlOk);
   AssertEquals('a letter alone: the default', 'Ctrl+Q', ShortcutToText(T.BossKey));

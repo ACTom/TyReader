@@ -31,6 +31,8 @@ type
     { container -> OEBPS/content.opf; c1..c3 in OEBPS/Text with an NCX titling each. }
     procedure PutThreeChapters(const ABody2: UnicodeString;
       const ABody1: UnicodeString = '<p>甲甲。</p>'; const ABody3: UnicodeString = '<p>丙丙。</p>');
+    { Patches the zip AFileName: both its headers of ATarget say the entry unpacks to ASize. }
+    procedure LieAboutSize(const AFileName, ATarget: string; ASize: LongWord);
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -38,6 +40,7 @@ type
     procedure Epub2WithNcx;
     procedure Epub3WithNav;
     procedure MarkupBecomesParagraphs;
+    procedure StrayQuoteLosesNothing;
     procedure HeadingsWhenThereIsNoToc;
     procedure MissingSpineDocumentIsSkipped;
     procedure NotAZip;
@@ -49,6 +52,8 @@ type
     procedure NoTextAtAll;
     procedure OversizedEntryIsMissing;
     procedure EntryLyingAboutItsSizeIsMissing;
+    procedure OversizedXmlIsMissing;
+    procedure BookBudgetStopsTheReading;
     procedure EntityDeclarationsAreRefused;
     procedure LoadBookPicksEpubInAnyCase;
     procedure ExtensionsListUmdThenEpub;
@@ -142,6 +147,8 @@ var
   I: Integer;
 begin
   EpubMaxEntryBytes := 100 * 1024 * 1024;
+  EpubMaxXmlBytes := 8 * 1024 * 1024;
+  EpubMaxBookBytes := 200 * 1024 * 1024;
   for I := 0 to FNames.Count - 1 do
     DeleteFile(FNames[I]);
   FNames.Free;
@@ -330,6 +337,22 @@ begin
     + '引'#10'一'#10'二'#10'格子'#10'预 排', C);
 end;
 
+{ Review M3: a quote opens a value only right after '='; one that never closes before the next
+  tag ends its tag at the first '>' after it. Nothing after a stray quote is lost. }
+procedure TEpubTest.StrayQuoteLosesNothing;
+var
+  C: TBookContent;
+begin
+  Put('META-INF/container.xml', ContainerXml('content.opf'));
+  Put('content.opf', Opf(Item('c1', 'c1.xhtml'), ItemRef('c1')));
+  Put('c1.xhtml', Xhtml('1', '<p>one</p><p title=it''s>two</p><p>three</p>'
+    + '<p data-x "y>four</p><p a=b"c>five</p>'
+    + '<p class="open>six</p><p title = ''it"s'' id= "z">seven</p><p>eight</p>'
+    + '<p title="eight>nine'));
+  AssertTrue(Import(C) = leNone);
+  AssertText('text', 'one'#10'two'#10'three'#10'four'#10'five'#10'six'#10'seven'#10'eight'#10'nine', C);
+end;
+
 procedure TEpubTest.HeadingsWhenThereIsNoToc;
 var
   C: TBookContent;
@@ -495,11 +518,8 @@ begin
   AssertChapter('oversized', C, 1, '三', 4);
 end;
 
-{ The zip's directory says 10 bytes; unpacking finds more than the limit and stops there. }
-procedure TEpubTest.EntryLyingAboutItsSizeIsMissing;
+procedure TEpubTest.LieAboutSize(const AFileName, ATarget: string; ASize: LongWord);
 var
-  C: TBookContent;
-  Name, Target: string;
   Bytes: RawByteString;
   S: TFileStream;
   I, Patched: Integer;
@@ -518,44 +538,143 @@ var
   end;
 
 begin
-  EpubMaxEntryBytes := 3000;
-  PutThreeChapters('<p>' + Repeated('乙', 1200) + '</p>');
-  Name := Build('liar.epub');
-  S := TFileStream.Create(Name, fmOpenRead);
+  S := TFileStream.Create(AFileName, fmOpenRead);
   try
     SetLength(Bytes, S.Size);
     S.ReadBuffer(Bytes[1], Length(Bytes));
   finally
     S.Free;
   end;
-  Target := 'OEBPS/Text/c2.xhtml';
   Patched := 0;
   for I := 1 to Length(Bytes) - 46 do
     if (Bytes[I] = 'P') and (Bytes[I + 1] = 'K') then
     begin
       // local header: size at 22, name at 30; central header: size at 24, name at 46
-      if (Bytes[I + 2] = #3) and (Bytes[I + 3] = #4) and (U16At(I + 26) = Length(Target))
-        and (Copy(Bytes, I + 30, Length(Target)) = Target) then
+      if (Bytes[I + 2] = #3) and (Bytes[I + 3] = #4) and (U16At(I + 26) = Length(ATarget))
+        and (Copy(Bytes, I + 30, Length(ATarget)) = ATarget) then
       begin
-        SetU32At(I + 22, 10);
+        SetU32At(I + 22, ASize);
         Inc(Patched);
       end
-      else if (Bytes[I + 2] = #1) and (Bytes[I + 3] = #2) and (U16At(I + 28) = Length(Target))
-        and (Copy(Bytes, I + 46, Length(Target)) = Target) then
+      else if (Bytes[I + 2] = #1) and (Bytes[I + 3] = #2) and (U16At(I + 28) = Length(ATarget))
+        and (Copy(Bytes, I + 46, Length(ATarget)) = ATarget) then
       begin
-        SetU32At(I + 24, 10);
+        SetU32At(I + 24, ASize);
         Inc(Patched);
       end;
     end;
   AssertEquals('both headers patched', 2, Patched);
-  S := TFileStream.Create(Name, fmCreate);
+  S := TFileStream.Create(AFileName, fmCreate);
   try
     S.WriteBuffer(Bytes[1], Length(Bytes));
   finally
     S.Free;
   end;
+end;
+
+{ The zip's directory says 10 bytes; unpacking finds more than the limit and stops there. }
+procedure TEpubTest.EntryLyingAboutItsSizeIsMissing;
+var
+  C: TBookContent;
+  Name: string;
+begin
+  EpubMaxEntryBytes := 3000;
+  PutThreeChapters('<p>' + Repeated('乙', 1200) + '</p>');
+  Name := Build('liar.epub');
+  LieAboutSize(Name, 'OEBPS/Text/c2.xhtml', 10);
   AssertTrue(ImportFile(Name, C) = leNone);
   AssertText('the liar is left out', '甲甲。'#10'丙丙。', C);
+end;
+
+{ Review I2: laz2 builds the whole tree of an XML entry, so those have a far lower limit than
+  documents (EpubMaxXmlBytes). An NCX over it is treated as missing: the headings are used.
+  A spine document over it is still read. }
+procedure TEpubTest.OversizedXmlIsMissing;
+var
+  C: TBookContent;
+
+  procedure PutBook;
+  begin
+    Put('META-INF/container.xml', ContainerXml('OEBPS/content.opf'));
+    Put('OEBPS/content.opf', Opf(Item('ncx', 'toc.ncx', cNcxType) + Item('c1', 'Text/c1.xhtml')
+      + Item('c2', 'Text/c2.xhtml'), ItemRef('c1') + ItemRef('c2'), ' toc="ncx"'));
+    // two real navPoints, then many for no file
+    Put('OEBPS/toc.ncx', Ncx(NavPoint('一', 'Text/c1.xhtml') + NavPoint('二', 'Text/c2.xhtml')
+      + Repeated(NavPoint('无', 'Text/none.xhtml'), 100)));
+    Put('OEBPS/Text/c1.xhtml', Xhtml('1', '<h1>第一章</h1><p>甲</p>'));
+    Put('OEBPS/Text/c2.xhtml', Xhtml('2', '<h1>第二章</h1><p>' + Repeated('乙', 2000) + '</p>'));
+  end;
+
+begin
+  AssertEquals('the limit', 8 * 1024 * 1024, EpubMaxXmlBytes);
+  PutBook;
+  AssertTrue(Import(C) = leNone);
+  AssertChapter('under the limit, the NCX', C, 1, '二', 6);
+  PutBook;
+  AssertTrue('fixture: the NCX is over the lowered limit, the OPF under it',
+    (Length(FEntries[2].Data) > 4000) and (Length(FEntries[1].Data) < 4000));
+  AssertTrue('fixture: so is the second document', Length(FEntries[4].Data) > 4000);
+  EpubMaxXmlBytes := 4000;
+  AssertTrue(Import(C) = leNone);
+  AssertEquals(2, Length(C.Chapters));
+  AssertChapter('the NCX left out', C, 0, '第一章', 0);
+  AssertChapter('the NCX left out', C, 1, '第二章', 6);
+  AssertEquals('the big document is read', 6 + 4 + 2000, Length(C.Text));
+end;
+
+{ The bytes the whole book may unpack (EpubMaxBookBytes), every entry counted. Once they are
+  spent no further spine document is read, small ones neither; what was read is kept. }
+procedure TEpubTest.BookBudgetStopsTheReading;
+var
+  C: TBookContent;
+  Name: string;
+
+  { The bytes of the entries put so far, the last AWithout of them left out. }
+  function PutBytes(AWithout: Integer): Int64;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to High(FEntries) - AWithout do
+      Inc(Result, Length(FEntries[I].Data));
+  end;
+
+  procedure PutBook;
+  begin
+    Put('META-INF/container.xml', ContainerXml('OEBPS/content.opf'));
+    Put('OEBPS/content.opf', Opf(Item('c1', 'Text/c1.xhtml') + Item('c2', 'Text/c2.xhtml')
+      + Item('c3', 'Text/c3.xhtml') + Item('c4', 'Text/c4.xhtml'),
+      ItemRef('c1') + ItemRef('c2') + ItemRef('c3') + ItemRef('c4')));
+    Put('OEBPS/Text/c1.xhtml', Xhtml('1', '<p>' + Repeated('甲', 600) + '</p>'));
+    Put('OEBPS/Text/c2.xhtml', Xhtml('2', '<p>' + Repeated('乙', 600) + '</p>'));
+    Put('OEBPS/Text/c3.xhtml', Xhtml('3', '<p>' + Repeated('丙', 600) + '</p>'));
+    Put('OEBPS/Text/c4.xhtml', Xhtml('4', '<p>丁</p>'));
+  end;
+
+begin
+  AssertEquals('the budget: twice an entry''s limit', 2 * EpubMaxEntryBytes, EpubMaxBookBytes);
+  PutBook;
+  AssertTrue(Import(C) = leNone);
+  AssertText('all of it within the budget', Repeated('甲', 600) + #10 + Repeated('乙', 600) + #10
+    + Repeated('丙', 600) + #10'丁', C);
+  // the budget ends half way through c3: c3 is not read, nor the small c4 after it
+  PutBook;
+  EpubMaxBookBytes := PutBytes(2) + Length(FEntries[4].Data) div 2;
+  AssertTrue('fixture: c4 alone would fit in what is left',
+    Length(FEntries[5].Data) < Length(FEntries[4].Data) div 2);
+  AssertTrue(Import(C) = leNone);
+  AssertText('what was read is kept', Repeated('甲', 600) + #10 + Repeated('乙', 600), C);
+  // spent before the first document: no text
+  PutBook;
+  EpubMaxBookBytes := PutBytes(4) + 100;
+  AssertBad('nothing read');
+  // c3 says 10 bytes: unpacking it spends what is left, and the small c4 is not read either
+  PutBook;
+  EpubMaxBookBytes := PutBytes(2) + Length(FEntries[4].Data) div 2;
+  Name := Build('liar.epub');
+  LieAboutSize(Name, 'OEBPS/Text/c3.xhtml', 10);
+  AssertTrue(ImportFile(Name, C) = leNone);
+  AssertText('a lying size spends the budget too', Repeated('甲', 600) + #10 + Repeated('乙', 600), C);
 end;
 
 { An entity declared in an NCX could be referenced a billion times over; such XML is not

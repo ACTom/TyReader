@@ -32,6 +32,7 @@ type
     procedure TextInSeveralBlocks;
     procedure BlankTitleTakesTheText;
     procedure ChaptersBeyondTheTextAreDropped;
+    procedure ChaptersOutOfOrderAreSorted;
     procedure BytesThatStartNoBlockEndTheBlocks;
     procedure TitlesAndOffsetsOfDifferentCounts;
     procedure WrongMagic;
@@ -315,6 +316,21 @@ begin
   AssertEquals(2, Length(C.Chapters));
   AssertChapter('beyond', C, 0, '一', 0);
   AssertChapter('beyond', C, 1, '三', 4);
+end;
+
+{ Review M6: a damaged file may give its offsets out of order. The chapters are sorted by
+  position (TocIndexAt searches them by halves); two at one place keep the file's order. }
+procedure TUmdTest.ChaptersOutOfOrderAreSorted;
+var
+  C: TBookContent;
+begin
+  AssertTrue(Import(BuildUmdRaw(1, ['三', '一', '二', '一又'], [8, 0, 4, 0], ['甲乙丙丁戊己']), C)
+    = leNone);
+  AssertEquals('none dropped', 4, Length(C.Chapters));
+  AssertChapter('sorted', C, 0, '一', 0);
+  AssertChapter('sorted', C, 1, '一又', 0);
+  AssertChapter('sorted', C, 2, '二', 2);
+  AssertChapter('sorted', C, 3, '三', 4);
 end;
 
 { As the old reader did: after the last block, bytes that start neither '#' nor '$' end it. }

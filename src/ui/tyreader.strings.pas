@@ -46,8 +46,10 @@ resourcestring
   rsRecentRow = '%s · %d%% · %s';
   rsRecentFileMissing = '（文件不在了）';
   rsRemoveBookConfirm = '从列表中移除“%s”？它的阅读位置和 %d 个书签都会删除，书的文件不受影响。';
-  rsRecentEmpty = '把 txt 文件拖进来，或按 %s 打开';   // %s: the open command's shortcut
-  rsRecentEmptyNoKey = '把 txt 文件拖进来，或点标题栏上的打开按钮';
+  rsListJoin = '%s、%s';   // a list in a sentence, one item more: the list so far, the item
+  // the first %s: the formats the reader opens, joined with rsListJoin ('TXT、UMD、EPUB')
+  rsRecentEmpty = '把 %s 文件拖进来，或按 %s 打开';   // then the open command's shortcut
+  rsRecentEmptyNoKey = '把 %s 文件拖进来，或点标题栏上的打开按钮';
   rsLibraryCount = '书库里有 %d 本书';
   rsOpenDialogTitle = '打开书籍';
   rsBookFilter = '电子书 (*.txt;*.umd;*.epub)|*.txt;*.umd;*.epub|文本文件 (*.txt)|*.txt|' +

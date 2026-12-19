@@ -283,6 +283,9 @@ type
     FSpeech: TSpeechReader;       // reads the open book aloud with it; owned; nil with no engine
     FSpeechQueued: Boolean;       // the first show queued the engine (FormShow)
     FSpeechMoving: Boolean;       // the page is moving to the chunk being read (SpeechProgress)
+    FSpeechRestart: Boolean;      // the user moved the page while it was read aloud: the next
+                                  // speech tick starts the reading there (SpeechTimerTimer)
+    FInSpeechTimer: Boolean;      // inside SpeechTimerTimer (an engine may pump messages)
     // what the engine was last given (ApplySpeechSettings); FSpeechSet False: nothing yet
     FSpeechSet: Boolean;
     FSpeechVoice: string;
@@ -655,8 +658,8 @@ implementation
 uses
   Clipbrd,
   tyControls.Controller,
-  tyreader.paths, tyreader.encoding, tyreader.toc, tyreader.textdoc, tyreader.platform.speech,
-  tyreader.version, tyreader.strings;
+  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.textdoc,
+  tyreader.platform.speech, tyreader.version, tyreader.strings;
 
 {$R *.lfm}
 
@@ -1138,7 +1141,8 @@ begin
 end;
 
 { A move the user made is reading; one auto turning or the reading aloud made is not
-  (AccrueReading counts them by themselves). }
+  (AccrueReading counts them by themselves). The reading aloud follows the user's move, from
+  the next speech tick: never from inside the move, which may be the reader's own callback. }
 procedure TMainForm.ViewPositionChanged(Sender: TObject);
 var
   Auto: Boolean;
@@ -1146,7 +1150,11 @@ begin
   Auto := FView.LastMoveWasAuto or FSpeechMoving;
   SyncProgress(Auto);
   if FView.HasDoc and not Auto then
+  begin
     FLastActivity := Now;
+    if ReadingAloud then
+      FSpeechRestart := True;
+  end;
   UpdateChapter;
 end;
 
@@ -2626,7 +2634,7 @@ end;
 function TMainForm.CreateTocRulesDialog: TTocRulesForm;
 begin
   Result := TTocRulesForm.Create(Self);
-  Result.LoadFrom(FSession.Doc, UTF8Decode(FSession.Book.TocPattern));
+  Result.LoadFrom(FSession.Doc, UTF8Decode(FSession.Book.TocPattern), FSession.Conversion);
 end;
 
 function TMainForm.ApplyTocPattern(const APattern: UnicodeString): Boolean;
@@ -2963,12 +2971,28 @@ begin
     ActionOf(C).Hint := ShortcutHint(C);
 end;
 
+{ The formats of the books the reader opens, as a sentence names them: 'TXT、UMD、EPUB', from
+  the registered importers. }
+function BookFormatNames: string;
+var
+  Exts: TStringArray;
+  I: Integer;
+begin
+  Result := '';
+  Exts := BookExtensions;
+  for I := 0 to High(Exts) do
+    if I = 0 then
+      Result := UpperCase(Copy(Exts[I], 2, MaxInt))
+    else
+      Result := Format(rsListJoin, [Result, UpperCase(Copy(Exts[I], 2, MaxInt))]);
+end;
+
 function TMainForm.RecentEmptyText: string;
 begin
   if KeyText(cmOpen) <> '' then
-    Result := Format(rsRecentEmpty, [KeyText(cmOpen)])
+    Result := Format(rsRecentEmpty, [BookFormatNames, KeyText(cmOpen)])
   else
-    Result := rsRecentEmptyNoKey;
+    Result := Format(rsRecentEmptyNoKey, [BookFormatNames]);
 end;
 
 function TMainForm.BookmarksEmptyText: string;
@@ -3074,6 +3098,7 @@ begin
     UpdateAutoTurnButton;
   end;
   SpeechTimer.Enabled := True;   // before Start: with nothing left to read it finishes inside
+  FSpeechRestart := False;
   FSpeech.Start(FSession.Doc, FView.Position);
   UpdateSpeechButton;
   SyncScrollThumb;   // where auto turning left it behind
@@ -3086,6 +3111,7 @@ begin
   if FSpeech = nil then
     Exit;
   SpeechTimer.Enabled := False;
+  FSpeechRestart := False;
   if FSpeech.Active or FSpeechEngine.Speaking then
     FSpeech.Stop;
   UpdateSpeechButton;
@@ -3102,10 +3128,29 @@ begin
   actSpeak.Hint := ShortcutHint(cmSpeak);
 end;
 
+{ The reading goes on, or, after the user moved the page (FSpeechRestart), starts again from
+  the page's first character: that tick is the restart, as F8 would be. A burst of moves within
+  a tick restarts once. }
 procedure TMainForm.SpeechTimerTimer(Sender: TObject);
 begin
-  if FSpeech <> nil then
+  // an engine that pumps messages while it is asked may let this timer in again
+  if (FSpeech = nil) or FInSpeechTimer then
+    Exit;
+  FInSpeechTimer := True;
+  try
+    if FSpeechRestart then
+    begin
+      FSpeechRestart := False;
+      if FSpeech.Active and FView.HasDoc then
+      begin
+        FSpeech.Start(FSession.Doc, FView.Position);
+        Exit;
+      end;
+    end;
     FSpeech.Tick;
+  finally
+    FInSpeechTimer := False;
+  end;
 end;
 
 { The voice, rate and volume of the settings, given to the engine when they change. }

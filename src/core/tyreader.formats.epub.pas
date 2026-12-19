@@ -19,16 +19,25 @@ uses
   tyreader.encoding, tyreader.formats;
 
 var
-  { An entry larger than this once unpacked is treated as missing (its size in the zip's
+  { A document larger than this once unpacked is treated as missing (its size in the zip's
     directory is not trusted: unpacking stops there too), and a book's text may hold at most
-    this many characters. Tests lower it. }
+    this many characters. Some converted novels are one document. Tests lower it. }
   EpubMaxEntryBytes: Int64 = 100 * 1024 * 1024;
+  { The same for an XML entry -- container.xml, the OPF, the NCX, the navigation document,
+    encryption.xml -- whose whole tree laz2 builds: a real NCX of 10,000 chapters is about
+    3 MB. Tests lower it. }
+  EpubMaxXmlBytes: Int64 = 8 * 1024 * 1024;
+  { All the bytes one book may unpack, every entry read counted, a failed one for what it
+    unpacked: twice EpubMaxEntryBytes. Once they are spent no further spine document is read;
+    the text read so far is the book's. Tests lower it. }
+  EpubMaxBookBytes: Int64 = 200 * 1024 * 1024;
 
 { The text and the chapters of an EPUB book; Encoding beUTF8, FixedEncoding. leUnreadable when
   the file cannot be read; leBadFormat when it is no zip, has no container or rootfile, its OPF
   cannot be read, its spine is empty, a document its spine reads is encrypted, or it has no
   text at all. Encrypted fonts and other entries the spine does not read are ignored. A spine
-  document that is missing is skipped. Never raises. }
+  document that is missing is skipped; the documents after the one that would pass
+  EpubMaxBookBytes are left out. Never raises. }
 function ImportEpub(const AFileName: string; AEncoding: TBookEncoding;
   out AContent: TBookContent): TLoadError;
 
@@ -45,16 +54,22 @@ type
   TCappedStream = class(TMemoryStream)
   private
     FCap: Int64;
+    FOverflowed: Boolean;
   public
     constructor Create(ACap: Int64);
     function Write(const Buffer; Count: LongInt): LongInt; override;
+    property Overflowed: Boolean read FOverflowed;   // a write was refused
   end;
 
-  { The zip, read once; entries unpacked one at a time into memory. }
+  { The zip, read once; entries unpacked one at a time into memory, out of a budget of
+    EpubMaxBookBytes for the book. }
   TEpubZip = class(TUnZipper)
   private
     FInput: TStream;
     FUnpacked: TStream;
+    FCap: Int64;              // the entry being unpacked may grow to this
+    FBudget: Int64;           // the bytes the book may still unpack
+    FBudgetSpent: Boolean;
     FByName, FByLowerName: TFPDataHashTable;
     procedure OpenInputStream(Sender: TObject; var AStream: TStream);
     procedure CloseInputStream(Sender: TObject; var AStream: TStream);
@@ -67,8 +82,11 @@ type
     procedure ReadDirectory;
     { The entry of that name, or else of that name in another case; nil when there is none. }
     function Find(const AName: string): TFullZipFileEntry;
-    { False when the entry is missing, larger than EpubMaxEntryBytes or damaged. }
-    function Read(const AName: string; out ABytes: RawByteString): Boolean;
+    { False when the entry is missing, larger than AMax once unpacked, or damaged; and when it
+      is larger than what the book may still unpack: BudgetSpent is then True. What it
+      unpacked, whether it succeeded or not, comes off the budget. }
+    function Read(const AName: string; AMax: Int64; out ABytes: RawByteString): Boolean;
+    property BudgetSpent: Boolean read FBudgetSpent;
   end;
 
   { The first title given for each path. }
@@ -534,7 +552,10 @@ end;
 function TCappedStream.Write(const Buffer; Count: LongInt): LongInt;
 begin
   if Position + Count > FCap then
+  begin
+    FOverflowed := True;
     raise EEpubDamaged.Create('entry larger than allowed');
+  end;
   Result := inherited Write(Buffer, Count);
 end;
 
@@ -544,6 +565,7 @@ constructor TEpubZip.Create(AInput: TStream);
 begin
   inherited Create;
   FInput := AInput;
+  FBudget := EpubMaxBookBytes;
   OnOpenInputStream := @OpenInputStream;
   OnCloseInputStream := @CloseInputStream;
   OnCreateStream := @CreateEntryStream;
@@ -572,7 +594,7 @@ end;
 procedure TEpubZip.CreateEntryStream(Sender: TObject; var AStream: TStream;
   AItem: TFullZipFileEntry);
 begin
-  AStream := TCappedStream.Create(EpubMaxEntryBytes);
+  AStream := TCappedStream.Create(FCap);
 end;
 
 procedure TEpubZip.DoneEntryStream(Sender: TObject; var AStream: TStream;
@@ -615,27 +637,50 @@ begin
     Result := TFullZipFileEntry(FByLowerName[LowerCase(AName)]);
 end;
 
-function TEpubZip.Read(const AName: string; out ABytes: RawByteString): Boolean;
+function TEpubZip.Read(const AName: string; AMax: Int64; out ABytes: RawByteString): Boolean;
 var
   Item: TFullZipFileEntry;
+  BudgetIsCap, Failed: Boolean;
 begin
   ABytes := '';
-  Item := Find(AName);
-  if (Item = nil) or (Item.Size > EpubMaxEntryBytes) then
+  if FBudgetSpent then
     Exit(False);
+  Item := Find(AName);
+  if (Item = nil) or (Item.Size > AMax) then
+    Exit(False);
+  if Item.Size > FBudget then
+  begin
+    FBudgetSpent := True;   // more than is left, by the zip's own word
+    Exit(False);
+  end;
   FreeAndNil(FUnpacked);
+  BudgetIsCap := FBudget <= AMax;
+  if BudgetIsCap then
+    FCap := FBudget
+  else
+    FCap := AMax;
+  Failed := False;
   try
     UnZipOneFile(Item);
   except
     on Exception do
+      Failed := True;   // damaged, an unknown method, or more than the cap once unpacked
+  end;
+  if FUnpacked <> nil then
+  begin
+    Dec(FBudget, FUnpacked.Size);
+    if BudgetIsCap and TCappedStream(FUnpacked).Overflowed then
     begin
-      // damaged, an unknown method, or more than the limit once unpacked
-      FreeAndNil(FUnpacked);
-      Exit(False);
+      // the zip's directory said less: what is left is spent
+      FBudget := 0;
+      FBudgetSpent := True;
     end;
   end;
-  if FUnpacked = nil then
+  if Failed or (FUnpacked = nil) then
+  begin
+    FreeAndNil(FUnpacked);
     Exit(False);
+  end;
   try
     SetLength(ABytes, FUnpacked.Size);
     if Length(ABytes) > 0 then
@@ -884,10 +929,14 @@ begin
   end;
 end;
 
+{ A tag ends at the first '>' outside a quoted value. A quote opens a value only right after
+  '=' (blanks between allowed): <p title=it's> is a tag of its own. A quoted value that reaches
+  a '<' or the end without closing ends its tag at the first '>' after the quote, so a stray
+  quote never swallows the rest of the document. }
 procedure THtmlScanner.Markup;
 var
-  J, K: Integer;
-  Closing: Boolean;
+  J, K, QuoteAt: Integer;
+  Closing, AfterEq: Boolean;
   Q, C: WideChar;
   Name: UnicodeString;
 begin
@@ -944,19 +993,37 @@ begin
       Inc(K);
     end;
     Q := #0;
+    QuoteAt := 0;
+    AfterEq := False;
     while K <= FN do
     begin
       C := FS[K];
       if Q <> #0 then
       begin
         if C = Q then
-          Q := #0;
+          Q := #0
+        else if C = '<' then
+          Break;   // the next tag: this value never closed
       end
-      else if (C = '"') or (C = '''') then
-        Q := C
       else if C = '>' then
-        Break;
+        Break
+      else if AfterEq and ((C = '"') or (C = '''')) then
+      begin
+        Q := C;
+        QuoteAt := K;
+        AfterEq := False;
+      end
+      else if C = '=' then
+        AfterEq := True
+      else if not IsSpaceChar(C) then
+        AfterEq := False;
       Inc(K);
+    end;
+    if Q <> #0 then
+    begin
+      K := QuoteAt + 1;
+      while (K <= FN) and (FS[K] <> '>') do
+        Inc(K);
     end;
     FI := K + 1;
     Tag(Name, Closing, (K <= FN) and (FS[K - 1] = '/'));
@@ -1029,7 +1096,7 @@ var
   N: TDOMNode;
 begin
   APath := '';
-  if not FZip.Read('META-INF/container.xml', B) then
+  if not FZip.Read('META-INF/container.xml', EpubMaxXmlBytes, B) then
     Exit(False);
   Doc := ParseXml(B);
   if Doc = nil then
@@ -1060,7 +1127,7 @@ var
   Id: string;
 begin
   Result := False;
-  if not FZip.Read(APath, B) then
+  if not FZip.Read(APath, EpubMaxXmlBytes, B) then
     Exit;
   Doc := ParseXml(B);
   B := '';
@@ -1124,7 +1191,7 @@ var
   Title: UnicodeString;
   HasLabel: Boolean;
 begin
-  if not FZip.Read(APath, B) then
+  if not FZip.Read(APath, EpubMaxXmlBytes, B) then
     Exit;
   Doc := ParseXml(B);
   B := '';
@@ -1171,7 +1238,7 @@ var
   Root, N: TDOMNode;
   Base, Href: string;
 begin
-  if not FZip.Read(APath, B) then
+  if not FZip.Read(APath, EpubMaxXmlBytes, B) then
     Exit;
   Doc := ParseXml(B);
   B := '';
@@ -1331,8 +1398,12 @@ begin
       if (Path = '') or (Done.Find(Path) <> nil) then
         Continue;   // a file the spine names again is read once
       Done.Add(Path, nil);
-      if not FZip.Read(Path, B) then
+      if not FZip.Read(Path, EpubMaxEntryBytes, B) then
+      begin
+        if FZip.BudgetSpent then
+          Break;    // the book has unpacked all it may: what was read is the book
         Continue;   // missing, too large or damaged: the rest is still read
+      end;
       Html := DecodeDocument(B);
       B := '';
       Scanner.Run(Html, Book, First, Heading, Title);
@@ -1373,7 +1444,7 @@ begin
   AText := '';
   AChapters := nil;
   FZip.ReadDirectory;
-  if FZip.Read('META-INF/encryption.xml', B) and (Pos('EncryptedData', B) > 0)
+  if FZip.Read('META-INF/encryption.xml', EpubMaxXmlBytes, B) and (Pos('EncryptedData', B) > 0)
     and not ReadEncryption(B) then
     Exit(leBadFormat);   // something is encrypted, and no telling what
   B := '';

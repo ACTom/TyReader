@@ -95,6 +95,76 @@ begin
   raise EStreamError.Create('read-only stream');
 end;
 
+{ AChapters in order of Position; two at one place keep their order (a merge sort: a damaged
+  file may give any number of offsets in any order). }
+procedure SortByPosition(var AChapters: TTocEntries);
+var
+  Tmp: TTocEntries;
+  N, Width, Lo, Mid, Hi, I, J, K: Integer;
+  Sorted: Boolean;
+begin
+  N := Length(AChapters);
+  Sorted := True;
+  for I := 1 to N - 1 do
+    if AChapters[I].Position < AChapters[I - 1].Position then
+    begin
+      Sorted := False;
+      Break;
+    end;
+  if Sorted then
+    Exit;
+  Tmp := nil;
+  SetLength(Tmp, N);
+  Width := 1;
+  while Width < N do
+  begin
+    Lo := 0;
+    while Lo < N do
+    begin
+      Mid := Lo + Width;
+      if Mid > N then
+        Mid := N;
+      Hi := Mid + Width;
+      if Hi > N then
+        Hi := N;
+      I := Lo;
+      J := Mid;
+      K := Lo;
+      while (I < Mid) and (J < Hi) do
+      begin
+        // the left one first when equal: stable
+        if AChapters[J].Position < AChapters[I].Position then
+        begin
+          Tmp[K] := AChapters[J];
+          Inc(J);
+        end
+        else
+        begin
+          Tmp[K] := AChapters[I];
+          Inc(I);
+        end;
+        Inc(K);
+      end;
+      while I < Mid do
+      begin
+        Tmp[K] := AChapters[I];
+        Inc(I);
+        Inc(K);
+      end;
+      while J < Hi do
+      begin
+        Tmp[K] := AChapters[J];
+        Inc(J);
+        Inc(K);
+      end;
+      Lo := Hi;
+    end;
+    for I := 0 to N - 1 do
+      AChapters[I] := Tmp[I];
+    Width := Width * 2;
+  end;
+end;
+
 { ALength bytes of UTF-16LE at P (an odd last byte left out). }
 function Utf16LeAt(P: PByte; ALength: Int64): UnicodeString;
 var
@@ -382,6 +452,8 @@ begin
     Doc.Free;
   end;
   SetLength(AChapters, Count);
+  // a damaged file may give the offsets out of order, and TocIndexAt searches by halves
+  SortByPosition(AChapters);
 end;
 
 procedure TUmdParser.Run(out AText: UnicodeString; out AChapters: TTocEntries);

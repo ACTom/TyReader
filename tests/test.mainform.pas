@@ -204,6 +204,7 @@ type
     procedure PlatformEngineDecidesTheSpeechCommand;
     procedure SpeakReadsFromTheTopOfThePage;
     procedure SpeechTurnsThePages;
+    procedure SpeechFollowsTheReader;
     procedure SpeechAndAutoTurnExcludeEachOther;
     procedure SwitchingTheTextStopsSpeech;
     procedure NoEngineNoSpeech;
@@ -516,10 +517,16 @@ begin
   TyDefaultController.Mode := 'light';
 end;
 
+{ The formats an empty recent list names: every one the reader opens (review M5). }
+function BookFormatsText: string;
+begin
+  Result := Format(rsListJoin, [Format(rsListJoin, ['TXT', 'UMD']), 'EPUB']);
+end;
+
 { The rows an empty recent list and an empty bookmark list show with the default shortcuts. }
 function RecentEmptyRow: string;
 begin
-  Result := Format(rsRecentEmpty, ['Ctrl+O']);
+  Result := Format(rsRecentEmpty, [BookFormatsText, 'Ctrl+O']);
 end;
 
 function BookmarksEmptyRow: string;
@@ -981,6 +988,8 @@ procedure TMainFormTest.EmptyLibraryShowsAHint;
 begin
   AssertEquals(1, F.RecentList.Count);
   AssertEquals(RecentEmptyRow, F.RecentList.Items[0]);
+  AssertTrue('names every format', (Pos('TXT', F.RecentList.Items[0]) > 0)
+    and (Pos('UMD', F.RecentList.Items[0]) > 0) and (Pos('EPUB', F.RecentList.Items[0]) > 0));
 end;
 
 procedure TMainFormTest.DeleteKeyRemovesTheOpenBook;
@@ -2512,7 +2521,7 @@ end;
 procedure TMainFormTest.HintsFollowShortcuts;
 begin
   // the defaults say what the old fixed texts said
-  AssertEquals(Format(rsRecentEmpty, ['Ctrl+O']), F.RecentList.Items[0]);
+  AssertEquals(RecentEmptyRow, F.RecentList.Items[0]);
   AssertEquals('打开书籍 (Ctrl+O)', F.OpenButton.Hint);
   AssertEquals('侧栏 (Ctrl+T)', F.SidebarButton.Hint);
   AssertEquals('查找 (Ctrl+F)', F.FindButton.Hint);
@@ -2523,7 +2532,8 @@ begin
   AssertEquals(rsHintDarkMode, F.ModeButton.Hint);
   SetShortcuts(cmOpen, []);
   AssertEquals('the open hint without its key', rsHintOpen, F.OpenButton.Hint);
-  AssertEquals('the empty library''s row', rsRecentEmptyNoKey, F.RecentList.Items[0]);
+  AssertEquals('the empty library''s row', Format(rsRecentEmptyNoKey, [BookFormatsText]),
+    F.RecentList.Items[0]);
   AssertEquals(0, Pos('Ctrl+O', F.RecentList.Items[0]));
   AssertTrue(F.OpenBookFile(FBook));
   AssertEquals(Format(rsBookmarksEmpty, ['Ctrl+B']), F.BookmarkList.Items[0]);
@@ -4441,6 +4451,57 @@ begin
     and (F.Speech.ChunkStart < F.View.PageEnd));
   AssertTrue('the page went on', F.View.Position > Before);
   AssertTrue('a turn made by the reading is not a key pressed', F.LastActivity = 0);
+  Steps := Length(FFake.Spoken);
+  F.SpeechTimer.OnTimer(F.SpeechTimer);
+  AssertEquals('nor a move the reading starts again for', Steps, Length(FFake.Spoken));
+end;
+
+{ Review I1: the reading follows a move the user makes while it reads -- at the next tick, not
+  inside the move -- and the next chunk leaves the new page where it is. }
+procedure TMainFormTest.SpeechFollowsTheReader;
+var
+  Doc: TTextDoc;
+  N: Integer;
+
+  procedure CheckFollows(const AWhat: string);
+  var
+    P, N, S: Integer;
+  begin
+    P := F.View.Position;
+    N := Length(FFake.Spoken);
+    AssertTrue(AWhat + ': still speaking the old place', FFake.IsSpeaking);
+    F.SpeechTimer.OnTimer(F.SpeechTimer);
+    AssertEquals(AWhat + ': the reading starts again', N + 1, Length(FFake.Spoken));
+    S := F.Speech.ChunkStart;
+    AssertTrue(AWhat + ': from the new page', (S >= P) and (S < F.View.PageEnd));
+    AssertTrue(AWhat + ': with the text there',
+      FFake.Spoken[N] = Copy(Doc.Text, S + 1, F.Speech.ChunkEnd - S));
+    AssertEquals(AWhat + ': the page stays', P, F.View.Position);
+    SpeakNextChunk;
+    AssertTrue(AWhat + ': still reading', F.Speech.Active);
+    AssertTrue(AWhat + ': on from there', F.Speech.ChunkStart > S);
+    AssertEquals(AWhat + ': the next chunk leaves the page there', P, F.View.Position);
+  end;
+
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  Doc := F.Session.Doc;
+  F.actSpeak.Execute;
+  F.SpeechTimer.OnTimer(F.SpeechTimer);   // a tick while the first chunk is spoken
+  AssertTrue(F.JumpTo('50%'));
+  AssertTrue('the jump went far', F.View.Position > Doc.Length div 3);
+  CheckFollows('a jump');
+  F.actNextPage.Execute;
+  CheckFollows('a page turned');
+  // a move, then F8 twice before any tick: the reading F8 starts is not started again
+  F.actNextPage.Execute;
+  F.actSpeak.Execute;
+  F.actSpeak.Execute;
+  AssertEquals('F8 reads from the page', F.View.Position, F.Speech.ChunkStart);
+  N := Length(FFake.Spoken);
+  F.SpeechTimer.OnTimer(F.SpeechTimer);
+  AssertEquals('once', N, Length(FFake.Spoken));
 end;
 
 procedure TMainFormTest.SpeechAndAutoTurnExcludeEachOther;

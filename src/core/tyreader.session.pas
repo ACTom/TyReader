@@ -233,6 +233,10 @@ begin
     FToc[I].Title := ConvertHan(FToc[I].Title, FConversion);
 end;
 
+{ The stored rule keeps the characters it was typed in; it is used converted as the text is,
+  so a rule typed in simplified finds the chapters shown in traditional, and the other way
+  round. Regex syntax is ASCII and the conversion is one unit for one: the rule's structure
+  stays. }
 procedure TReaderSession.BuildBookToc;
 var
   Error: string;
@@ -243,7 +247,8 @@ begin
     Exit;
   end;
   // a stored rule that no longer compiles (the file was edited by hand): automatic
-  if not BuildToc(FDoc, UTF8Decode(FBook.TocPattern), FToc, FTocTruncated, Error) then
+  if not BuildToc(FDoc, ConvertHan(UTF8Decode(FBook.TocPattern), FConversion), FToc,
+    FTocTruncated, Error) then
     if FOwnChapters <> nil then
       UseOwnChapters
     else
@@ -410,7 +415,8 @@ begin
     UseOwnChapters;
     Exit(True);
   end;
-  if not BuildToc(FDoc, APattern, NewToc, NewTruncated, AError) then
+  // used converted as the text is (BuildBookToc), stored as typed
+  if not BuildToc(FDoc, ConvertHan(APattern, FConversion), NewToc, NewTruncated, AError) then
     Exit(False);
   FLibrary.SetTocPattern(FBook, UTF8Encode(APattern));
   FToc := NewToc;

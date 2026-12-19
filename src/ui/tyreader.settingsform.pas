@@ -799,7 +799,8 @@ end;
 
 { The field puts Ctrl on a key pressed alone or with Shift (its InvalidKeys and Modifiers); one
   it records without Ctrl, Alt or Meta all the same -- Space, Del or Enter alone, none at all
-  (Backspace) -- would type in other programs, and gives way to the key before. So does a key a
+  (Backspace) -- would type in other programs, and gives way to the key before; so does an
+  editing chord (Ctrl+V, Ctrl+Z ...), which would edit there (BossKeyAllowed). So does a key a
   command has on the shortcuts page (FKeys, the keys in effect): the global key would take it
   from the command; the line under the field says so. }
 procedure TSettingsForm.BossKeyEditChange(Sender: TObject);
