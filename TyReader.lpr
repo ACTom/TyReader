@@ -8,7 +8,7 @@ uses
   Interfaces, SysUtils, Forms,
   tyControls.BuiltinThemes,
   tyreader.cmdline, tyreader.paths,
-  tyreader.mainform;
+  tyreader.lang, tyreader.mainform;
 
 var
   Args: array of string;
@@ -23,6 +23,8 @@ begin
   {$POP}
   Application.Title := 'TyReader';
   Application.Initialize;
+  // Chinese-only: the TyControls dialogs speak Chinese; without the file the English stays
+  LoadTyControlsChinese(DefaultLanguagesDir);
   TyRegisterBuiltinThemes;
   SetLength(Args, ParamCount);
   for I := 1 to ParamCount do

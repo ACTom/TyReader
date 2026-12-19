@@ -95,3 +95,5 @@ powershell -File tools\make-fixtures.ps1
 ## 许可证
 
 计划沿用 AwayReader 的 Apache-2.0 许可证；许可证文件还没有加入仓库。
+
+`languages/tycontrols.strconsts.zh_CN.po` is copied from TyControls (the Chinese captions of its dialogs); refresh it when TyControls' strings change.

@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils, Types, Forms, Graphics, IntfGraphics, FPImage, LCLType, fpcunit, testregistry,
-  tyControls.Controller,
+  tyControls.Controller, tyControls.Types, tyControls.StyleModel,
   tyreader.formats, tyreader.encoding, tyreader.textdoc, tyreader.settings, tyreader.platform, tyreader.view;
 
 type
@@ -52,6 +52,7 @@ type
     procedure HighlightAcrossTwoLines;
     procedure HighlightOffScreenPaintsNothing;
     procedure SetDocClearsTheHighlight;
+    procedure FocusedPageHasNoRing;
     procedure PaintTimeIsMeasured;
   end;
 
@@ -648,6 +649,31 @@ begin
   V.SetHighlight(10, 3);
   V.SetHighlight(10, 0);
   AssertEquals('a zero length clears it', 0, V.HighlightLength);
+end;
+
+{ The focused reading page shows no outline and no border (the TyMemo:focus ring is not wanted
+  around the whole page), in the light and the dark mode. }
+procedure TViewTest.FocusedPageHasNoRing;
+var
+  Ctrl: TTyStyleController;
+  Mode: string;
+  I: Integer;
+  St: TTyStyleSet;
+begin
+  Ctrl := TTyStyleController.Create(nil);
+  try
+    Ctrl.ThemeName := 'default';
+    for I := 0 to 1 do
+    begin
+      if I = 0 then Mode := 'light' else Mode := 'dark';
+      Ctrl.Mode := Mode;
+      St := Ctrl.Model.ResolveStyle('TyReaderView', '', [tysFocused]);
+      AssertEquals(Mode + ': no outline', 0, St.OutlineWidth);
+      AssertEquals(Mode + ': no border', 0, St.BorderWidth);
+    end;
+  finally
+    Ctrl.Free;
+  end;
 end;
 
 initialization

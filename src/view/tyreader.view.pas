@@ -162,7 +162,9 @@ const
   CjkFirst = $4E00;
   CjkLast = $9FFF;
   CjkSample = $4E2D;   // the reference CJK glyph
-  ReaderViewCss = 'TyReaderView { border-width: 0; border-radius: 0; }';
+  ReaderViewCss =
+    'TyReaderView { border-width: 0; border-radius: 0; } ' +
+    'TyReaderView:focus { border-color: transparent; outline: 0px transparent; }';
 
 function ScaledPx(AValue, APPI: Integer): Integer; inline;
 begin

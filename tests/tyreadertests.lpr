@@ -7,7 +7,7 @@ uses
   tyControls.BuiltinThemes, tyControls.Controller,
   tyreader.paths, test.support,
   test.smoke, test.encoding, test.formats, test.textdoc, test.toc, test.layout, test.pager, test.settings,
-  test.bookshelf, test.session, test.view, test.mainform, test.cmdline, test.settingsform, test.search, test.tocrulesform;
+  test.bookshelf, test.session, test.view, test.mainform, test.cmdline, test.settingsform, test.search, test.tocrulesform, test.lang;
 
 type
   TTyTestRunner = class(consoletestrunner.TTestRunner)
