@@ -72,7 +72,7 @@ end;
 procedure TReaderSession.StorePosition;
 begin
   if FBook <> nil then
-    FLibrary.SetPosition(FBook, FPos, FDoc.Length);
+    FLibrary.SetPlace(FBook, FPos, FDoc.Length, '');
 end;
 
 procedure TReaderSession.CloseBook;

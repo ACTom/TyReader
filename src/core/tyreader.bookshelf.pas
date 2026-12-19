@@ -15,18 +15,42 @@ const
 function ScalePosition(APosition, AOldLength, ANewLength: Integer): Integer;
 
 type
+  { A place in a book the user marked. A value: callers hold copies and name a bookmark
+    to the library by its Id. }
+  TBookmark = record
+    Id: string;            // 'm' + 16 lower-case hex digits, unique within its book
+    Position: Integer;
+    TextLength: Integer;   // length of the normalized text when Position was stored
+    Name: string;          // '' = show Excerpt
+    Excerpt: string;       // UTF-8, the text at Position (TTextDoc.Excerpt(Position, 30))
+    Created: TDateTime;
+  end;
+  TBookmarks = array of TBookmark;
+
   TBookRecord = class
   private
-    Touched: Boolean;      // changed by this run since its last save: wins over the file's
-    OnDisk: Boolean;       // found in the file at the last read
+    type
+      { A bookmark as the library keeps it, with its merge state. }
+      TMarkEntry = record
+        Mark: TBookmark;
+        Changed: Boolean;   // added or renamed by this run since its last save: wins
+      end;
+    var
+      Touched: Boolean;      // changed by this run since its last save: wins over the file's
+      OnDisk: Boolean;       // found in the file at the last read
+      Marks: array of TMarkEntry;
+      RemovedMarks: array of string;   // ids of bookmarks removed by this run, until saved
   public
     Fingerprint: string;   // '<size>-<md5 of the first 65536 bytes, 32 lower-case hex>'
     Path: string;
     Title: string;         // file name without extension
     Position: Integer;
     TextLength: Integer;   // length of the normalized text when Position was stored
+    PlaceExcerpt: string;  // UTF-8, the text at Position when it was stored; '' = unknown
     Encoding: string;      // an EncodingToName value; 'auto' by default
     LastRead: TDateTime;
+    TocPattern: string;    // UTF-8; '' = automatic
+    ReadSeconds: Integer;  // total reading time of the book
   end;
   TBookRecords = array of TBookRecord;
 
@@ -41,7 +65,17 @@ type
     or without an id saves under a new one. A read that finds an id other than the last
     one this run saw or created takes the file for another copy's rebuild, not a record
     of removals, and keeps everything of this run's that the file lacks; a read that finds
-    no id at all does not make this run forget the one it knew. }
+    no id at all does not make this run forget the one it knew.
+    A record's own values (place, PlaceExcerpt, Encoding, TocPattern, ReadSeconds, ...)
+    merge as a whole: changing any of them marks the record changed, and a changed record's
+    values win over the file's. Bookmarks merge one by one, by Id, whether or not their
+    record is changed: a bookmark added, renamed or removed by this run wins over the file;
+    the file's others are taken as the file has them; one this run has not changed that the
+    file no longer has was removed elsewhere and goes. A rebuild drops no bookmark either,
+    nor does a record kept although the file lacks it. A bookmark change makes the library
+    dirty without marking its record changed: adding a bookmark never writes this run's
+    place over another copy's. Bookmarks are values: callers hold copies and name them by
+    Id, so a merge never leaves anyone holding a freed object. }
   TLibrary = class
   private
     FFileName: string;
@@ -72,8 +106,21 @@ type
     { ACreated: no record existed for the book, in memory or in the file. }
     function OpenBook(const APath: string; ANow: TDateTime;
       out ACreated: Boolean): TBookRecord; overload;
-    procedure SetPosition(ABook: TBookRecord; APos, ATextLength: Integer);
+    { Stores the place and the text there (AExcerpt, UTF-8). }
+    procedure SetPlace(ABook: TBookRecord; APos, ATextLength: Integer; const AExcerpt: string);
     procedure SetEncoding(ABook: TBookRecord; const AEncoding: string);
+    procedure SetTocPattern(ABook: TBookRecord; const APattern: string);
+    procedure AddReadingTime(ABook: TBookRecord; ASeconds: Integer);
+    { Copies of ABook's bookmarks, sorted by Position, then Created. }
+    function Bookmarks(ABook: TBookRecord): TBookmarks;
+    { The new bookmark's id; '' (and nothing added) when a bookmark of ABook already sits
+      at APos, comparing each existing one at ScalePosition(its Position, its TextLength,
+      ATextLength). }
+    function AddBookmark(ABook: TBookRecord; APos, ATextLength: Integer;
+      const AExcerpt: string; ANow: TDateTime): string;
+    { False when ABook has no bookmark AId. }
+    function RenameBookmark(ABook: TBookRecord; const AId, AName: string): Boolean;
+    function RemoveBookmark(ABook: TBookRecord; const AId: string): Boolean;
     function RestoredPosition(ABook: TBookRecord; ANewLength: Integer): Integer;
     function Recent(AMax: Integer): TBookRecords;
     procedure Remove(ABook: TBookRecord);
@@ -150,6 +197,139 @@ end;
 function TitleOf(const APath: string): string;
 begin
   Result := ChangeFileExt(ExtractFileName(APath), '');
+end;
+
+function MarkIndex(ABook: TBookRecord; const AId: string): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(ABook.Marks) do
+    if ABook.Marks[I].Mark.Id = AId then
+      Exit(I);
+  Result := -1;
+end;
+
+function IsMarkRemoved(ABook: TBookRecord; const AId: string): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to High(ABook.RemovedMarks) do
+    if ABook.RemovedMarks[I] = AId then
+      Exit(True);
+  Result := False;
+end;
+
+{ A bookmark as the file has it; False when it has no id. }
+function ReadMark(AItem: TJSONObject; out AMark: TBookmark): Boolean;
+begin
+  AMark.Id := JsonStr(AItem, 'id', '');
+  AMark.Position := JsonInt(AItem, 'position', 0, 0, High(Integer));
+  AMark.TextLength := JsonInt(AItem, 'textLength', 0, 0, High(Integer));
+  AMark.Name := JsonStr(AItem, 'name', '');
+  AMark.Excerpt := JsonStr(AItem, 'excerpt', '');
+  AMark.Created := ParseStamp(JsonStr(AItem, 'created', ''));
+  Result := AMark.Id <> '';
+end;
+
+{ Lays the file's bookmarks of ABook (AItems; nil when the file has none) and ABook's
+  over each other, one by one by id: one added, renamed or removed by this run wins; the
+  file's others are taken as the file has them; one this run has not changed that the file
+  lacks was removed elsewhere and goes, unless the file is a rebuild: then it is kept and
+  marked changed, so it is written back. The first of two with the same id in the file
+  wins. True when it marked one. }
+function MergeMarks(ABook: TBookRecord; AItems: TJSONArray; ARebuilt: Boolean): Boolean;
+var
+  Merged: array of TBookRecord.TMarkEntry;
+  Mark: TBookmark;
+  I, K, N: Integer;
+
+  function Taken(const AId: string): Boolean;
+  var
+    J: Integer;
+  begin
+    for J := 0 to N - 1 do
+      if Merged[J].Mark.Id = AId then
+        Exit(True);
+    Result := False;
+  end;
+
+begin
+  Result := False;
+  N := 0;
+  Merged := nil;
+  if AItems <> nil then
+    SetLength(Merged, Length(ABook.Marks) + AItems.Count)
+  else
+    SetLength(Merged, Length(ABook.Marks));
+  if AItems <> nil then
+    for I := 0 to AItems.Count - 1 do
+    begin
+      if not (AItems[I] is TJSONObject) or not ReadMark(TJSONObject(AItems[I]), Mark) then
+        Continue;
+      if Taken(Mark.Id) or IsMarkRemoved(ABook, Mark.Id) then
+        Continue;   // a duplicate in the file, or removed by this run
+      K := MarkIndex(ABook, Mark.Id);
+      if (K >= 0) and ABook.Marks[K].Changed then
+        Merged[N] := ABook.Marks[K]
+      else
+      begin
+        Merged[N].Mark := Mark;
+        Merged[N].Changed := False;
+      end;
+      Inc(N);
+    end;
+  // this run's bookmarks the file lacks
+  for K := 0 to High(ABook.Marks) do
+  begin
+    if Taken(ABook.Marks[K].Mark.Id) then
+      Continue;
+    if not ABook.Marks[K].Changed then
+    begin
+      if not ARebuilt then
+        Continue;   // removed elsewhere
+      ABook.Marks[K].Changed := True;
+      Result := True;
+    end;
+    Merged[N] := ABook.Marks[K];
+    Inc(N);
+  end;
+  SetLength(Merged, N);
+  ABook.Marks := Merged;
+end;
+
+{ ABook is kept although the file lacks it: its bookmarks go back with it. True when it
+  marked one. }
+function KeepMarks(ABook: TBookRecord): Boolean;
+var
+  K: Integer;
+begin
+  Result := False;
+  for K := 0 to High(ABook.Marks) do
+    if not ABook.Marks[K].Changed then
+    begin
+      ABook.Marks[K].Changed := True;
+      Result := True;
+    end;
+end;
+
+{ Insertion sort: stable, by Position, then Created. }
+procedure SortMarks(var AMarks: TBookmarks);
+var
+  I, J: Integer;
+  Tmp: TBookmark;
+begin
+  for I := 1 to High(AMarks) do
+  begin
+    Tmp := AMarks[I];
+    J := I - 1;
+    while (J >= 0) and ((AMarks[J].Position > Tmp.Position) or
+      ((AMarks[J].Position = Tmp.Position) and (AMarks[J].Created > Tmp.Created))) do
+    begin
+      AMarks[J + 1] := AMarks[J];
+      Dec(J);
+    end;
+    AMarks[J + 1] := Tmp;
+  end;
 end;
 
 function ScalePosition(APosition, AOldLength, ANewLength: Integer): Integer;
@@ -268,12 +448,14 @@ end;
   file's values, a record only the file has is added (unless this run removed it), and a
   record this run has not changed that the file no longer has (another copy removed it)
   is dropped, unless it is the book being read or the file is a rebuild: such a record
-  is marked changed, so the next save writes it back. The first of two records with the
-  same fingerprint wins. Memory is left alone unless the result is jlOk. }
+  is marked changed, so the next save writes it back. The bookmarks of every record the
+  file has merge one by one (MergeMarks); those of a record kept although the file lacks
+  it are all marked changed. The first of two records with the same fingerprint wins.
+  Memory is left alone unless the result is jlOk. }
 function TLibrary.ReadFile: TJsonLoadResult;
 var
   Root, Item: TJSONObject;
-  Books: TJSONArray;
+  Books, MarkItems: TJSONArray;
   Data: TJSONData;
   Rec: TBookRecord;
   I, N: Integer;
@@ -330,28 +512,47 @@ begin
       else if Rec.OnDisk then
         Continue;   // a duplicate in the file
       Rec.OnDisk := True;
+      // bookmarks merge one by one, whether or not the record is changed
+      Data := Item.Find('bookmarks');
+      MarkItems := nil;
+      if Data is TJSONArray then
+        MarkItems := TJSONArray(Data);
+      if MergeMarks(Rec, MarkItems, Rebuilt) then
+        FDirty := True;
       if Rec.Touched then
         Continue;
       Rec.Path := JsonStr(Item, 'path', '');
       Rec.Title := JsonStr(Item, 'title', '');
       Rec.Position := JsonInt(Item, 'position', 0, 0, High(Integer));
       Rec.TextLength := JsonInt(Item, 'textLength', 0, 0, High(Integer));
+      Rec.PlaceExcerpt := JsonStr(Item, 'placeExcerpt', '');
       Rec.Encoding := JsonStr(Item, 'encoding', 'auto');
       Rec.LastRead := ParseStamp(JsonStr(Item, 'lastRead', ''));
+      Rec.TocPattern := JsonStr(Item, 'tocPattern', '');
+      Rec.ReadSeconds := JsonInt(Item, 'readSeconds', 0, 0, High(Integer));
     end;
   finally
     Root.Free;
   end;
   for I := High(FBooks) downto 0 do
-    if not FBooks[I].OnDisk and not FBooks[I].Touched then
-      if Rebuilt or (FBooks[I] = FReading) then
-      begin
-        // not removed elsewhere (a rebuild), or open in this copy: kept and written back
-        FBooks[I].Touched := True;
+    if not FBooks[I].OnDisk then
+    begin
+      if not FBooks[I].Touched then
+        if Rebuilt or (FBooks[I] = FReading) then
+        begin
+          // not removed elsewhere (a rebuild), or open in this copy: kept and written back
+          FBooks[I].Touched := True;
+          FDirty := True;
+        end
+        else
+        begin
+          Retire(I);
+          Continue;
+        end;
+      // kept although the file lacks it: its bookmarks go back with it
+      if KeepMarks(FBooks[I]) then
         FDirty := True;
-      end
-      else
-        Retire(I);
+    end;
 end;
 
 procedure TLibrary.Reload;
@@ -446,14 +647,114 @@ begin
     FDirty := True;
 end;
 
-procedure TLibrary.SetPosition(ABook: TBookRecord; APos, ATextLength: Integer);
+procedure TLibrary.SetPlace(ABook: TBookRecord; APos, ATextLength: Integer;
+  const AExcerpt: string);
 begin
-  if (ABook.Position = APos) and (ABook.TextLength = ATextLength) then
+  if (ABook.Position = APos) and (ABook.TextLength = ATextLength) and
+    (ABook.PlaceExcerpt = AExcerpt) then
     Exit;
   ABook.Position := APos;
   ABook.TextLength := ATextLength;
+  ABook.PlaceExcerpt := AExcerpt;
   ABook.Touched := True;
   FDirty := True;
+end;
+
+procedure TLibrary.SetTocPattern(ABook: TBookRecord; const APattern: string);
+begin
+  if ABook.TocPattern = APattern then
+    Exit;
+  ABook.TocPattern := APattern;
+  ABook.Touched := True;
+  FDirty := True;
+end;
+
+procedure TLibrary.AddReadingTime(ABook: TBookRecord; ASeconds: Integer);
+var
+  V: Int64;
+begin
+  if ASeconds <= 0 then
+    Exit;
+  V := Int64(ABook.ReadSeconds) + ASeconds;
+  if V > High(Integer) then
+    V := High(Integer);
+  if V = ABook.ReadSeconds then
+    Exit;
+  ABook.ReadSeconds := Integer(V);
+  ABook.Touched := True;
+  FDirty := True;
+end;
+
+function TLibrary.Bookmarks(ABook: TBookRecord): TBookmarks;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(ABook.Marks));
+  for I := 0 to High(ABook.Marks) do
+    Result[I] := ABook.Marks[I].Mark;
+  SortMarks(Result);
+end;
+
+{ A bookmark change makes the library dirty but leaves the record unchanged: the place
+  keeps following the file. }
+function TLibrary.AddBookmark(ABook: TBookRecord; APos, ATextLength: Integer;
+  const AExcerpt: string; ANow: TDateTime): string;
+var
+  I: Integer;
+  Entry: TBookRecord.TMarkEntry;
+begin
+  for I := 0 to High(ABook.Marks) do
+    if ScalePosition(ABook.Marks[I].Mark.Position, ABook.Marks[I].Mark.TextLength,
+      ATextLength) = APos then
+      Exit('');
+  repeat
+    Result := LowerCase(Format('m%.8x%.8x', [Random($7FFFFFFF), Random($7FFFFFFF)]));
+  until (MarkIndex(ABook, Result) < 0) and not IsMarkRemoved(ABook, Result);
+  Entry.Mark.Id := Result;
+  Entry.Mark.Position := APos;
+  Entry.Mark.TextLength := ATextLength;
+  Entry.Mark.Name := '';
+  Entry.Mark.Excerpt := AExcerpt;
+  Entry.Mark.Created := ANow;
+  Entry.Changed := True;
+  SetLength(ABook.Marks, Length(ABook.Marks) + 1);
+  ABook.Marks[High(ABook.Marks)] := Entry;
+  FDirty := True;
+end;
+
+function TLibrary.RenameBookmark(ABook: TBookRecord; const AId, AName: string): Boolean;
+var
+  K: Integer;
+begin
+  K := MarkIndex(ABook, AId);
+  if K < 0 then
+    Exit(False);
+  Result := True;
+  if ABook.Marks[K].Mark.Name = AName then
+    Exit;
+  ABook.Marks[K].Mark.Name := AName;
+  ABook.Marks[K].Changed := True;
+  FDirty := True;
+end;
+
+function TLibrary.RemoveBookmark(ABook: TBookRecord; const AId: string): Boolean;
+var
+  J, K: Integer;
+begin
+  K := MarkIndex(ABook, AId);
+  if K < 0 then
+    Exit(False);
+  for J := K to High(ABook.Marks) - 1 do
+    ABook.Marks[J] := ABook.Marks[J + 1];
+  SetLength(ABook.Marks, Length(ABook.Marks) - 1);
+  if not IsMarkRemoved(ABook, AId) then
+  begin
+    SetLength(ABook.RemovedMarks, Length(ABook.RemovedMarks) + 1);
+    ABook.RemovedMarks[High(ABook.RemovedMarks)] := AId;
+  end;
+  FDirty := True;
+  Result := True;
 end;
 
 procedure TLibrary.SetEncoding(ABook: TBookRecord; const AEncoding: string);
@@ -521,11 +822,12 @@ end;
 
 procedure TLibrary.Save;
 var
-  Root, Item: TJSONObject;
-  Books: TJSONArray;
-  I: Integer;
+  Root, Item, MarkItem: TJSONObject;
+  Books, MarkItems: TJSONArray;
+  I, K: Integer;
   FileState: TJsonLoadResult;
   Rec: TBookRecord;
+  Marks: TBookmarks;
 begin
   if not FDirty then
     Exit;
@@ -554,17 +856,40 @@ begin
       Item.Add('title', Rec.Title);
       Item.Add('position', Rec.Position);
       Item.Add('textLength', Rec.TextLength);
+      Item.Add('placeExcerpt', Rec.PlaceExcerpt);
       Item.Add('encoding', Rec.Encoding);
       Item.Add('lastRead', FormatStamp(Rec.LastRead));
+      Item.Add('tocPattern', Rec.TocPattern);
+      Item.Add('readSeconds', Rec.ReadSeconds);
+      MarkItems := TJSONArray.Create;
+      Item.Add('bookmarks', MarkItems);
+      Marks := Bookmarks(Rec);
+      for K := 0 to High(Marks) do
+      begin
+        MarkItem := TJSONObject.Create;
+        MarkItem.Add('id', Marks[K].Id);
+        MarkItem.Add('position', Marks[K].Position);
+        MarkItem.Add('textLength', Marks[K].TextLength);
+        MarkItem.Add('name', Marks[K].Name);
+        MarkItem.Add('excerpt', Marks[K].Excerpt);
+        MarkItem.Add('created', FormatStamp(Marks[K].Created));
+        MarkItems.Add(MarkItem);
+      end;
       Books.Add(Item);
     end;
     SaveJsonObjectAtomic(FFileName, Root);
   finally
     Root.Free;
   end;
-  // written: the file's values win again until this run changes a record
+  // written: the file's values win again until this run changes a record or a bookmark
   for I := 0 to High(FBooks) do
-    FBooks[I].Touched := False;
+  begin
+    Rec := FBooks[I];
+    Rec.Touched := False;
+    for K := 0 to High(Rec.Marks) do
+      Rec.Marks[K].Changed := False;
+    Rec.RemovedMarks := nil;
+  end;
   FRemoved := nil;
   FDirty := False;
 end;

@@ -23,6 +23,8 @@ type
     function Reload: TLibrary;
     function PositionIn(ALib: TLibrary; const ATitle: string): Integer;
     function Titled(ALib: TLibrary; const ATitle: string): TBookRecord;
+    function MarkIds(ALib: TLibrary; const ATitle: string): string;
+    procedure WriteMarkedLibrary(const AId: string; const AMarks: array of string);
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -62,6 +64,20 @@ type
     procedure FindPathPrefersTheNewest;
     procedure RebuildAfterAMissingReadIsStillSeen;
     procedure RebuildAfterAnIdlessReadIsStillSeen;
+    procedure BookmarksRoundTrip;
+    procedure DuplicateBookmarkIsRefused;
+    procedure DuplicateIsFoundAcrossLengths;
+    procedure RenameAndRemoveBookmark;
+    procedure BookmarkChangesDoNotTouchThePlace;
+    procedure BookmarksFromTwoCopiesMerge;
+    procedure BookBeingReadKeepsItsBookmarks;
+    procedure BookmarkRemovedElsewhereStaysRemoved;
+    procedure BookmarkRemovedHereIsNotRevived;
+    procedure RebuiltLibraryKeepsBookmarks;
+    procedure TocPatternReadingTimeAndExcerptRoundTrip;
+    procedure Version1RecordsHaveDefaults;
+    procedure SameValuesDoNotDirty;
+    procedure BadBookmarksAreSkippedOnLoad;
   end;
 
 implementation
@@ -71,6 +87,8 @@ const
   IdY = 'fedcba9876543210fedcba9876543210';
   Stamp1 = '2025-01-01T08:00:00';
   Stamp2 = '2025-06-01T08:00:00';
+  M1 = 'm0000000000000001';
+  M2 = 'm0000000000000002';
 
 { One record of a hand-written library file. }
 function BookJson(const AFingerprint, APath, ATitle: string; APosition: Integer;
@@ -80,6 +98,31 @@ begin
     '"textLength": 1000, "encoding": "auto", "lastRead": "%s"}',
     [StringToJSONString(AFingerprint), StringToJSONString(APath),
      StringToJSONString(ATitle), APosition, ALastRead]);
+end;
+
+{ One bookmark of a hand-written library file. }
+function MarkJson(const AId: string; APosition: Integer): string;
+begin
+  Result := Format('{"id": "%s", "position": %d, "textLength": 1000, "name": "", ' +
+    '"excerpt": "text", "created": "%s"}', [AId, APosition, Stamp1]);
+end;
+
+{ BookJson with a "bookmarks" member of AMarks (MarkJson texts). }
+function MarkedBookJson(const AFingerprint, APath, ATitle: string; APosition: Integer;
+  const AMarks: array of string): string;
+var
+  I: Integer;
+begin
+  Result := BookJson(AFingerprint, APath, ATitle, APosition, Stamp1);
+  Delete(Result, Length(Result), 1);   // the closing brace
+  Result := Result + ', "bookmarks": [';
+  for I := 0 to High(AMarks) do
+  begin
+    if I > 0 then
+      Result := Result + ', ';
+    Result := Result + AMarks[I];
+  end;
+  Result := Result + ']}';
 end;
 
 procedure TLibraryTest.WriteFile(const AFileName, AContent: string);
@@ -229,7 +272,7 @@ var
   B, B2: TBookRecord;
 begin
   B := L.OpenBook(FA, T1);
-  L.SetPosition(B, 123, 1000);
+  L.SetPlace(B, 123, 1000, '');
   AssertTrue(RenameFile(FA, FMoved));
   B2 := L.OpenBook(FMoved, T2);
   AssertSame(B, B2);
@@ -245,7 +288,7 @@ var
   Created: Boolean;
 begin
   B := L.OpenBook(FA, T1);
-  L.SetPosition(B, 10, 17);
+  L.SetPlace(B, 10, 17, '');
   OldFp := B.Fingerprint;
   L.Save;
   WriteFile(FA, 'alpha alpha alpha alpha alpha alpha');   // edited: twice as long
@@ -274,7 +317,7 @@ var
   B: TBookRecord;
 begin
   B := L.OpenBook(FA, T1);
-  L.SetPosition(B, 77, 500);
+  L.SetPlace(B, 77, 500, '');
   L.Save;
   L2 := TLibrary.Create(FLibFile);
   AssertEquals(1, L2.Count);
@@ -434,7 +477,7 @@ begin
     begin
       AssertEquals(0, L.Count);
       B := L.OpenBook(FA, T1);
-      L.SetPosition(B, 5, 10);
+      L.SetPlace(B, 5, 10, '');
       L.Save;
       AssertTrue(L.Dirty);
       FreeAndNil(Lock);
@@ -480,10 +523,10 @@ var
   L3: TLibrary;
 begin
   L2 := Reload;                        // the second copy starts with the same file
-  A := L.OpenBook(FA, T1);  L.SetPosition(A, 5000, 20000);  L.Save;
-  B := L2.OpenBook(FB, T2); L2.SetPosition(B, 700, 20000);  L2.Save;
-  L.SetPosition(A, 9000, 20000);  L.Save;
-  L2.SetPosition(B, 1200, 20000); L2.Save;
+  A := L.OpenBook(FA, T1);  L.SetPlace(A, 5000, 20000, '');  L.Save;
+  B := L2.OpenBook(FB, T2); L2.SetPlace(B, 700, 20000, '');  L2.Save;
+  L.SetPlace(A, 9000, 20000, '');  L.Save;
+  L2.SetPlace(B, 1200, 20000, ''); L2.Save;
   L3 := Reload;
   try
     AssertEquals('both books', 2, L3.Count);
@@ -500,12 +543,12 @@ var
   A: TBookRecord;
   L3: TLibrary;
 begin
-  L.SetPosition(L.OpenBook(FA, T1), 100, 20000);
+  L.SetPlace(L.OpenBook(FA, T1), 100, 20000, '');
   L.Save;
   L2 := Reload;
   A := L.Recent(1)[0];
-  L.SetPosition(A, 9000, 20000);  L.Save;
-  L2.SetPosition(L2.OpenBook(FB, T2), 700, 20000);  L2.Save;
+  L.SetPlace(A, 9000, 20000, '');  L.Save;
+  L2.SetPlace(L2.OpenBook(FB, T2), 700, 20000, '');  L2.Save;
   L3 := Reload;
   try
     AssertEquals(9000, PositionIn(L3, 'a'));
@@ -525,7 +568,7 @@ begin
   L2 := Reload;
   L.Remove(L.Recent(2)[1]);   // a or b, both T1; whichever it is must stay gone
   L.Save;
-  L2.SetPosition(L2.OpenBook(FC, T2), 3, 30);
+  L2.SetPlace(L2.OpenBook(FC, T2), 3, 30, '');
   L2.Save;
   L3 := Reload;
   try
@@ -549,6 +592,31 @@ begin
   Result := nil;
 end;
 
+{ The ids of the bookmarks of the book ATitle in ALib, in Bookmarks order, comma-separated. }
+function TLibraryTest.MarkIds(ALib: TLibrary; const ATitle: string): string;
+var
+  Book: TBookRecord;
+  Marks: TBookmarks;
+  I: Integer;
+begin
+  Book := Titled(ALib, ATitle);
+  AssertNotNull('book ' + ATitle, Book);
+  Marks := ALib.Bookmarks(Book);
+  Result := '';
+  for I := 0 to High(Marks) do
+  begin
+    if I > 0 then
+      Result := Result + ',';
+    Result := Result + Marks[I].Id;
+  end;
+end;
+
+{ A library under AId holding the book a (fingerprint 1-aa, position 1) with AMarks. }
+procedure TLibraryTest.WriteMarkedLibrary(const AId: string; const AMarks: array of string);
+begin
+  WriteLibrary(2, AId, [MarkedBookJson('1-aa', 'pa', 'a', 1, AMarks)]);
+end;
+
 { S1: copy 1 read a, moved on to b; copy 2 then read a further. Copy 1's next save must
   not put a back, and copy 1 reopening a starts where copy 2 left it. }
 procedure TLibraryTest.OtherCopysLaterPositionWins;
@@ -556,14 +624,14 @@ var
   B: TBookRecord;
   L3: TLibrary;
 begin
-  L.SetPosition(L.OpenBook(FA, T1), 5000, 20000);
+  L.SetPlace(L.OpenBook(FA, T1), 5000, 20000, '');
   B := L.OpenBook(FB, T2);
   L.Save;
   L2 := Reload;
   AssertEquals('copy 2 sees copy 1''s place', 5000, L2.OpenBook(FA, T3).Position);
-  L2.SetPosition(Titled(L2, 'a'), 9000, 20000);
+  L2.SetPlace(Titled(L2, 'a'), 9000, 20000, '');
   L2.Save;
-  L.SetPosition(B, 700, 20000);
+  L.SetPlace(B, 700, 20000, '');
   L.Save;
   L3 := Reload;
   try
@@ -581,12 +649,12 @@ procedure TLibraryTest.BookRemovedElsewhereStaysRemoved;
 var
   L3: TLibrary;
 begin
-  L.SetPosition(L.OpenBook(FA, T1), 300, 20000);
+  L.SetPlace(L.OpenBook(FA, T1), 300, 20000, '');
   L.Save;
   L2 := Reload;
   L2.Remove(Titled(L2, 'a'));
   L2.Save;
-  L.SetPosition(L.OpenBook(FB, T2), 5, 20000);
+  L.SetPlace(L.OpenBook(FB, T2), 5, 20000, '');
   L.Save;
   L3 := Reload;
   try
@@ -607,12 +675,12 @@ var
   L3: TLibrary;
 begin
   A := L.OpenBook(FA, T1);
-  L.SetPosition(A, 5000, 20000);
+  L.SetPlace(A, 5000, 20000, '');
   L.Save;
   L2 := Reload;
-  L2.SetPosition(Titled(L2, 'a'), 9000, 20000);
+  L2.SetPlace(Titled(L2, 'a'), 9000, 20000, '');
   L2.Save;
-  L.SetPosition(A, 5000, 20000);
+  L.SetPlace(A, 5000, 20000, '');
   L.Save;
   L3 := Reload;
   try
@@ -633,9 +701,9 @@ begin
   L.Save;
   L2 := Reload;
   L2.Remove(Titled(L2, 'a'));
-  L2.SetPosition(L2.OpenBook(FB, T2), 5, 20000);
+  L2.SetPlace(L2.OpenBook(FB, T2), 5, 20000, '');
   L2.Save;
-  L.SetPosition(L.OpenBook(FC, T3), 1, 30);   // a read of the file while a is open
+  L.SetPlace(L.OpenBook(FC, T3), 1, 30, '');   // a read of the file while a is open
   L.Save;
   AssertSame('still in memory', A, Titled(L, 'a'));
   L3 := Reload;
@@ -698,7 +766,7 @@ begin
   AssertEquals(70, Two.TextLength);
   AssertEquals('auto', Two.Encoding);
   AssertTrue(Abs(Two.LastRead - (EncodeDate(2025, 3, 5) + EncodeTime(6, 7, 8, 0))) < 1 / 86400 / 2);
-  L.SetPosition(One, 6, 50);
+  L.SetPlace(One, 6, 50, '');
   L.Save;
   AssertFalse('saved', L.Dirty);
   AssertTrue(LoadJsonObject(FLibFile, Root) = jlOk);
@@ -720,14 +788,14 @@ var
   Before: RawByteString;
 begin
   L2 := Reload;
-  L2.SetPosition(L2.OpenBook(FB, T1), 3, 1000);   // a change waiting for the next save
+  L2.SetPlace(L2.OpenBook(FB, T1), 3, 1000, '');   // a change waiting for the next save
   WriteLibrary(3, IdX, [BookJson(TLibrary.FingerprintOf(FA), FA, 'a', 5, Stamp1)]);
   Before := FileText(FLibFile);
   L.Free;
   L := TLibrary.Create(FLibFile);
   AssertTrue('newer', L.NewerFormat);
   AssertEquals('its records are read', 1, L.Count);
-  L.SetPosition(Titled(L, 'a'), 9, 1000);
+  L.SetPlace(Titled(L, 'a'), 9, 1000, '');
   L.Save;
   AssertTrue('the file is untouched', Before = FileText(FLibFile));
   AssertTrue('the change is kept', L.Dirty);
@@ -752,7 +820,7 @@ begin
   AssertNotNull('a kept', Titled(L, 'a'));
   AssertNotNull('b kept', Titled(L, 'b'));
   AssertNotNull('c added', Titled(L, 'c'));
-  L.SetPosition(Titled(L, 'c'), 30, 1000);
+  L.SetPlace(Titled(L, 'c'), 30, 1000, '');
   L.Save;
   L2 := Reload;
   AssertEquals('all three written', 3, L2.Count);
@@ -783,7 +851,7 @@ begin
   L := TLibrary.Create(FLibFile);
   AssertEquals('none yet', 0, L.SetAsideCount);
   WriteFile(FLibFile, '{{{');
-  L.SetPosition(Titled(L, 'a'), 9, 1000);
+  L.SetPlace(Titled(L, 'a'), 9, 1000, '');
   L.Save;
   AssertEquals('one set aside', 1, L.SetAsideCount);
   AssertFalse('saved', L.Dirty);
@@ -805,13 +873,13 @@ procedure TLibraryTest.ReloadPicksUpAnotherCopysPosition;
 var
   Before: RawByteString;
 begin
-  L.SetPosition(L.OpenBook(FA, T1), 100, 1000);
+  L.SetPlace(L.OpenBook(FA, T1), 100, 1000, '');
   L.OpenBook(FB, T2);
   L.Save;
   L2 := Reload;
-  L2.SetPosition(Titled(L2, 'a'), 700, 1000);
+  L2.SetPlace(Titled(L2, 'a'), 700, 1000, '');
   L2.Save;
-  L.SetPosition(Titled(L, 'b'), 50, 1000);   // a change of this copy's, not yet saved
+  L.SetPlace(Titled(L, 'b'), 50, 1000, '');   // a change of this copy's, not yet saved
   AssertEquals('before the reload', 100, Titled(L, 'a').Position);
   Before := FileText(FLibFile);
   L.Reload;
@@ -882,6 +950,343 @@ begin
   L2 := Reload;
   AssertEquals('written back', 3, L2.Count);
   AssertEquals('under the rebuilt library''s id', IdY, LibraryIdOnDisk);
+end;
+
+procedure TLibraryTest.BookmarksRoundTrip;
+var
+  B: TBookRecord;
+  Id1, Id2: string;
+  Marks: TBookmarks;
+  Stamp: TDateTime;
+
+  procedure CheckId(const AId: string);
+  var
+    K: Integer;
+  begin
+    AssertEquals('length of ' + AId, 17, Length(AId));
+    AssertEquals('m', AId[1]);
+    for K := 2 to Length(AId) do
+      AssertTrue('lower-case hex (' + AId + ')', AId[K] in ['0'..'9', 'a'..'f']);
+  end;
+
+begin
+  Stamp := T1 + EncodeTime(10, 20, 30, 400);
+  B := L.OpenBook(FA, T1);
+  Id1 := L.AddBookmark(B, 500, 1000, '第五百', Stamp);
+  Id2 := L.AddBookmark(B, 100, 1000, 'one hundred', Stamp + 1);
+  CheckId(Id1);
+  CheckId(Id2);
+  AssertTrue('distinct ids', Id1 <> Id2);
+  AssertEquals('sorted by position', Id2 + ',' + Id1, MarkIds(L, 'a'));
+  L.Save;
+  L2 := Reload;
+  Marks := L2.Bookmarks(Titled(L2, 'a'));
+  AssertEquals(2, Length(Marks));
+  AssertEquals(Id2, Marks[0].Id);
+  AssertEquals(100, Marks[0].Position);
+  AssertEquals(1000, Marks[0].TextLength);
+  AssertEquals('one hundred', Marks[0].Excerpt);
+  AssertEquals('', Marks[0].Name);
+  AssertTrue('created, to the second',
+    Abs(Marks[0].Created - (T1 + 1 + EncodeTime(10, 20, 30, 0))) < 1 / 86400 / 2);
+  AssertEquals(Id1, Marks[1].Id);
+  AssertEquals(500, Marks[1].Position);
+  AssertEquals(1000, Marks[1].TextLength);
+  AssertEquals('第五百', Marks[1].Excerpt);
+  AssertEquals('', Marks[1].Name);
+  AssertTrue(Abs(Marks[1].Created - (T1 + EncodeTime(10, 20, 30, 0))) < 1 / 86400 / 2);
+end;
+
+procedure TLibraryTest.DuplicateBookmarkIsRefused;
+var
+  B: TBookRecord;
+begin
+  B := L.OpenBook(FA, T1);
+  AssertTrue(L.AddBookmark(B, 100, 1000, 'x', T1) <> '');
+  AssertEquals('', L.AddBookmark(B, 100, 1000, 'x', T2));
+  AssertEquals(1, Length(L.Bookmarks(B)));
+end;
+
+procedure TLibraryTest.DuplicateIsFoundAcrossLengths;
+var
+  B: TBookRecord;
+begin
+  B := L.OpenBook(FA, T1);
+  AssertTrue(L.AddBookmark(B, 100, 1000, 'x', T1) <> '');
+  AssertEquals('the same place in a longer text', '', L.AddBookmark(B, 200, 2000, 'x', T2));
+  AssertEquals(1, Length(L.Bookmarks(B)));
+  AssertTrue('a place next to it', L.AddBookmark(B, 201, 2000, 'y', T2) <> '');
+  AssertEquals(2, Length(L.Bookmarks(B)));
+end;
+
+procedure TLibraryTest.RenameAndRemoveBookmark;
+var
+  B: TBookRecord;
+  Id, Other: string;
+  Marks: TBookmarks;
+begin
+  B := L.OpenBook(FA, T1);
+  Id := L.AddBookmark(B, 100, 1000, 'x', T1);
+  Other := L.AddBookmark(B, 300, 1000, 'z', T1);
+  L.Save;
+  AssertTrue(L.RenameBookmark(B, Id, 'Chapter one'));
+  AssertTrue(L.Dirty);
+  AssertFalse('unknown id', L.RenameBookmark(B, 'mffffffffffffffff', 'n'));
+  L.Save;
+  L2 := Reload;
+  Marks := L2.Bookmarks(Titled(L2, 'a'));
+  AssertEquals(2, Length(Marks));
+  AssertEquals(Id, Marks[0].Id);
+  AssertEquals('Chapter one', Marks[0].Name);
+  AssertEquals('x', Marks[0].Excerpt);
+  AssertEquals('', Marks[1].Name);
+  FreeAndNil(L2);
+  AssertTrue(L.RemoveBookmark(B, Id));
+  AssertTrue(L.Dirty);
+  AssertEquals(Other, MarkIds(L, 'a'));
+  AssertFalse('already gone', L.RemoveBookmark(B, Id));
+  AssertFalse('unknown id', L.RemoveBookmark(B, 'mffffffffffffffff'));
+  L.Save;
+  L2 := Reload;
+  AssertEquals(Other, MarkIds(L2, 'a'));
+end;
+
+{ Adding a bookmark to a book another copy has moved on in: the other copy's place stays. }
+procedure TLibraryTest.BookmarkChangesDoNotTouchThePlace;
+var
+  A: TBookRecord;
+  Id: string;
+  L3: TLibrary;
+begin
+  A := L.OpenBook(FA, T1);
+  L.SetPlace(A, 100, 20000, '');
+  L.Save;
+  L2 := Reload;
+  L2.SetPlace(Titled(L2, 'a'), 5000, 20000, '');
+  L2.Save;
+  Id := L.AddBookmark(A, 300, 20000, 'x', T2);
+  AssertTrue(L.Dirty);
+  L.Save;
+  AssertFalse('saved', L.Dirty);
+  L3 := Reload;
+  try
+    AssertEquals('the other copy''s place', 5000, PositionIn(L3, 'a'));
+    AssertEquals('this copy''s bookmark', Id, MarkIds(L3, 'a'));
+  finally
+    L3.Free;
+  end;
+  AssertEquals('this copy''s record follows the file', 5000, A.Position);
+end;
+
+procedure TLibraryTest.BookmarksFromTwoCopiesMerge;
+var
+  IdA, IdB: string;
+  L3: TLibrary;
+begin
+  L.OpenBook(FA, T1);
+  L.Save;
+  L2 := Reload;
+  IdA := L.AddBookmark(Titled(L, 'a'), 100, 1000, 'x', T2);
+  L.Save;
+  IdB := L2.AddBookmark(Titled(L2, 'a'), 500, 1000, 'y', T2);
+  L2.Save;
+  L3 := Reload;
+  try
+    AssertEquals('both in the file', IdA + ',' + IdB, MarkIds(L3, 'a'));
+  finally
+    L3.Free;
+  end;
+  AssertEquals('the second copy has the first''s', IdA + ',' + IdB, MarkIds(L2, 'a'));
+  L.Reload;
+  AssertEquals('and the first the second''s', IdA + ',' + IdB, MarkIds(L, 'a'));
+  // saved, a bookmark of the first copy's follows the file again
+  AssertTrue(L2.RemoveBookmark(Titled(L2, 'a'), IdA));
+  L2.Save;
+  L.Reload;
+  AssertEquals('removed by the second copy', IdB, MarkIds(L, 'a'));
+end;
+
+{ The book being read survives its removal elsewhere with its bookmarks, even when another
+  copy then opens it again as a new book. }
+procedure TLibraryTest.BookBeingReadKeepsItsBookmarks;
+var
+  A: TBookRecord;
+  Id: string;
+  L3: TLibrary;
+begin
+  A := L.OpenBook(FA, T1);
+  L.Reading := A;
+  Id := L.AddBookmark(A, 100, 1000, 'x', T1);
+  L.Save;
+  L2 := Reload;
+  L2.Remove(Titled(L2, 'a'));
+  L2.Save;
+  L.Reload;
+  AssertEquals('kept with the book', Id, MarkIds(L, 'a'));
+  L2.OpenBook(FA, T2);   // a new record, without the bookmark
+  L2.Save;
+  L.Reload;
+  AssertEquals('not dropped by the new record', Id, MarkIds(L, 'a'));
+  L.Save;
+  L3 := Reload;
+  try
+    AssertEquals('written back', Id, MarkIds(L3, 'a'));
+  finally
+    L3.Free;
+  end;
+end;
+
+procedure TLibraryTest.BookmarkRemovedElsewhereStaysRemoved;
+var
+  L3: TLibrary;
+begin
+  WriteMarkedLibrary(IdX, [MarkJson(M1, 100), MarkJson(M2, 200)]);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  L2 := Reload;
+  AssertEquals(M1 + ',' + M2, MarkIds(L, 'a'));
+  AssertTrue(L2.RemoveBookmark(Titled(L2, 'a'), M1));
+  L2.Save;
+  L.SetPlace(Titled(L, 'a'), 7, 1000, '');   // another change, to the same book
+  L.Save;
+  L3 := Reload;
+  try
+    AssertEquals('not written back', M2, MarkIds(L3, 'a'));
+    AssertEquals('this copy''s place', 7, PositionIn(L3, 'a'));
+  finally
+    L3.Free;
+  end;
+  AssertEquals('gone from this copy too', M2, MarkIds(L, 'a'));
+end;
+
+procedure TLibraryTest.BookmarkRemovedHereIsNotRevived;
+var
+  L3: TLibrary;
+begin
+  WriteMarkedLibrary(IdX, [MarkJson(M1, 100), MarkJson(M2, 200)]);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  L2 := Reload;
+  AssertTrue(L.RemoveBookmark(Titled(L, 'a'), M1));
+  L2.SetPlace(Titled(L2, 'a'), 9, 1000, '');   // m1 unchanged in this copy
+  L2.Save;
+  L.Reload;
+  AssertEquals('a read does not bring it back', M2, MarkIds(L, 'a'));
+  AssertTrue('the removal is still to be saved', L.Dirty);
+  L.Save;
+  L3 := Reload;
+  try
+    AssertEquals('removed from the file', M2, MarkIds(L3, 'a'));
+    AssertEquals('the other copy''s place', 9, PositionIn(L3, 'a'));
+  finally
+    L3.Free;
+  end;
+  AssertEquals(M2, MarkIds(L, 'a'));
+  L2.Reload;
+  AssertEquals('gone from the other copy at its next read', M2, MarkIds(L2, 'a'));
+end;
+
+{ Another copy rebuilt the library from its own records, which lack one of this copy's
+  bookmarks: nobody removed it. }
+procedure TLibraryTest.RebuiltLibraryKeepsBookmarks;
+begin
+  WriteMarkedLibrary(IdX, [MarkJson(M1, 100), MarkJson(M2, 200)]);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  WriteMarkedLibrary(IdY, [MarkJson(M1, 100)]);
+  L.Reload;
+  AssertEquals('none dropped', M1 + ',' + M2, MarkIds(L, 'a'));
+  AssertTrue('to be written back', L.Dirty);
+  L.Reload;   // the same id again, the file still without m2
+  AssertEquals('still kept', M1 + ',' + M2, MarkIds(L, 'a'));
+  L.Save;
+  L2 := Reload;
+  AssertEquals('both written', M1 + ',' + M2, MarkIds(L2, 'a'));
+  AssertEquals('under the rebuilt library''s id', IdY, LibraryIdOnDisk);
+end;
+
+procedure TLibraryTest.TocPatternReadingTimeAndExcerptRoundTrip;
+var
+  B, R: TBookRecord;
+begin
+  B := L.OpenBook(FA, T1);
+  L.SetTocPattern(B, '^Part');
+  L.AddReadingTime(B, 30);
+  L.AddReadingTime(B, 15);
+  L.SetPlace(B, 12, 1000, 'abc');
+  AssertEquals(45, B.ReadSeconds);
+  L.Save;
+  L2 := Reload;
+  R := Titled(L2, 'a');
+  AssertNotNull(R);
+  AssertEquals('^Part', R.TocPattern);
+  AssertEquals(45, R.ReadSeconds);
+  AssertEquals('abc', R.PlaceExcerpt);
+  AssertEquals(12, R.Position);
+  AssertEquals(1000, R.TextLength);
+end;
+
+procedure TLibraryTest.Version1RecordsHaveDefaults;
+var
+  B: TBookRecord;
+begin
+  WriteLibrary(1, '', [BookJson('1-aa', 'pa', 'a', 5, Stamp1)]);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  B := Titled(L, 'a');
+  AssertNotNull(B);
+  AssertEquals(0, Length(L.Bookmarks(B)));
+  AssertEquals('', B.TocPattern);
+  AssertEquals(0, B.ReadSeconds);
+  AssertEquals('', B.PlaceExcerpt);
+end;
+
+{ As SamePositionDoesNotTouch: storing what is already stored is no change. }
+procedure TLibraryTest.SameValuesDoNotDirty;
+var
+  B: TBookRecord;
+  Id: string;
+begin
+  B := L.OpenBook(FA, T1);
+  L.SetPlace(B, 5, 1000, 'abc');
+  L.SetTocPattern(B, '^Part');
+  Id := L.AddBookmark(B, 100, 1000, 'x', T1);
+  L.RenameBookmark(B, Id, 'n');
+  L.Save;
+  AssertFalse(L.Dirty);
+  L.SetTocPattern(B, '^Part');
+  L.SetPlace(B, 5, 1000, 'abc');
+  AssertTrue(L.RenameBookmark(B, Id, 'n'));
+  L.AddReadingTime(B, 0);
+  AssertFalse('nothing changed', L.Dirty);
+  L.SetPlace(B, 5, 1000, 'abd');
+  AssertTrue('the excerpt alone is a change', L.Dirty);
+end;
+
+procedure TLibraryTest.BadBookmarksAreSkippedOnLoad;
+var
+  Marks: TBookmarks;
+begin
+  WriteLibrary(2, IdX, [
+    MarkedBookJson('1-aa', 'pa', 'a', 1, ['7', '"x"', '{"position": 5}',
+      '{"id": "", "position": 6}', MarkJson(M1, 100), '{"id": "' + M1 + '", "position": 900}',
+      '{"id": "' + M2 + '", "position": "x", "textLength": -5, "name": 3, "created": "bad"}']),
+    '{"fingerprint": "2-bb", "path": "pb", "title": "b", "bookmarks": {"id": "' + M1 + '"}}']);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  AssertTrue(L.LoadResult = jlOk);
+  Marks := L.Bookmarks(Titled(L, 'a'));
+  AssertEquals(2, Length(Marks));
+  AssertEquals(M2, Marks[0].Id);
+  AssertEquals(0, Marks[0].Position);
+  AssertEquals(0, Marks[0].TextLength);
+  AssertEquals('', Marks[0].Name);
+  AssertEquals('', Marks[0].Excerpt);
+  AssertTrue(Marks[0].Created = 0);
+  AssertEquals(M1, Marks[1].Id);
+  AssertEquals('the first of two with one id', 100, Marks[1].Position);
+  AssertEquals('text', Marks[1].Excerpt);
+  AssertEquals('not an array', 0, Length(L.Bookmarks(Titled(L, 'b'))));
 end;
 
 initialization
