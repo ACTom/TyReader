@@ -102,6 +102,10 @@ type
     procedure FindCommandsOpenTheBar;
     procedure SearchNeedsABook;
     procedure WritesFindSamples;
+    procedure ApplyTocPatternRebuildsTheList;
+    procedure TocPatternSurvivesARestart;
+    procedure BadTocPatternChangesNothing;
+    procedure TocRulesNeedABook;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -1576,6 +1580,69 @@ begin
   AssertEquals(300, Length(F.SearchHits));
   SaveWindowSample(F, 'window-find-dark.png');
   AssertTrue(FileExists(LookSampleDir + 'window-find-dark.png'));
+end;
+
+{ A book of "Part N" lines among paragraphs, with no Chinese chapter heading. }
+function PartBookText: RawByteString;
+var
+  I: Integer;
+  Text: UnicodeString;
+begin
+  Text := '';
+  for I := 1 to 60 do
+  begin
+    if I mod 20 = 10 then
+      Text := Text + 'Part ' + UnicodeString(IntToStr(I div 20 + 1)) + #10;
+    Text := Text + ParagraphHead + UnicodeString(IntToStr(I)) + ParagraphMark + Paragraph + #10;
+  end;
+  Result := UTF8Encode(Text);
+end;
+
+procedure TMainFormTest.ApplyTocPatternRebuildsTheList;
+begin
+  WriteFile(FDir + 'part.txt', PartBookText);
+  AssertTrue(F.OpenBookFile(FDir + 'part.txt'));
+  AssertEquals('no chapters yet', rsTocEmpty, F.TocList.Items[0]);
+  AssertTrue(F.ApplyTocPattern('^Part \d+'));
+  AssertEquals(3, F.TocList.Count);
+  AssertEquals('Part 1', F.TocList.Items[0]);
+  AssertEquals('Part 3', F.TocList.Items[2]);
+  AssertEquals(Format(rsTocUpdated, [3]), F.StatusLabel.Caption);
+  AssertEquals('^Part \d+', F.Session.Book.TocPattern);
+end;
+
+procedure TMainFormTest.TocPatternSurvivesARestart;
+begin
+  WriteFile(FDir + 'part.txt', PartBookText);
+  AssertTrue(F.OpenBookFile(FDir + 'part.txt'));
+  AssertTrue(F.ApplyTocPattern('^Part \d+'));
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);
+  AssertTrue(F.View.HasDoc);
+  AssertEquals(3, F.TocList.Count);
+  AssertEquals('Part 2', F.TocList.Items[1]);
+end;
+
+procedure TMainFormTest.BadTocPatternChangesNothing;
+begin
+  WriteFile(FDir + 'part.txt', PartBookText);
+  AssertTrue(F.OpenBookFile(FDir + 'part.txt'));
+  AssertTrue(F.ApplyTocPattern('^Part \d+'));
+  AssertFalse(F.ApplyTocPattern('('));
+  AssertEquals(3, F.TocList.Count);
+  AssertEquals('Part 1', F.TocList.Items[0]);
+  AssertEquals('^Part \d+', F.Session.Book.TocPattern);
+  AssertTrue('the reason is said', Pos('正则写错了', F.StatusLabel.Caption) = 1);
+end;
+
+procedure TMainFormTest.TocRulesNeedABook;
+begin
+  AssertFalse(F.actTocRules.Enabled);
+  AssertFalse(F.ApplyTocPattern('^Part'));
+  F.OpenBookFile(FBook);
+  AssertTrue(F.actTocRules.Enabled);
+  F.CloseBook;
+  AssertFalse(F.actTocRules.Enabled);
 end;
 
 initialization

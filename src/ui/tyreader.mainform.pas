@@ -12,7 +12,7 @@ uses
   tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint, tyControls.Alert,
   tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
-  tyreader.search, tyreader.settingsform;
+  tyreader.search, tyreader.settingsform, tyreader.tocrulesform;
 
 const
   MaxListedHits = 1000;   // rows of the search results list; the rest are reached with "next"
@@ -63,6 +63,7 @@ type
     actAddBookmark: TAction;
     actJump: TAction;
     actFind: TAction;
+    actTocRules: TAction;
     actFindNext: TAction;
     actFindPrev: TAction;
     actExit: TAction;
@@ -75,6 +76,7 @@ type
     MenuFind: TMenuItem;
     MenuFindNext: TMenuItem;
     MenuFindPrev: TMenuItem;
+    MenuTocRules: TMenuItem;
     EncodingMenu: TMenuItem;
     EncAuto: TMenuItem;
     EncUTF8: TMenuItem;
@@ -89,6 +91,8 @@ type
     MenuBookmarkGo: TMenuItem;
     MenuBookmarkRename: TMenuItem;
     MenuBookmarkDelete: TMenuItem;
+    TocMenu: TTyPopupMenu;
+    MenuTocRulesHere: TMenuItem;
     OpenDlg: TTyOpenDialog;
     SaveTimer: TTimer;
     ClockTimer: TTimer;
@@ -102,6 +106,7 @@ type
     procedure actCloseBookExecute(Sender: TObject);
     procedure actToggleModeExecute(Sender: TObject);
     procedure actSettingsExecute(Sender: TObject);
+    procedure actTocRulesExecute(Sender: TObject);
     procedure actExitExecute(Sender: TObject);
     procedure ViewMenuPopup(Sender: TObject);
     procedure EncodingClick(Sender: TObject);
@@ -209,6 +214,9 @@ type
   protected
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
+    { The TOC rules dialog, loaded with the open book's text and rule; the caller shows and
+      frees it. }
+    function CreateTocRulesDialog: TTocRulesForm;
   public
     { The warning strip above the page; it stays until the user closes it. Text said while
       it shows is added to it, once. '' says nothing. }
@@ -224,6 +232,10 @@ type
     { Bookmark the view's place. False when no book is open or one is already there (said in
       the status line). The row index is the one in BookmarkList. }
     function AddBookmarkHere: Boolean;
+    { Finds the chapters with APattern ('' = automatic), stores it for the book and fills
+      the chapter list; what the TOC rules dialog's OK does. False, with the reason in the
+      status line, when no book is open or the pattern does not compile: nothing changes. }
+    function ApplyTocPattern(const APattern: UnicodeString): Boolean;
     function RenameBookmarkAt(AIndex: Integer; const AName: string): Boolean;
     function DeleteBookmarkAt(AIndex: Integer): Boolean;
     procedure GoToBookmarkAt(AIndex: Integer);
@@ -729,6 +741,7 @@ begin
   actAddBookmark.Enabled := AReading;
   actJump.Enabled := AReading;
   actFind.Enabled := AReading;
+  actTocRules.Enabled := AReading;
   actFindNext.Enabled := AReading;
   actFindPrev.Enabled := AReading;
   if not AReading then
@@ -1566,6 +1579,45 @@ begin
   finally
     Dialog.Free;
   end;
+end;
+
+procedure TMainForm.actTocRulesExecute(Sender: TObject);
+var
+  Dialog: TTocRulesForm;
+begin
+  if not FSession.IsOpen then
+    Exit;
+  Dialog := CreateTocRulesDialog;
+  try
+    if Dialog.ShowModal = mrOk then
+      ApplyTocPattern(Dialog.Pattern);
+  finally
+    Dialog.Free;
+  end;
+end;
+
+function TMainForm.CreateTocRulesDialog: TTocRulesForm;
+begin
+  Result := TTocRulesForm.Create(Self);
+  Result.LoadFrom(FSession.Doc, UTF8Decode(FSession.Book.TocPattern));
+end;
+
+function TMainForm.ApplyTocPattern(const APattern: UnicodeString): Boolean;
+var
+  Error: string;
+begin
+  Result := False;
+  if not FSession.IsOpen then
+    Exit;
+  if not FSession.SetTocPattern(APattern, Error) then
+  begin
+    ShowStatus(Format(rsSearchBadPattern, [Error]));
+    Exit;
+  end;
+  Result := True;
+  SaveNow;   // a failure is a notice; the rule stays in this run's library
+  FillTocList;
+  ShowStatus(Format(rsTocUpdated, [Length(FSession.Toc)]));
 end;
 
 function TMainForm.CreateSettingsDialog: TSettingsForm;

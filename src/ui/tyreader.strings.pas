@@ -52,6 +52,16 @@ resourcestring
   rsHintFindPrev = '上一个 (Shift+F3)';
   rsHintFindNext = '下一个 (F3)';
   rsHintCloseFind = '关闭 (Esc)';
+  rsTocUpdated = '目录已更新：%d 章';
+
+  // TOC rules dialog
+  rsTocPresetAuto = '自动识别';
+  rsTocPresetChinese = '中文章节';
+  rsTocPresetEnglish = '英文 Chapter';
+  rsTocPresetNumber = '纯数字标题';
+  rsTocPresetCustom = '自定义';
+  rsTocFound = '找到 %d 章';
+  rsTocNoMatch = '没有匹配的行。每一行（不超过 40 个字）单独匹配。';
 
   // settings dialog
   rsDefaultFont = '默认字体';

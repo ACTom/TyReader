@@ -1,0 +1,100 @@
+object TocRulesForm: TTocRulesForm
+  Left = 0
+  Top = 0
+  Width = 520
+  Height = 480
+  BorderStyle = bsDialog
+  Caption = '目录规则'
+  ClientWidth = 520
+  ClientHeight = 480
+  Position = poOwnerFormCenter
+  StyleClass = 'dialog'
+  TitleBar = WindowBar
+  OnCreate = FormCreate
+  LCLVersion = '4.4.0.0'
+  object WindowBar: TTyTitleBar
+    Left = 0
+    Top = 0
+    Width = 520
+    Height = 32
+    Align = alTop
+    TabOrder = 0
+  end
+  object PresetLabel: TTyLabel
+    Left = 16
+    Top = 48
+    Width = 64
+    Height = 28
+    AutoSize = False
+    Caption = '规则'
+    FocusControl = PresetCombo
+    ShowAccelChar = False
+  end
+  object PresetCombo: TTyComboBox
+    Left = 84
+    Top = 48
+    Width = 420
+    Height = 28
+    TabOrder = 1
+    OnChange = PresetComboChange
+  end
+  object PatternLabel: TTyLabel
+    Left = 16
+    Top = 88
+    Width = 64
+    Height = 28
+    AutoSize = False
+    Caption = '正则'
+    FocusControl = PatternEdit
+    ShowAccelChar = False
+  end
+  object PatternEdit: TTyEdit
+    Left = 84
+    Top = 88
+    Width = 420
+    Height = 28
+    ReadOnly = True
+    TabOrder = 2
+    OnChange = PatternEditChange
+  end
+  object HintLabel: TTyLabel
+    Left = 16
+    Top = 128
+    Width = 488
+    Height = 24
+    AutoSize = False
+    StyleOverride = 'color: var(--muted);'
+    ShowAccelChar = False
+  end
+  object PreviewList: TTyListBox
+    Left = 16
+    Top = 158
+    Width = 488
+    Height = 262
+    TabOrder = 3
+    ItemHeight = 28
+  end
+  object ApplyButton: TTyButton
+    Left = 300
+    Top = 436
+    Width = 96
+    Height = 30
+    Anchors = [akRight, akBottom]
+    Caption = '应用'
+    Default = True
+    ModalResult = 1
+    StyleClass = 'primary'
+    TabOrder = 4
+  end
+  object CancelButton: TTyButton
+    Left = 408
+    Top = 436
+    Width = 96
+    Height = 30
+    Anchors = [akRight, akBottom]
+    Cancel = True
+    Caption = '取消'
+    ModalResult = 2
+    TabOrder = 5
+  end
+end

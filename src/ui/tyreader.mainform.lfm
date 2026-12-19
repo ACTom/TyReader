@@ -275,6 +275,7 @@ object MainForm: TMainForm
       TabOrder = 1
       OnKeyDown = TocListKeyDown
       OnMouseUp = TocListMouseUp
+      PopupMenu = TocMenu
       StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; padding: 2px 8px; outline: 0px transparent;'
       ItemHeight = 30
     end
@@ -545,6 +546,10 @@ object MainForm: TMainForm
       ShortCut = 16454
       OnExecute = actFindExecute
     end
+    object actTocRules: TAction
+      Caption = '目录规则…'
+      OnExecute = actTocRulesExecute
+    end
     object actFindNext: TAction
       Caption = '查找下一个'
       ShortCut = 114
@@ -587,6 +592,9 @@ object MainForm: TMainForm
     end
     object MenuFindPrev: TMenuItem
       Action = actFindPrev
+    end
+    object MenuTocRules: TMenuItem
+      Action = actTocRules
     end
     object EncodingMenu: TMenuItem
       Caption = '编码'
@@ -657,6 +665,13 @@ object MainForm: TMainForm
     object MenuBookmarkDelete: TMenuItem
       Caption = '删除'
       OnClick = MenuBookmarkDeleteClick
+    end
+  end
+  object TocMenu: TTyPopupMenu
+    Left = 280
+    Top = 240
+    object MenuTocRulesHere: TMenuItem
+      Action = actTocRules
     end
   end
   object OpenDlg: TTyOpenDialog
