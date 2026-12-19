@@ -169,6 +169,7 @@ type
     FLastActivity: TDateTime;     // the last reading done in the view; 0 never
     FNewerReported: Boolean;      // rsLibraryNewer has been said
     FSetAsideSeen: Integer;       // the library's SetAsideCount already reported
+    FSkipsReported: Boolean;      // rsLibrarySaveSkipped said for the current run of skipped saves
     FMarks: TBookmarks;           // the bookmarks behind BookmarkList's rows, in position order
     FDismissed: string;           // the notice the user closed; not shown again until a save works
     FHits: TSearchHits;           // the last search's hits in the open document, in order
@@ -303,6 +304,7 @@ const
   ProgressScale = 10000;
   MaxRecent = 50;
   ReadingIdleSeconds = 300;   // longer without reading in the view counts as away
+  SkippedSavesToSay = 3;   // skipped library saves in a row (about 30 s of SaveTimer) that are said
 
 function PercentText(AProgress: Double): string;
 var
@@ -733,8 +735,9 @@ begin
     SetStatusText(IdleStatusText);
 end;
 
-{ What a read of the library found out since the last call, as notices: a file from a newer
-  build (said once a run), a file found damaged and set aside. }
+{ What the reads and saves of the library found out since the last call, as notices: a file
+  from a newer build (said once a run), a file found damaged and set aside, saves skipped
+  SkippedSavesToSay times in a row (said once for each run of skips). }
 procedure TMainForm.ReportLibraryState;
 begin
   if FLibrary.NewerFormat and not FNewerReported then
@@ -746,6 +749,14 @@ begin
   begin
     FSetAsideSeen := FLibrary.SetAsideCount;
     ShowNotice(rsLibrarySetAside);
+  end;
+  // the count only climbs by one or drops to 0: below the mark, a save wrote since it was said
+  if FLibrary.SkippedSaves < SkippedSavesToSay then
+    FSkipsReported := False
+  else if not FSkipsReported then
+  begin
+    FSkipsReported := True;
+    ShowNotice(rsLibrarySaveSkipped);
   end;
 end;
 

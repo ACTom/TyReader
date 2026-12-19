@@ -48,6 +48,9 @@ type
     procedure TmpThatCannotBeReadIsUnreadable;
     procedure ByteOrderMarkIsSkipped;
     procedure SidebarFieldsRoundTripAndClamp;
+    procedure LockIsExclusive;
+    procedure LockTimesOut;
+    procedure LockCreatesTheDirectory;
   end;
 
 implementation
@@ -442,6 +445,50 @@ begin
     Lock.Free;
   end;
   AssertTrue(FileExists(FFile));
+end;
+
+procedure TSettingsTest.LockIsExclusive;
+var
+  First, Second: TFileLock;
+begin
+  AssertTrue('got', TFileLock.Acquire(FFile, 100, First));
+  try
+    AssertTrue('the lock file', FileExists(FFile + '.lock'));
+    AssertFalse('held', TFileLock.Acquire(FFile, 100, Second));
+    AssertNull('none given', Second);
+  finally
+    First.Free;
+  end;
+  AssertTrue('got once released', TFileLock.Acquire(FFile, 100, Second));
+  Second.Free;
+  AssertTrue('the lock file stays', FileExists(FFile + '.lock'));
+end;
+
+procedure TSettingsTest.LockTimesOut;
+var
+  First, Second: TFileLock;
+  Start, Took: QWord;
+begin
+  AssertTrue('got', TFileLock.Acquire(FFile, 100, First));
+  try
+    Start := GetTickCount64;
+    AssertFalse('held', TFileLock.Acquire(FFile, 200, Second));
+    Took := GetTickCount64 - Start;
+  finally
+    First.Free;
+  end;
+  AssertTrue('waited (' + IntToStr(Took) + ' ms)', Took >= 150);
+  AssertTrue('gave up (' + IntToStr(Took) + ' ms)', Took <= 600);
+end;
+
+{ As a save does: the first save into a data directory deleted meanwhile still gets it. }
+procedure TSettingsTest.LockCreatesTheDirectory;
+var
+  Lock: TFileLock;
+begin
+  AssertTrue(TFileLock.Acquire(FDir + 'deep' + PathDelim + 'library.json', 100, Lock));
+  Lock.Free;
+  AssertTrue(FileExists(FDir + 'deep' + PathDelim + 'library.json.lock'));
 end;
 
 initialization

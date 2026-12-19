@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, fpjson,
-  tyreader.jsonfile, tyreader.bookshelf;
+  tyreader.jsonfile, tyreader.bookshelf, test.support;
 
 type
   TLibraryTest = class(TTestCase)
@@ -87,9 +87,39 @@ type
     procedure SetTocPatternKeepsAnotherCopysPlace;
     procedure SetEncodingKeepsAnotherCopysPlace;
     procedure PlaceChangeKeepsAnotherCopysEncoding;
+    procedure SaveWaitsForTheLock;
+    procedure SaveSkipsWhenLocked;
+    procedure UnreadableFileCountsAsSkipped;
+    procedure SkippedSaveKeepsBookmarkMarks;
+    procedure FailedWriteKeepsBookmarkMarks;
   end;
 
 implementation
+
+type
+  { Another copy's save ending: frees ALock after ADelayMs, from a thread of its own. }
+  TLockReleaser = class(TThread)
+  private
+    FLock: TFileLock;
+    FDelayMs: Integer;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(ALock: TFileLock; ADelayMs: Integer);
+  end;
+
+constructor TLockReleaser.Create(ALock: TFileLock; ADelayMs: Integer);
+begin
+  FLock := ALock;
+  FDelayMs := ADelayMs;
+  inherited Create(False);
+end;
+
+procedure TLockReleaser.Execute;
+begin
+  Sleep(FDelayMs);
+  FreeAndNil(FLock);
+end;
 
 const
   IdX = '0123456789abcdef0123456789abcdef';
@@ -808,6 +838,7 @@ begin
   L.Save;
   AssertTrue('the file is untouched', Before = FileText(FLibFile));
   AssertTrue('the change is kept', L.Dirty);
+  AssertEquals('not a skipped save', 0, L.SkippedSaves);
   L2.Save;
   AssertTrue('seen by the read in Save', L2.NewerFormat);
   AssertTrue('still untouched', Before = FileText(FLibFile));
@@ -1553,6 +1584,149 @@ begin
     L3.Free;
   end;
   AssertEquals('this copy''s record follows the file', 'gbk', A.Encoding);
+end;
+
+{ Another copy is saving: this one waits for it to end, then writes. }
+procedure TLibraryTest.SaveWaitsForTheLock;
+var
+  Lock: TFileLock;
+  Releaser: TLockReleaser;
+  Start, Took: QWord;
+begin
+  L.SetPlace(L.OpenBook(FA, T1), 42, 1000, '');
+  AssertTrue('the other copy has the lock', TFileLock.Acquire(FLibFile, 100, Lock));
+  Releaser := TLockReleaser.Create(Lock, 300);
+  try
+    Start := GetTickCount64;
+    L.Save;
+    Took := GetTickCount64 - Start;
+  finally
+    Releaser.WaitFor;
+    Releaser.Free;
+  end;
+  AssertTrue('waited (' + IntToStr(Took) + ' ms)', Took >= 200);
+  AssertFalse('written', L.Dirty);
+  AssertEquals('not skipped', 0, L.SkippedSaves);
+  L2 := Reload;
+  AssertEquals(42, PositionIn(L2, 'a'));
+end;
+
+{ Another copy holds the lock past the wait: nothing is written, the change waits for a
+  later save, and the skips are counted until a save writes. }
+procedure TLibraryTest.SaveSkipsWhenLocked;
+var
+  Lock: TFileLock;
+  Before: RawByteString;
+begin
+  L.SetPlace(L.OpenBook(FA, T1), 5, 1000, '');
+  L.Save;
+  L.SetPlace(Titled(L, 'a'), 9, 1000, '');
+  Before := FileText(FLibFile);
+  AssertTrue('the other copy has the lock', TFileLock.Acquire(FLibFile, 100, Lock));
+  try
+    L.Save;
+    AssertTrue('nothing written', Before = FileText(FLibFile));
+    AssertTrue('the change is kept', L.Dirty);
+    AssertEquals('skipped once', 1, L.SkippedSaves);
+    L.Save;
+    AssertEquals('twice in a row', 2, L.SkippedSaves);
+  finally
+    Lock.Free;
+  end;
+  L.Save;
+  AssertFalse('written', L.Dirty);
+  AssertEquals('a save that writes ends the run', 0, L.SkippedSaves);
+  L2 := Reload;
+  AssertEquals(9, PositionIn(L2, 'a'));
+end;
+
+procedure TLibraryTest.UnreadableFileCountsAsSkipped;
+var
+  Hold: TFileStream;
+begin
+  L.SetPlace(L.OpenBook(FA, T1), 5, 1000, '');
+  L.Save;
+  L.SetPlace(Titled(L, 'a'), 9, 1000, '');
+  Hold := TFileStream.Create(FLibFile, fmOpenReadWrite or fmShareExclusive);
+  try
+    if not LockIsEnforced(FLibFile) then
+      Exit;   // nothing to test where the platform does not enforce the hold
+    L.Save;
+    AssertTrue('the change is kept', L.Dirty);
+    AssertEquals('skipped', 1, L.SkippedSaves);
+  finally
+    Hold.Free;
+  end;
+  L.Save;
+  AssertFalse('written', L.Dirty);
+  AssertEquals(0, L.SkippedSaves);
+end;
+
+{ Triage T2: a bookmark added before a skipped save is still this run's change after it, so
+  neither a read nor another copy's save in between takes it for one removed elsewhere. }
+procedure TLibraryTest.SkippedSaveKeepsBookmarkMarks;
+var
+  A: TBookRecord;
+  Lock: TFileLock;
+  Id: string;
+begin
+  A := L.OpenBook(FA, T1);
+  L.Save;
+  L2 := Reload;
+  Id := L.AddBookmark(A, 100, 1000, 'here', T1);
+  AssertTrue('the other copy has the lock', TFileLock.Acquire(FLibFile, 100, Lock));
+  try
+    L.Save;
+    AssertEquals('skipped', 1, L.SkippedSaves);
+  finally
+    Lock.Free;
+  end;
+  L2.SetPlace(Titled(L2, 'a'), 7, 1000, '');   // the other copy writes meanwhile
+  L2.Save;
+  L.Reload;
+  AssertEquals('kept across a read', Id, MarkIds(L, 'a'));
+  L.Save;
+  AssertFalse('saved', L.Dirty);
+  FreeAndNil(L2);
+  L2 := Reload;
+  AssertEquals('written', Id, MarkIds(L2, 'a'));
+  AssertEquals('with the other copy''s place', 7, PositionIn(L2, 'a'));
+end;
+
+{ Triage T2, for a save that raises: the bookmark stays this run's change and goes out with
+  the next save. }
+procedure TLibraryTest.FailedWriteKeepsBookmarkMarks;
+var
+  A: TBookRecord;
+  Id: string;
+  Raised: Boolean;
+begin
+  A := L.OpenBook(FA, T1);
+  L.Save;
+  L2 := Reload;
+  Id := L.AddBookmark(A, 100, 1000, 'here', T1);
+  ForceDirectories(FLibFile + '.bak');
+  WriteFile(FLibFile + '.bak' + PathDelim + 'x.txt', 'x');
+  Raised := False;
+  try
+    L.Save;
+  except
+    on Exception do
+      Raised := True;
+  end;
+  AssertTrue('save raised', Raised);
+  AssertTrue(DeleteFile(FLibFile + '.bak' + PathDelim + 'x.txt'));
+  AssertTrue(RemoveDir(FLibFile + '.bak'));
+  L2.SetPlace(Titled(L2, 'a'), 7, 1000, '');   // the other copy writes meanwhile
+  L2.Save;
+  L.Reload;
+  AssertEquals('kept across a read', Id, MarkIds(L, 'a'));
+  L.Save;
+  AssertFalse('saved', L.Dirty);
+  FreeAndNil(L2);
+  L2 := Reload;
+  AssertEquals('written', Id, MarkIds(L2, 'a'));
+  AssertEquals('with the other copy''s place', 7, PositionIn(L2, 'a'));
 end;
 
 initialization

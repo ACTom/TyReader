@@ -8,7 +8,7 @@ uses
   Classes, SysUtils, Types, Math, Controls, StdCtrls, Graphics, LCLType, Menus, Forms, FileUtil,
   fpcunit, testregistry,
   tyControls.Controller, tyControls.Base, tyControls.Form,
-  tyreader.paths, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
+  tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
   test.view, test.support;
 
 type
@@ -99,6 +99,7 @@ type
     procedure SidebarListsHavePadding;
     procedure DraggedSidebarIsClamped;
     procedure DismissedSaveFailureStaysDismissed;
+    procedure SkippedSavesShowANotice;
     procedure WritesBookmarkSample;
     procedure FindGoesToTheFirstHitAfterThePlace;
     procedure FindNextWrapsAround;
@@ -162,21 +163,6 @@ end;
 procedure RestoreGlobalTheme;
 begin
   TyDefaultController.Mode := 'light';
-end;
-
-{ False when the platform lets another handle read a file this process holds exclusively. }
-function LockIsEnforced(const AFileName: string): Boolean;
-var
-  S: TFileStream;
-begin
-  try
-    S := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
-    S.Free;
-    Result := False;
-  except
-    on Exception do
-      Result := True;
-  end;
 end;
 
 function TMainFormTest.Confirm(const AText: string): Boolean;
@@ -1436,6 +1422,48 @@ begin
   F.ShowNotice(Said);
   AssertTrue('shown again after a good save', F.NoticeBar.Visible);
   AssertEquals(Said, F.NoticeBar.Message);
+end;
+
+{ Another copy holds the library's lock: the periodic save is skipped; the third skip in a
+  row says so. Once a save writes, a new run of skips says so again. }
+procedure TMainFormTest.SkippedSavesShowANotice;
+var
+  Lock: TFileLock;
+  Hold: TFileStream;
+  I: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue('the other copy has the lock',
+    TFileLock.Acquire(FDir + 'library.json', 100, Lock));
+  try
+    F.View.NextPage;   // a change for the periodic save
+    F.SaveTimerTimer(F.SaveTimer);
+    F.SaveTimerTimer(F.SaveTimer);
+    AssertFalse('two skipped saves say nothing', F.NoticeBar.Visible);
+    F.SaveTimerTimer(F.SaveTimer);
+    AssertTrue('the third says so', F.NoticeBar.Visible);
+    AssertEquals(rsLibrarySaveSkipped, F.NoticeBar.Message);
+  finally
+    Lock.Free;
+  end;
+  F.NoticeBar.Close;
+  F.SaveTimerTimer(F.SaveTimer);   // written
+  AssertFalse('a save that writes says nothing', F.NoticeBar.Visible);
+  // a new run of skips, this time because the file cannot be read: no wait for a lock
+  Hold := TFileStream.Create(FDir + 'library.json', fmOpenReadWrite or fmShareExclusive);
+  try
+    if not LockIsEnforced(FDir + 'library.json') then
+      Exit;   // nothing more to test where the platform does not enforce the hold
+    for I := 1 to 3 do
+    begin
+      F.View.NextPage;
+      F.SaveTimerTimer(F.SaveTimer);
+    end;
+    AssertTrue('said again', F.NoticeBar.Visible);
+    AssertEquals(rsLibrarySaveSkipped, F.NoticeBar.Message);
+  finally
+    Hold.Free;
+  end;
 end;
 
 procedure TMainFormTest.WritesBookmarkSample;

@@ -16,10 +16,13 @@ function TestDataRoot: string;
   "loop stack exceeded". }
 function LoopStackPattern: UnicodeString;
 
+{ False when the platform lets another handle read a file this process holds exclusively. }
+function LockIsEnforced(const AFileName: string): Boolean;
+
 implementation
 
 uses
-  SysUtils;
+  Classes, SysUtils;
 
 var
   GRoot: string = '';
@@ -42,6 +45,20 @@ begin
   Result := 'a';
   for I := 1 to 11 do
     Result := '(' + Result + '){1,2}';
+end;
+
+function LockIsEnforced(const AFileName: string): Boolean;
+var
+  S: TFileStream;
+begin
+  try
+    S := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+    S.Free;
+    Result := False;
+  except
+    on Exception do
+      Result := True;
+  end;
 end;
 
 finalization

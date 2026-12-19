@@ -27,6 +27,7 @@ resourcestring
   rsSaveFailed = '保存失败：%s';
   rsLibraryNewer = '书库文件来自更新版本的 TyReader，本次的改动不会保存。';
   rsLibrarySetAside = '书库文件在运行中损坏了，已另存一份，并用本窗口里的书库重写。';
+  rsLibrarySaveSkipped = '书库文件暂时写不进去（被占用或读不出），阅读进度先留在内存里，稍后会再试。';
   rsHintSidebar = '侧栏 (Ctrl+T)';
   rsTocEmpty = '没有找到章节。右键可以换目录规则。';
   rsTocTruncated = '只列出了前 5000 章';

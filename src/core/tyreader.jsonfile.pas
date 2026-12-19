@@ -5,10 +5,24 @@ unit tyreader.jsonfile;
 interface
 
 uses
-  fpjson;
+  Classes, fpjson;
 
 type
   TJsonLoadResult = (jlOk, jlMissing, jlCorrupt, jlUnreadable);
+
+  { An exclusive hold on <file>.lock, which every running copy takes around its read, merge
+    and write of a shared file, so that two copies never interleave theirs. Released, the
+    lock file stays: deleting it would race with the next copy creating it. }
+  TFileLock = class
+  private
+    FStream: TFileStream;
+  public
+    { Holds <AFileName>.lock open exclusively; False when another process holds it after
+      ATimeoutMs (polling every 25 ms). Free releases it. }
+    class function Acquire(const AFileName: string; ATimeoutMs: Integer;
+      out ALock: TFileLock): Boolean;
+    destructor Destroy; override;
+  end;
 
 { Only jlOk gives a non-nil AObject, which the caller frees. A malformed file is renamed
   to <name>.corrupt-<yyyymmdd-hhnnss> and reported as jlCorrupt. A file that exists but
@@ -27,7 +41,50 @@ function JsonStr(AObj: TJSONObject; const AKey, ADefault: string): string;
 implementation
 
 uses
-  Classes, SysUtils, jsonparser;
+  SysUtils, jsonparser;
+
+{ fmShareExclusive: a share mode of none on Windows; FPC takes flock(LOCK_EX) for it on Unix,
+  which holds between processes and between two handles of one process alike. }
+class function TFileLock.Acquire(const AFileName: string; ATimeoutMs: Integer;
+  out ALock: TFileLock): Boolean;
+const
+  PollMs = 25;
+var
+  LockName, Dir: string;
+  Stream: TFileStream;
+  Start: QWord;
+begin
+  ALock := nil;
+  LockName := AFileName + '.lock';
+  Dir := ExtractFilePath(AFileName);
+  if Dir <> '' then
+    ForceDirectories(Dir);   // as a save does: the first save into a new directory
+  Start := GetTickCount64;
+  repeat
+    Stream := nil;
+    try
+      Stream := TFileStream.Create(LockName, fmCreate or fmShareExclusive);
+    except
+      on EStreamError do
+        ;   // another holder: try again until the time is up
+    end;
+    if Stream <> nil then
+    begin
+      ALock := TFileLock.Create;
+      ALock.FStream := Stream;
+      Exit(True);
+    end;
+    if Int64(GetTickCount64 - Start) >= ATimeoutMs then
+      Exit(False);
+    Sleep(PollMs);
+  until False;
+end;
+
+destructor TFileLock.Destroy;
+begin
+  FStream.Free;
+  inherited Destroy;
+end;
 
 function ReadAll(const AFileName: string): RawByteString;
 var
