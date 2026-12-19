@@ -71,6 +71,10 @@ type
     procedure HanConversionRoundTrips;
     procedure NewControlsFire;
     procedure SampleButtonAsksTheOwner;
+    procedure GeneralPageHasTrayAndBossKey;
+    procedure GeneralPageRoundTrips;
+    procedure BossKeyNeedsAModifier;
+    procedure BossKeyRowFollowsSupport;
   end;
 
 implementation
@@ -83,6 +87,9 @@ type
     function CreateSpeechEngine: TSpeechEngine; override;
   end;
 
+  { The key field's rule, which a key pressed in it goes through. }
+  THotKeyAccess = class(TTyHotKey);
+
 function TMainFormAccess.CreateSpeechEngine: TSpeechEngine;
 begin
   Result := TFakeSpeech.Create;
@@ -94,7 +101,8 @@ const
     'LetterSpacing MarginLeft MarginRight MarginTop MarginBottom WheelLines ScrollBarMode ' +
     'ReadingScheme SchemeBackColor SchemeTextColor BackgroundImage BackgroundMode ClickToTurn ' +
     'AutoTurnMode AutoLineSeconds AutoPageSeconds AutoScrollSpeed Shortcuts RestoreLastBook ' +
-    'HanConversion SpeechVoice SpeechRate SpeechVolume';
+    'HanConversion SpeechVoice SpeechRate SpeechVolume ShowTrayIcon CloseToTray BossKeyEnabled ' +
+    'BossKey';
   { Every other field. }
   OtherFields = 'WindowLeft WindowTop WindowWidth WindowHeight WindowMaximized ' +
     'SidebarVisible SidebarWidth SidebarTab';
@@ -104,6 +112,8 @@ const
   KeyCtrlB = scCtrl or (VK_A + 1);
   KeyCtrlF = scCtrl or (VK_A + 5);
   KeyCtrlK = scCtrl or (VK_A + 10);
+  KeyCtrlQ = scCtrl or (VK_A + 16);
+  KeyCtrlAltB = scCtrl or scAlt or (VK_A + 1);
 
 { AKeys as the settings file writes them, ',' between. }
 function KeysOf(const AKeys: TShortcuts): string;
@@ -210,6 +220,10 @@ begin
   Check(A.SpeechVoice <> B.SpeechVoice, 'SpeechVoice');
   Check(A.SpeechRate <> B.SpeechRate, 'SpeechRate');
   Check(A.SpeechVolume <> B.SpeechVolume, 'SpeechVolume');
+  Check(A.ShowTrayIcon <> B.ShowTrayIcon, 'ShowTrayIcon');
+  Check(A.CloseToTray <> B.CloseToTray, 'CloseToTray');
+  Check(A.BossKeyEnabled <> B.BossKeyEnabled, 'BossKeyEnabled');
+  Check(A.BossKey <> B.BossKey, 'BossKey');
   Result := Names;
 end;
 
@@ -266,6 +280,10 @@ begin
   F.VoiceCombo.ItemIndex := 2;
   F.RateTrack.Position := 4;
   F.VolumeTrack.Position := 55;
+  F.ShowTrayCheck.Checked := True;
+  F.CloseToTrayCheck.Checked := True;
+  F.BossKeyCheck.Checked := True;
+  F.BossKeyEdit.HotKey := KeyCtrlAltB;
 end;
 
 function TSettingsFormTest.NewDataDir: string;
@@ -1263,6 +1281,9 @@ begin
   S.ReadingScheme := 'custom';
   S.BackgroundImage := 'D:\Pictures\Backgrounds\Paper textures\Scanned at 600 dpi\2026 ' +
     'collection\warm paper, fine grain.jpg';
+  // the general page with every row in use
+  S.ShowTrayIcon := True;
+  S.BossKeyEnabled := True;
   Ctrl := TTyStyleController.Create(nil);
   try
     Ctrl.ThemeName := 'default';
@@ -1288,6 +1309,8 @@ begin
     F.LoadFrom(S);
     ShowPage(1);
     Save('settings-scheme-dark.png');
+    ShowPage(5);
+    Save('settings-general-dark.png');
     F.Controller := nil;
   finally
     Ctrl.Free;
@@ -1408,6 +1431,116 @@ procedure TSettingsFormTest.SampleButtonAsksTheOwner;
 begin
   AssertEquals('试听', F.SampleButton.Caption);
   AssertTrue('a handler to ask', Assigned(F.SampleButton.OnClick));
+end;
+
+procedure TSettingsFormTest.GeneralPageHasTrayAndBossKey;
+begin
+  AssertTrue(F.ShowTrayCheck.Parent = F.GeneralPage);
+  AssertTrue(F.CloseToTrayCheck.Parent = F.GeneralPage);
+  AssertTrue(F.BossKeyCheck.Parent = F.GeneralPage);
+  AssertTrue(F.BossKeyEdit.Parent = F.GeneralPage);
+  AssertEquals('显示托盘图标', F.ShowTrayCheck.Caption);
+  AssertEquals('关闭时最小化到托盘', F.CloseToTrayCheck.Caption);
+  AssertEquals('老板键', F.BossKeyCheck.Caption);
+  AssertTrue('below the rows before them', F.ShowTrayCheck.Top > F.RestoreCheck.Top);
+  AssertTrue(F.CloseToTrayCheck.Top > F.ShowTrayCheck.Top);
+  AssertTrue(F.BossKeyCheck.Top > F.CloseToTrayCheck.Top);
+  AssertEquals('the key field beside its box', F.BossKeyCheck.Top, F.BossKeyEdit.Top);
+  AssertTrue(F.BossKeyEdit.Left >= F.BossKeyCheck.Left + F.BossKeyCheck.Width);
+end;
+
+procedure TSettingsFormTest.GeneralPageRoundTrips;
+var
+  S: TReaderSettings;
+begin
+  F.LoadFrom(DefaultSettings);
+  AssertFalse(F.ShowTrayCheck.Checked);
+  AssertFalse(F.CloseToTrayCheck.Checked);
+  AssertFalse(F.BossKeyCheck.Checked);
+  AssertEquals('the default key', KeyCtrlQ, F.BossKeyEdit.HotKey);
+  AssertFalse('the key is for an enabled boss key', F.BossKeyEdit.Enabled);
+  S := DefaultSettings;
+  S.ShowTrayIcon := True;
+  S.CloseToTray := True;
+  S.BossKeyEnabled := True;
+  S.BossKey := KeyCtrlAltB;
+  F.LoadFrom(S);
+  AssertEquals('loading fires nothing', 0, FEvents);
+  AssertTrue(F.ShowTrayCheck.Checked);
+  AssertTrue(F.CloseToTrayCheck.Checked);
+  AssertTrue(F.BossKeyCheck.Checked);
+  AssertTrue(F.BossKeyEdit.Enabled);
+  AssertEquals(KeyCtrlAltB, F.BossKeyEdit.HotKey);
+  AssertTrue(F.Current.ShowTrayIcon);
+  AssertTrue(F.Current.CloseToTray);
+  AssertTrue(F.Current.BossKeyEnabled);
+  AssertEquals(KeyCtrlAltB, F.Current.BossKey);
+  F.ShowTrayCheck.Checked := False;     AssertEquals('tray icon', 1, FEvents);
+  AssertFalse(FLast.ShowTrayIcon);
+  F.CloseToTrayCheck.Checked := False;  AssertEquals('close to tray', 2, FEvents);
+  AssertFalse(FLast.CloseToTray);
+  F.BossKeyEdit.HotKey := KeyCtrlQ;     AssertEquals('boss key', 3, FEvents);
+  AssertEquals(KeyCtrlQ, FLast.BossKey);
+  F.BossKeyCheck.Checked := False;      AssertEquals('boss key off', 4, FEvents);
+  AssertFalse(FLast.BossKeyEnabled);
+  AssertFalse(F.BossKeyEdit.Enabled);
+  AssertEquals('the key stays', KeyCtrlQ, FLast.BossKey);
+  S.BossKey := KeyCtrlAltB;
+  F.LoadFrom(S);
+  F.DefaultsButton.Click;
+  AssertFalse('back to the defaults', FLast.ShowTrayIcon);
+  AssertFalse(FLast.CloseToTray);
+  AssertFalse(FLast.BossKeyEnabled);
+  AssertEquals(KeyCtrlQ, FLast.BossKey);
+  AssertEquals(KeyCtrlQ, F.BossKeyEdit.HotKey);
+end;
+
+{ The boss key acts in every program, so it never is a key that types (BossKeyAllowed): the
+  field puts Ctrl on a key pressed alone or with Shift, and a key it records without Ctrl, Alt
+  or Meta all the same (Space, Del and Enter alone, Backspace's "none") gives way to the key
+  before. }
+procedure TSettingsFormTest.BossKeyNeedsAModifier;
+begin
+  F.LoadFrom(DefaultSettings);
+  AssertTrue('alone or with Shift is not allowed',
+    F.BossKeyEdit.InvalidKeys = [hcNone, hcShift]);
+  AssertTrue('Ctrl is put on instead', F.BossKeyEdit.Modifiers = [hkCtrl]);
+  AssertEquals('Q alone is Ctrl+Q', KeyCtrlQ,
+    THotKeyAccess(F.BossKeyEdit).ApplyRules(VK_A + 16, []));
+  AssertEquals('Shift+Q is Ctrl+Q', KeyCtrlQ,
+    THotKeyAccess(F.BossKeyEdit).ApplyRules(VK_A + 16, [ssShift]));
+  AssertEquals('Alt+B stays', scAlt or (VK_A + 1),
+    THotKeyAccess(F.BossKeyEdit).ApplyRules(VK_A + 1, [ssAlt]));
+  F.BossKeyEdit.HotKey := KeyCtrlAltB;
+  AssertEquals(1, FEvents);
+  F.BossKeyEdit.HotKey := VK_SPACE;
+  AssertEquals('Space alone gives way', KeyCtrlAltB, F.BossKeyEdit.HotKey);
+  F.BossKeyEdit.HotKey := 0;
+  AssertEquals('so does none', KeyCtrlAltB, F.BossKeyEdit.HotKey);
+  F.BossKeyEdit.HotKey := VK_A + 16;
+  AssertEquals('and a letter alone', KeyCtrlAltB, F.BossKeyEdit.HotKey);
+  F.BossKeyEdit.HotKey := scShift or VK_DELETE;
+  AssertEquals('and Shift+Del', KeyCtrlAltB, F.BossKeyEdit.HotKey);
+  AssertEquals('none of them is a change', 1, FEvents);
+  AssertEquals(KeyCtrlAltB, F.Current.BossKey);
+end;
+
+{ Off Windows there is no global key: the boss key's row is hidden, the tray rows stay. }
+procedure TSettingsFormTest.BossKeyRowFollowsSupport;
+begin
+  F.LoadFrom(DefaultSettings);
+  AssertTrue('shown until told otherwise', F.BossKeyCheck.Visible);
+  F.LoadBossKeySupport(False);
+  AssertFalse(F.BossKeyCheck.Visible);
+  AssertFalse(F.BossKeyEdit.Visible);
+  AssertFalse(F.BossKeyHelp.Visible);
+  AssertTrue(F.ShowTrayCheck.Visible);
+  AssertTrue(F.CloseToTrayCheck.Visible);
+  F.LoadBossKeySupport(True);
+  AssertTrue(F.BossKeyCheck.Visible);
+  AssertTrue(F.BossKeyEdit.Visible);
+  AssertTrue(F.BossKeyHelp.Visible);
+  AssertEquals(0, FEvents);
 end;
 
 initialization

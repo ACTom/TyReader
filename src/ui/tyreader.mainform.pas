@@ -13,7 +13,7 @@ uses
   tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
   tyreader.search, tyreader.settingsform, tyreader.tocrulesform, tyreader.copyform,
-  tyreader.speech, tyreader.hanconv,
+  tyreader.speech, tyreader.hanconv, tyreader.platform.hotkey,
   tyreader.commands;   // after Menus: ShortcutToText is the fixed English form
 
 const
@@ -136,6 +136,12 @@ type
     StatusTimer: TTimer;
     EdgeTimer: TTimer;
     SpeechTimer: TTimer;
+    TrayMenu: TTyPopupMenu;
+    MenuTrayShow: TMenuItem;
+    MenuTraySpeak: TMenuItem;
+    MenuTraySeparator: TMenuItem;
+    MenuTrayExit: TMenuItem;
+    TrayIcon: TTrayIcon;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -210,6 +216,8 @@ type
     procedure actConvertNoneExecute(Sender: TObject);
     procedure actConvertSimplifiedExecute(Sender: TObject);
     procedure actConvertTraditionalExecute(Sender: TObject);
+    procedure TrayIconClick(Sender: TObject);
+    procedure MenuTrayShowClick(Sender: TObject);
   private
     type
       { Whether a book's file was there when the recent page last learned of it. }
@@ -264,6 +272,11 @@ type
     FSpeechSet: Boolean;
     FSpeechVoice: string;
     FSpeechRate, FSpeechVolume: Integer;
+    FHotKey: TGlobalHotKey;       // CreateGlobalHotKey's, for the boss key; owned
+    FBossKeyTried: Word;          // the key last given to FHotKey.Register; 0 none (ApplyBossKey)
+    FExiting: Boolean;            // a real exit is under way: the close is no trip to the tray
+    FWindowHidden: Boolean;       // in the tray, or hidden by the boss key
+    FTrayShown: Boolean;          // what SetTrayIconShown was last told
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -323,7 +336,6 @@ type
     function Confirm(const AText: string): Boolean;
     procedure RestoreWindowPlacement;
     procedure StoreWindowPlacement;
-    function PersistState: string;
     procedure ApplyLook(const ASettings: TReaderSettings);
     function WriteSettings: string;
     function LoadWarning(ASettingsResult, ALibraryResult: TJsonLoadResult): string;
@@ -368,6 +380,13 @@ type
     procedure UpdateConversionActions;
     procedure ChooseConversion(AMode: THanConversion);
     function BookmarkWords(const AMark: TBookmark): UnicodeString;
+    procedure UpdateTrayIcon;
+    procedure UpdateTrayHint;
+    procedure ApplyBossKey;
+    procedure BossKeyFired(Sender: TObject);
+    procedure PutInTray;
+    procedure HideWindow;
+    procedure StopForExit;
   protected
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
@@ -393,6 +412,26 @@ type
       never makes a sound. One that is not Available hides the speech command and the settings
       dialog's speech page. }
     function CreateSpeechEngine: TSpeechEngine; virtual;
+    { The global key the boss key is registered with, made once in FormCreate (AOnFire is the
+      window's) and owned by the window: a TGlobalHotKey. Virtual so that a test can give one
+      that registers nothing. }
+    function CreateGlobalHotKey(AOnFire: TNotifyEvent): TGlobalHotKey; virtual;
+    { The window on the screen (shown, out of the minimized state, in front) or off it (hidden,
+      task bar button and all). Virtual so that a test can see it done without a window. }
+    procedure SetWindowShown(AShown: Boolean); virtual;
+    { The tray icon in the notification area or out of it (TrayIcon.Visible). Virtual so that a
+      test can see it done without an icon. }
+    procedure SetTrayIconShown(AShown: Boolean); virtual;
+    { A modal window of this program is open (Screen.GetCurrentModalForm): the boss key waits
+      for it to close. Virtual so that a test can say one is. }
+    function ModalOpen: Boolean; virtual;
+    { Saves everything a later run needs; FormClose (a real exit) and FormDestroy each do it, so
+      either alone is enough. The library waits up to CloseWaitMs for another copy's save to end,
+      the first time only: after a save that wrote there is nothing left to write, and a lock that
+      outlasted that wait is tried once more, not waited for again. The book is closed. The
+      failure as status text, '' when everything was saved (or the library's save skipped).
+      Virtual so that a test can see what still runs when it starts. }
+    function PersistState: string; virtual;
   public
     { The warning strip above the page; it stays until the user closes it. Text said while
       it shows is added to it, once. '' says nothing. }
@@ -517,6 +556,23 @@ type
       before the document goes (another book, closing it, another encoding or conversion) and
       when the window closes; reading on while minimized. }
     property Speech: TSpeechReader read FSpeech;
+    { The boss key's press (the global key's OnFire): with the window on the screen, auto
+      turning and the reading aloud stop and the window is hidden; hidden, it comes back as it
+      was, without them. Nothing while a modal window is open (ModalOpen) or the program is
+      exiting. Public for the tests. }
+    procedure BossKeyPressed;
+    { The window back from the tray or the boss key, in front; what a click on the tray icon and
+      the tray menu's 显示窗口 do. A window that was not hidden comes to the front. }
+    procedure RestoreWindow;
+    { The system is shutting down: a real exit, whatever CloseToTray says. Application's end of
+      session handler; public for the tests. }
+    procedure SessionEnding(Sender: TObject);
+    { Hidden in the tray (the close button with CloseToTray) or by the boss key. }
+    property WindowHidden: Boolean read FWindowHidden;
+    { The tray icon is in the notification area: with ShowTrayIcon, with the boss key on (where
+      the platform has global keys), and while the window is hidden; never once exiting. }
+    property TrayIconShown: Boolean read FTrayShown;
+    property GlobalHotKey: TGlobalHotKey read FHotKey;
   end;
 
 { How long a book has been read, for the status bar. }
@@ -654,6 +710,13 @@ begin
   FSpeech.OnFailed := @SpeechFailed;
   // no engine on this platform: no speech command anywhere (its button, the menu)
   actSpeak.Visible := FSpeechEngine.Available;
+  // before ApplyLook, which registers the boss key
+  FHotKey := CreateGlobalHotKey(@BossKeyFired);
+  if not Application.Icon.Empty then
+    TrayIcon.Icon.Assign(Application.Icon);
+  UpdateTrayHint;
+  // shutting down is a real exit, also for a window in the tray
+  Application.AddOnEndSessionHandler(@SessionEnding);
 
   OpenDlg.Filter := rsBookFilter;
   OpenDlg.Title := rsOpenDialogTitle;
@@ -691,6 +754,8 @@ end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
+  Application.RemoveOnEndSessionHandler(@SessionEnding);
+  FreeAndNil(FHotKey);   // lets go of the boss key
   // nothing may reach the session once it is gone
   SaveTimer.Enabled := False;
   ClockTimer.Enabled := False;
@@ -730,10 +795,21 @@ begin
   FreeAndNil(FSpeechEngine);
 end;
 
-{ The reading aloud stops first: the platform's engine may be out of reach by FormDestroy. }
+{ With CloseToTray the close button (or Alt+F4) puts the window in the tray, its book open.
+  Otherwise -- and for 退出, the tray's 退出 and the system shutting down, which say FExiting --
+  it is a real exit: everything that runs stops and the window goes before the save, which may
+  wait for another copy (PersistState). The reading aloud stops here, not later: the platform's
+  engine may be out of reach by FormDestroy. }
 procedure TMainForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
 begin
-  StopSpeech;
+  if not FExiting and FSettings.CloseToTray then
+  begin
+    CloseAction := caNone;
+    PutInTray;
+    Exit;
+  end;
+  FExiting := True;
+  StopForExit;
   ShowNotice(PersistState);
 end;
 
@@ -818,6 +894,7 @@ begin
     FillBookmarkList;
     ShowReadingPage(True);
     Caption := Format(rsTitleWithBook, [FSession.Book.Title]);
+    UpdateTrayHint;
     FLastActivity := Now;
     ShowIdleStatus;
     UpdateReadTime;
@@ -838,6 +915,7 @@ begin
     ClearSearch;
     ShowReadingPage(False);
     Caption := rsAppTitle;
+    UpdateTrayHint;
     ShowStatus(Error);
   end;
 end;
@@ -865,6 +943,7 @@ begin
   FillTocList;
   FillBookmarkList;
   Caption := rsAppTitle;
+  UpdateTrayHint;
   ShowReadingPage(False);
   ShowNotice(Failure);
   ShowIdleStatus;
@@ -900,6 +979,8 @@ begin
   UpdateSidebar;   // its width too
   ApplySpeechSettings;
   ApplyConversion(HanConversionFromKey(FSettings.HanConversion));
+  ApplyBossKey;
+  UpdateTrayIcon;
   SyncProgress;
 end;
 
@@ -2235,6 +2316,7 @@ begin
   else
     Result.LoadVoices(False, []);
   Result.LoadFrom(FSettings);
+  Result.LoadBossKeySupport(FHotKey.Supported);
   Result.OnSettingsChanged := @SettingsDialogChanged;
   Result.OnSaveSettings := @SettingsDialogSave;
   Result.OnConfirm := @Confirm;   // the shortcuts page asks as the main form does
@@ -2253,8 +2335,17 @@ begin
   StoreSettings;
 end;
 
+{ A real exit, also with CloseToTray (FormClose). With a dialog open -- the tray menu can be
+  reached then -- the window and its dialog come to the front instead: the dialog is closed
+  first. }
 procedure TMainForm.actExitExecute(Sender: TObject);
 begin
+  if ModalOpen then
+  begin
+    RestoreWindow;
+    Exit;
+  end;
+  FExiting := True;
   Close;
 end;
 
@@ -2345,11 +2436,6 @@ begin
     end;
 end;
 
-{ Saves everything a later run needs; FormClose and FormDestroy each do it, so either
-  alone is enough. The library waits up to CloseWaitMs for another copy's save to end, the
-  first time only: after a save that wrote there is nothing left to write, and a lock that
-  outlasted that wait is tried once more, not waited for again. The failure as status text,
-  '' when everything was saved (or the library's save skipped). }
 function TMainForm.PersistState: string;
 var
   Wait: Integer;
@@ -2695,6 +2781,178 @@ begin
     Exit;
   StopSpeech;
   FSpeechEngine.Speak(UTF8Decode(rsSpeechSample));
+end;
+
+{ --- the tray, the boss key and the close --- }
+
+function TMainForm.CreateGlobalHotKey(AOnFire: TNotifyEvent): TGlobalHotKey;
+begin
+  Result := TGlobalHotKey.Create(AOnFire);
+end;
+
+procedure TMainForm.SetWindowShown(AShown: Boolean);
+begin
+  if not AShown then
+  begin
+    Hide;
+    Exit;
+  end;
+  Show;
+  if WindowState = wsMinimized then
+    Application.Restore;
+  // the window, or a dialog of it, in front of the program the user was in
+  Application.BringToFront;
+end;
+
+procedure TMainForm.SetTrayIconShown(AShown: Boolean);
+begin
+  TrayIcon.Visible := AShown;
+end;
+
+function TMainForm.ModalOpen: Boolean;
+begin
+  Result := Screen.GetCurrentModalForm <> nil;
+end;
+
+procedure TMainForm.UpdateTrayIcon;
+var
+  Want: Boolean;
+begin
+  Want := not FExiting and (FSettings.ShowTrayIcon or FWindowHidden or
+    (FSettings.BossKeyEnabled and (FHotKey <> nil) and FHotKey.Supported));
+  if Want = FTrayShown then
+    Exit;
+  FTrayShown := Want;
+  SetTrayIconShown(Want);
+end;
+
+{ The tray icon's hint: the open book's title, as the window's caption has it. }
+procedure TMainForm.UpdateTrayHint;
+begin
+  if FSession.IsOpen then
+    TrayIcon.Hint := FSession.Book.Title
+  else
+    TrayIcon.Hint := rsAppTitle;
+end;
+
+{ The global key the settings ask for: registered while the boss key is on where the platform
+  has global keys, once for each key asked for. The key held before is let go of first; a key
+  another program holds is said once and not tried again until the setting changes. Nothing once
+  exiting (a settings dialog closed by the end of the program applies its settings after the
+  exit let go of the key). }
+procedure TMainForm.ApplyBossKey;
+var
+  Want: Word;
+begin
+  if FExiting then
+    Exit;
+  Want := 0;
+  if FSettings.BossKeyEnabled and FHotKey.Supported and BossKeyAllowed(FSettings.BossKey) then
+    Want := FSettings.BossKey;
+  if Want = FBossKeyTried then
+    Exit;
+  FBossKeyTried := Want;
+  FHotKey.Unregister;
+  if (Want <> 0) and not FHotKey.Register(Want) then
+    ShowNotice(Format(rsBossKeyTaken, [ShortcutToText(Want)]));
+end;
+
+procedure TMainForm.BossKeyFired(Sender: TObject);
+begin
+  BossKeyPressed;
+end;
+
+procedure TMainForm.BossKeyPressed;
+begin
+  if FExiting or ModalOpen then
+    Exit;
+  if FWindowHidden then
+  begin
+    RestoreWindow;
+    Exit;
+  end;
+  if FView.AutoTurning then
+  begin
+    FView.StopAutoTurn;
+    UpdateAutoTurnButton;
+    SyncScrollThumb;
+  end;
+  StopSpeech;
+  HideWindow;
+end;
+
+{ M14: nothing is closed and the page stays as it is; the reading aloud goes on, auto turning
+  stops, and the place is saved at once (SaveTimer goes on saving it). }
+procedure TMainForm.PutInTray;
+begin
+  if FView.AutoTurning then
+  begin
+    FView.StopAutoTurn;
+    UpdateAutoTurnButton;
+    SyncScrollThumb;
+  end;
+  if FSession.IsOpen then
+  begin
+    SaveNow;   // a failure is a notice, there when the window comes back
+    ReportLibraryState;
+  end;
+  HideWindow;
+end;
+
+procedure TMainForm.HideWindow;
+begin
+  FWindowHidden := True;
+  EdgeTimer.Enabled := False;   // no bars to bring over a page nobody sees
+  SetWindowShown(False);
+  UpdateTrayIcon;
+end;
+
+procedure TMainForm.RestoreWindow;
+begin
+  if FExiting then
+    Exit;
+  FWindowHidden := False;
+  SetWindowShown(True);
+  if FFullScreen then
+    EdgeTimer.Enabled := True;
+  UpdateTrayIcon;
+end;
+
+{ The start of a real exit, before the save that may wait: auto turning, the reading aloud and
+  every timer stop, the boss key is let go of, the window and the tray icon go. }
+procedure TMainForm.StopForExit;
+begin
+  FView.StopAutoTurn;
+  StopSpeech;
+  SaveTimer.Enabled := False;
+  ClockTimer.Enabled := False;
+  EdgeTimer.Enabled := False;
+  StatusTimer.Enabled := False;
+  SpeechTimer.Enabled := False;
+  FHotKey.Unregister;
+  FBossKeyTried := 0;
+  if not FWindowHidden then
+    HideWindow
+  else
+    UpdateTrayIcon;
+end;
+
+procedure TMainForm.SessionEnding(Sender: TObject);
+begin
+  if FExiting then
+    Exit;
+  FExiting := True;
+  Close;
+end;
+
+procedure TMainForm.TrayIconClick(Sender: TObject);
+begin
+  RestoreWindow;
+end;
+
+procedure TMainForm.MenuTrayShowClick(Sender: TObject);
+begin
+  RestoreWindow;
 end;
 
 { --- simplified / traditional --- }

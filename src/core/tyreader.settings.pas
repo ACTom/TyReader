@@ -47,6 +47,10 @@ type
     SpeechVoice: string;      // a name from TSpeechEngine.Voices; '' = the default voice
     SpeechRate: Integer;      // -10..10, 0 = normal
     SpeechVolume: Integer;    // 0..100
+    ShowTrayIcon: Boolean;    // the tray icon all the time, not only while the window is in it
+    CloseToTray: Boolean;     // the close button puts the window in the tray; else it exits
+    BossKeyEnabled: Boolean;  // the global boss key (where the platform has global keys)
+    BossKey: Word;            // a TShortCut BossKeyAllowed allows; stored as ShortcutToText
   end;
 
 function DefaultSettings: TReaderSettings;
@@ -55,6 +59,9 @@ function SchemeColors(const AScheme: string; out ABack, AText: Cardinal): Boolea
 { ASettings is always complete and in range, whatever the result. }
 function LoadSettings(const AFileName: string; out ASettings: TReaderSettings): TJsonLoadResult;
 procedure SaveSettings(const AFileName: string; const ASettings: TReaderSettings);
+{ Whether AShortcut may be the boss key, which acts in every program: it has Ctrl, Alt or Meta
+  (the Windows key), so it never types, and ShortcutToText names it, so it can be stored. }
+function BossKeyAllowed(AShortcut: Word): Boolean;
 
 implementation
 
@@ -103,6 +110,18 @@ begin
   for I := 2 to 7 do
     if not (Result[I] in ['0'..'9', 'A'..'F']) then
       Exit(ADefault);
+end;
+
+function BossKeyAllowed(AShortcut: Word): Boolean;
+begin
+  Result := (AShortcut and (scCtrl or scAlt or scMeta) <> 0) and (ShortcutToText(AShortcut) <> '');
+end;
+
+{ The boss key the file names, if BossKeyAllowed allows it; else ADefault. }
+function ReadBossKey(AObj: TJSONObject; const ADefault: Word): Word;
+begin
+  if not TextToShortcut(JsonStr(AObj, 'bossKey', ''), Result) or not BossKeyAllowed(Result) then
+    Result := ADefault;
 end;
 
 procedure LoadShortcuts(AObj: TJSONObject; var ASettings: TReaderSettings);
@@ -185,6 +204,10 @@ begin
   Result.SpeechVoice := '';
   Result.SpeechRate := 0;
   Result.SpeechVolume := 100;
+  Result.ShowTrayIcon := False;
+  Result.CloseToTray := False;
+  Result.BossKeyEnabled := False;
+  Result.BossKey := scCtrl or (VK_A + 16);   // Ctrl+Q
 end;
 
 function LoadSettings(const AFileName: string; out ASettings: TReaderSettings): TJsonLoadResult;
@@ -258,6 +281,10 @@ begin
     ASettings.SpeechVoice := JsonStr(O, 'speechVoice', D.SpeechVoice);
     ASettings.SpeechRate := JsonInt(O, 'speechRate', D.SpeechRate, -10, 10);
     ASettings.SpeechVolume := JsonInt(O, 'speechVolume', D.SpeechVolume, 0, 100);
+    ASettings.ShowTrayIcon := JsonBool(O, 'showTrayIcon', D.ShowTrayIcon);
+    ASettings.CloseToTray := JsonBool(O, 'closeToTray', D.CloseToTray);
+    ASettings.BossKeyEnabled := JsonBool(O, 'bossKeyEnabled', D.BossKeyEnabled);
+    ASettings.BossKey := ReadBossKey(O, D.BossKey);
   finally
     O.Free;
   end;
@@ -309,6 +336,10 @@ begin
     O.Add('speechVoice', ASettings.SpeechVoice);
     O.Add('speechRate', ASettings.SpeechRate);
     O.Add('speechVolume', ASettings.SpeechVolume);
+    O.Add('showTrayIcon', ASettings.ShowTrayIcon);
+    O.Add('closeToTray', ASettings.CloseToTray);
+    O.Add('bossKeyEnabled', ASettings.BossKeyEnabled);
+    O.Add('bossKey', ShortcutToText(ASettings.BossKey));
     Sc := nil;
     for C := Low(TCommand) to High(TCommand) do
       if not SameShortcuts(ASettings.Shortcuts[C], DefaultShortcuts(C)) then

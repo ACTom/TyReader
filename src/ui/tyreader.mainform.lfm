@@ -875,4 +875,28 @@ object MainForm: TMainForm
     Left = 760
     Top = 120
   end
+  object TrayMenu: TTyPopupMenu
+    Left = 280
+    Top = 360
+    object MenuTrayShow: TMenuItem
+      Caption = '显示窗口'
+      OnClick = MenuTrayShowClick
+    end
+    object MenuTraySpeak: TMenuItem
+      Action = actSpeak
+    end
+    object MenuTraySeparator: TMenuItem
+      Caption = '-'
+    end
+    object MenuTrayExit: TMenuItem
+      Action = actExit
+    end
+  end
+  object TrayIcon: TTrayIcon
+    PopUpMenu = TrayMenu
+    Hint = 'TyReader'
+    OnClick = TrayIconClick
+    Left = 840
+    Top = 120
+  end
 end

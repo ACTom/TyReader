@@ -112,6 +112,7 @@ resourcestring
   rsSpeechEnded = '朗读到了书末。';
   rsSpeechFailed = '朗读没有出声，已停止。';
   rsSpeechSample = '这是朗读的试听。';
+  rsBossKeyTaken = '老板键 %s 已被别的程序占用，没有生效。';   // %s: the key
 
   // TOC rules dialog
   rsTocPresetAuto = '自动识别';

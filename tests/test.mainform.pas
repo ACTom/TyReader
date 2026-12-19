@@ -12,7 +12,7 @@ uses
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
   tyreader.commands, tyreader.view, tyreader.copyform, tyreader.encoding, tyreader.formats, tyreader.session,
   tyreader.textdoc, tyreader.speech, tyreader.hanconv, tyreader.settingsform,
-  tyreader.platform.speech,
+  tyreader.platform.speech, tyreader.platform.hotkey,
   test.view, test.support, test.speech;
 
 type
@@ -212,6 +212,18 @@ type
     procedure ConvertingKeepsThePlace;
     procedure BookmarkExcerptsFollowTheConversion;
     procedure WritesSpeakingSample;
+    procedure CloseToTrayKeepsTheBookOpen;
+    procedure ReadingGoesOnInTheTray;
+    procedure RealExitStopsEverythingBeforeTheSave;
+    procedure ExitCommandIsARealExit;
+    procedure EndOfSessionIsARealExit;
+    procedure TrayIconFollowsTheSettings;
+    procedure TrayMenuHasItsThreeCommands;
+    procedure BossKeyHidesAndRestores;
+    procedure BossKeyIsRegisteredAsTheSettingsSay;
+    procedure TakenBossKeySaysSo;
+    procedure BossKeyWaitsForTheDialog;
+    procedure NoGlobalKeysNoBossKey;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -223,17 +235,74 @@ procedure SaveWindowSample(AForm: TTyForm; const AName: string);
 implementation
 
 type
+  { A global hot key that registers nothing: it says what it was asked, in Log, and holds a key
+    unless Refuse (another program has it) or NotSupported. Press does what the key's press
+    does. }
+  TFakeHotKey = class(TGlobalHotKey)
+  public
+    NotSupported: Boolean;
+    Refuse: Boolean;
+    Held: Word;
+    Log: string;   // 'register Ctrl+Q;unregister;'
+    function Supported: Boolean; override;
+    function Register(AShortCut: Word): Boolean; override;
+    procedure Unregister; override;
+    procedure Press;
+  end;
+
   { The main form with a fake speech engine: NextFakeEngine, which it then owns; never the
-    platform's. Every test of the suite makes this one but PlatformEngineDecidesTheSpeechCommand. }
+    platform's. Every test of the suite makes this one but PlatformEngineDecidesTheSpeechCommand.
+    Nor does it show or hide a window, put an icon in the tray or register a global key: it
+    notes what it would have done (Events, WindowGone, TrayIconOn) and its hot key is a
+    TFakeHotKey (NextFakeHotKey, else a new one). ModalOpen says FakeModal. }
   TSpeechMainForm = class(TMainForm)
   protected
     function CreateSpeechEngine: TSpeechEngine; override;
+    function CreateGlobalHotKey(AOnFire: TNotifyEvent): TGlobalHotKey; override;
+    procedure SetWindowShown(AShown: Boolean); override;
+    procedure SetTrayIconShown(AShown: Boolean); override;
+    function ModalOpen: Boolean; override;
+    function PersistState: string; override;
   public
+    Events: string;        // 'hide;tray on;save;' in the order they happened
+    WindowGone: Boolean;   // the window was hidden and not shown since
+    TrayIconOn: Boolean;
+    FakeModal: Boolean;
+    RunningAtSave: string; // the timers (and auto turning, reading aloud) going at the last save
     function SettingsDialog: TSettingsForm;
+    function FakeHotKey: TFakeHotKey;
   end;
 
 var
   NextFakeEngine: TFakeSpeech = nil;
+  NextFakeHotKey: TFakeHotKey = nil;
+
+function TFakeHotKey.Supported: Boolean;
+begin
+  Result := not NotSupported;
+end;
+
+function TFakeHotKey.Register(AShortCut: Word): Boolean;
+begin
+  Unregister;
+  Log := Log + 'register ' + ShortcutToText(AShortCut) + ';';
+  Result := Supported and not Refuse and (AShortCut and $FF <> 0);
+  if Result then
+    Held := AShortCut;
+end;
+
+procedure TFakeHotKey.Unregister;
+begin
+  if Held = 0 then
+    Exit;
+  Log := Log + 'unregister;';
+  Held := 0;
+end;
+
+procedure TFakeHotKey.Press;
+begin
+  Fire;
+end;
 
 function TSpeechMainForm.CreateSpeechEngine: TSpeechEngine;
 begin
@@ -241,6 +310,57 @@ begin
   NextFakeEngine := nil;
   if Result = nil then
     Result := TFakeSpeech.Create;
+end;
+
+function TSpeechMainForm.CreateGlobalHotKey(AOnFire: TNotifyEvent): TGlobalHotKey;
+begin
+  // one the test made before the form has no event: the test calls BossKeyPressed itself
+  Result := NextFakeHotKey;
+  NextFakeHotKey := nil;
+  if Result = nil then
+    Result := TFakeHotKey.Create(AOnFire);
+end;
+
+procedure TSpeechMainForm.SetWindowShown(AShown: Boolean);
+begin
+  WindowGone := not AShown;
+  if AShown then
+    Events := Events + 'show;'
+  else
+    Events := Events + 'hide;';
+end;
+
+procedure TSpeechMainForm.SetTrayIconShown(AShown: Boolean);
+begin
+  TrayIconOn := AShown;
+  if AShown then
+    Events := Events + 'tray on;'
+  else
+    Events := Events + 'tray off;';
+end;
+
+function TSpeechMainForm.ModalOpen: Boolean;
+begin
+  Result := FakeModal;
+end;
+
+function TSpeechMainForm.PersistState: string;
+begin
+  Events := Events + 'save;';
+  RunningAtSave := '';
+  if SaveTimer.Enabled then RunningAtSave := RunningAtSave + 'SaveTimer ';
+  if ClockTimer.Enabled then RunningAtSave := RunningAtSave + 'ClockTimer ';
+  if EdgeTimer.Enabled then RunningAtSave := RunningAtSave + 'EdgeTimer ';
+  if StatusTimer.Enabled then RunningAtSave := RunningAtSave + 'StatusTimer ';
+  if SpeechTimer.Enabled then RunningAtSave := RunningAtSave + 'SpeechTimer ';
+  if (View <> nil) and View.AutoTurning then RunningAtSave := RunningAtSave + 'auto turning ';
+  if (Speech <> nil) and Speech.Active then RunningAtSave := RunningAtSave + 'reading aloud ';
+  Result := inherited PersistState;
+end;
+
+function TSpeechMainForm.FakeHotKey: TFakeHotKey;
+begin
+  Result := GlobalHotKey as TFakeHotKey;
 end;
 
 { The part of actSettings before ShowModal. }
@@ -4488,6 +4608,371 @@ begin
   F.actToggleMode.Execute;
   SaveWindowSample(F, 'window-speaking-dark.png');
   AssertTrue(FileExists(LookSampleDir + 'window-speaking-dark.png'));
+end;
+
+{ --- the tray, the boss key and the close --- }
+
+const
+  KeyCtrlAltB = scCtrl or scAlt or (VK_A + 1);
+
+{ M14: with CloseToTray the close button puts the window in the tray: auto turning stops, the
+  place is saved at once, the book stays open (the page is not blanked), the window goes and the
+  tray icon comes. Back from the tray, the page is where it was. }
+procedure TMainFormTest.CloseToTrayKeepsTheBookOpen;
+var
+  S: TReaderSettings;
+  Act: TCloseAction;
+  Place: Integer;
+  Other: TLibrary;
+  G: TSpeechMainForm;
+begin
+  G := F as TSpeechMainForm;
+  S := F.Settings;
+  S.CloseToTray := True;
+  F.ApplySettings(S);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);
+  F.actAutoTurn.Execute;
+  AssertTrue(F.View.AutoTurning);
+  AssertFalse('no tray icon yet', F.TrayIconShown);
+  G.Events := '';
+  Act := caFree;   // what a main form's close starts with
+  F.OnClose(F, Act);
+  AssertTrue('the window is not closed', Act = caNone);
+  AssertFalse('auto turning stopped', F.View.AutoTurning);
+  AssertFalse(F.AutoTurnButton.Down);
+  AssertTrue('the book stays open', F.Session.IsOpen);
+  AssertTrue('and on the page', F.View.HasDoc);
+  Place := F.View.Position;
+  AssertTrue('the window is hidden', F.WindowHidden);
+  AssertTrue(G.WindowGone);
+  AssertTrue('the tray icon shows', F.TrayIconShown);
+  AssertTrue(G.TrayIconOn);
+  AssertEquals('the window goes, then the icon comes; no closing save', 'hide;tray on;', G.Events);
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    AssertEquals('the place is saved at once', Place, Other.Recent(1)[0].Position);
+  finally
+    Other.Free;
+  end;
+  AssertTrue('the place goes on being saved', F.SaveTimer.Enabled);
+  AssertTrue(F.ClockTimer.Enabled);
+  // a click on the tray icon brings it back
+  F.TrayIcon.OnClick(F.TrayIcon);
+  AssertFalse(F.WindowHidden);
+  AssertFalse(G.WindowGone);
+  AssertTrue(F.View.HasDoc);
+  AssertEquals('the page is where it was', Place, F.View.Position);
+  AssertFalse('the icon was only for the window in the tray', F.TrayIconShown);
+  AssertEquals('hide;tray on;show;tray off;', G.Events);
+  AssertFalse('auto turning does not come back by itself', F.View.AutoTurning);
+end;
+
+procedure TMainFormTest.ReadingGoesOnInTheTray;
+var
+  S: TReaderSettings;
+  Act: TCloseAction;
+begin
+  UseFakeSpeech(True, []);
+  S := F.Settings;
+  S.CloseToTray := True;
+  F.ApplySettings(S);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  AssertTrue(F.Speech.Active);
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue(F.WindowHidden);
+  AssertTrue('the reading goes on', F.Speech.Active);
+  AssertTrue(F.SpeechTimer.Enabled);
+  SpeakNextChunk;
+  AssertTrue('and on to the next chunk', Length(FFake.Spoken) >= 2);
+end;
+
+{ The parked 12 s close and the blank page that waited: a real exit stops every timer, auto
+  turning and the reading first, hides the window, and only then saves (and waits). }
+procedure TMainFormTest.RealExitStopsEverythingBeforeTheSave;
+var
+  Act: TCloseAction;
+  G: TSpeechMainForm;
+  Other: TLibrary;
+  Place: Integer;
+begin
+  UseFakeSpeech(True, []);
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);
+  F.SetFullScreen(True);
+  F.actSpeak.Execute;
+  F.ShowStatus('x');
+  Place := F.View.Position;
+  AssertTrue(F.SaveTimer.Enabled and F.ClockTimer.Enabled and F.EdgeTimer.Enabled and
+    F.StatusTimer.Enabled and F.SpeechTimer.Enabled);
+  G.Events := '';
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue('the close goes on', Act = caFree);
+  AssertEquals('nothing running at the save', '', G.RunningAtSave);
+  AssertEquals('the window goes before the save', 'hide;save;', G.Events);
+  AssertTrue(G.WindowGone);
+  AssertFalse('the book is closed', F.Session.IsOpen);
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    AssertEquals('the place is saved', Place, Other.Recent(1)[0].Position);
+  finally
+    Other.Free;
+  end;
+end;
+
+{ 退出 is a real exit, also with CloseToTray, also from the tray; the tray icon goes first and
+  the boss key is let go of. }
+procedure TMainFormTest.ExitCommandIsARealExit;
+var
+  S: TReaderSettings;
+  Act: TCloseAction;
+  G: TSpeechMainForm;
+begin
+  G := F as TSpeechMainForm;
+  S := F.Settings;
+  S.CloseToTray := True;
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  AssertTrue(F.OpenBookFile(FBook));
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue('in the tray', F.WindowHidden);
+  AssertTrue(F.Session.IsOpen);
+  AssertEquals(scCtrl or (VK_A + 16), G.FakeHotKey.Held);
+  G.Events := '';
+  F.actExit.Execute;   // the tray menu's 退出
+  AssertFalse('the book is closed', F.Session.IsOpen);
+  AssertEquals('the icon goes, then the save', 'tray off;save;', G.Events);
+  AssertEquals('the boss key is let go of', 0, G.FakeHotKey.Held);
+  AssertFalse(F.SaveTimer.Enabled);
+end;
+
+{ The system shutting down while the window is in the tray saves as a real exit does. }
+procedure TMainFormTest.EndOfSessionIsARealExit;
+var
+  S: TReaderSettings;
+  Act: TCloseAction;
+  Other: TLibrary;
+  Place: Integer;
+begin
+  S := F.Settings;
+  S.CloseToTray := True;
+  F.ApplySettings(S);
+  AssertTrue(F.OpenBookFile(FBook));
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue(F.WindowHidden);
+  F.View.GotoPos(9000);   // the reading went on in the tray
+  Place := F.View.Position;
+  F.SessionEnding(Application);
+  AssertFalse('closed as at a real exit', F.Session.IsOpen);
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    AssertEquals(Place, Other.Recent(1)[0].Position);
+  finally
+    Other.Free;
+  end;
+end;
+
+{ The icon shows with ShowTrayIcon, with the boss key on, and while the window is in the tray;
+  its hint is the book's title. }
+procedure TMainFormTest.TrayIconFollowsTheSettings;
+var
+  S: TReaderSettings;
+  G: TSpeechMainForm;
+begin
+  G := F as TSpeechMainForm;
+  AssertFalse('none by default', F.TrayIconShown);
+  AssertFalse(F.TrayIcon.Visible);
+  AssertEquals('TyReader', F.TrayIcon.Hint);
+  AssertTrue('the icon has its menu', F.TrayIcon.PopUpMenu = F.TrayMenu);
+  S := F.Settings;
+  S.ShowTrayIcon := True;
+  F.ApplySettings(S);
+  AssertTrue(F.TrayIconShown);
+  AssertTrue(G.TrayIconOn);
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals('the book''s title', 'book', F.TrayIcon.Hint);
+  F.CloseBook;
+  AssertEquals('TyReader', F.TrayIcon.Hint);
+  S.ShowTrayIcon := False;
+  F.ApplySettings(S);
+  AssertFalse(F.TrayIconShown);
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  AssertTrue('the boss key brings it, so the window can always be found', F.TrayIconShown);
+  S.BossKeyEnabled := False;
+  F.ApplySettings(S);
+  AssertFalse(F.TrayIconShown);
+  AssertFalse(G.TrayIconOn);
+  // a click on it with the window shown brings the window to the front
+  G.Events := '';
+  F.TrayIcon.OnClick(F.TrayIcon);
+  AssertEquals('show;', G.Events);
+end;
+
+procedure TMainFormTest.TrayMenuHasItsThreeCommands;
+var
+  G: TSpeechMainForm;
+  S: TReaderSettings;
+  Act: TCloseAction;
+begin
+  G := F as TSpeechMainForm;
+  AssertEquals(4, F.TrayMenu.Items.Count);
+  AssertEquals('显示窗口', F.TrayMenu.Items[0].Caption);
+  AssertTrue('朗读', F.TrayMenu.Items[1].Action = F.actSpeak);
+  AssertTrue(F.TrayMenu.Items[2].IsLine);
+  AssertTrue('退出', F.TrayMenu.Items[3].Action = F.actExit);
+  S := F.Settings;
+  S.CloseToTray := True;
+  F.ApplySettings(S);
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue(G.WindowGone);
+  F.TrayMenu.Items[0].Click;
+  AssertFalse('显示窗口 brings it back', G.WindowGone);
+  AssertFalse(F.WindowHidden);
+end;
+
+{ The boss key hides the window and stops auto turning and the reading; pressed again, the window
+  comes back as it was, without them. A press through the global key does the same. }
+procedure TMainFormTest.BossKeyHidesAndRestores;
+var
+  G: TSpeechMainForm;
+  Place: Integer;
+begin
+  UseFakeSpeech(True, []);
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);
+  F.actAutoTurn.Execute;
+  F.BossKeyPressed;
+  AssertTrue(F.WindowHidden);
+  AssertTrue(G.WindowGone);
+  AssertFalse('auto turning stopped', F.View.AutoTurning);
+  AssertTrue('the book stays open', F.View.HasDoc);
+  Place := F.View.Position;
+  F.BossKeyPressed;
+  AssertFalse(F.WindowHidden);
+  AssertFalse(G.WindowGone);
+  AssertFalse('auto turning does not come back', F.View.AutoTurning);
+  AssertEquals(Place, F.View.Position);
+  F.actSpeak.Execute;
+  AssertTrue(F.Speech.Active);
+  G.FakeHotKey.Press;
+  AssertTrue('the global key does it', F.WindowHidden);
+  AssertFalse('the reading stopped', F.Speech.Active);
+  AssertFalse(F.SpeechTimer.Enabled);
+  G.FakeHotKey.Press;
+  AssertFalse(F.WindowHidden);
+  AssertFalse('the reading does not come back', F.Speech.Active);
+end;
+
+{ Registered while the boss key is on, once; a new key lets go of the old one first, and so
+  does turning it off. }
+procedure TMainFormTest.BossKeyIsRegisteredAsTheSettingsSay;
+var
+  S: TReaderSettings;
+  Key: TFakeHotKey;
+begin
+  Key := (F as TSpeechMainForm).FakeHotKey;
+  AssertEquals('off by default: nothing registered', '', Key.Log);
+  S := F.Settings;
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  AssertEquals('register Ctrl+Q;', Key.Log);
+  AssertFalse('no notice', F.NoticeBar.Visible);
+  Key.Log := '';
+  S.FontSize := 20;
+  F.ApplySettings(S);
+  AssertEquals('another setting: nothing again', '', Key.Log);
+  S.BossKey := KeyCtrlAltB;
+  F.ApplySettings(S);
+  AssertEquals('unregister;register Ctrl+Alt+B;', Key.Log);
+  Key.Log := '';
+  S.BossKeyEnabled := False;
+  F.ApplySettings(S);
+  AssertEquals('unregister;', Key.Log);
+  AssertEquals(0, Key.Held);
+  // kept for the next run, and registered at the start
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  FreeAndNil(F);
+  F := TSpeechMainForm.Create(nil);
+  AssertEquals('register Ctrl+Alt+B;', (F as TSpeechMainForm).FakeHotKey.Log);
+end;
+
+{ A key another program holds: said, and no key is left held -- not the old one either. }
+procedure TMainFormTest.TakenBossKeySaysSo;
+var
+  S: TReaderSettings;
+  Key: TFakeHotKey;
+begin
+  Key := (F as TSpeechMainForm).FakeHotKey;
+  S := F.Settings;
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  AssertEquals(scCtrl or (VK_A + 16), Key.Held);
+  Key.Refuse := True;
+  S.BossKey := KeyCtrlAltB;
+  F.ApplySettings(S);
+  AssertEquals('the old key let go of', 0, Key.Held);
+  AssertTrue(F.NoticeBar.Visible);
+  AssertEquals(Format(rsBossKeyTaken, ['Ctrl+Alt+B']), F.NoticeBar.Message);
+  AssertEquals('老板键 Ctrl+Alt+B 已被别的程序占用，没有生效。', F.NoticeBar.Message);
+  Key.Log := '';
+  S.FontSize := 20;
+  F.ApplySettings(S);
+  AssertEquals('not tried again for another setting', '', Key.Log);
+end;
+
+{ With a modal window open (a dialog of this program) the boss key does nothing. }
+procedure TMainFormTest.BossKeyWaitsForTheDialog;
+var
+  G: TSpeechMainForm;
+begin
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actAutoTurn.Execute;
+  G.FakeModal := True;
+  F.BossKeyPressed;
+  AssertFalse(F.WindowHidden);
+  AssertFalse(G.WindowGone);
+  AssertTrue('auto turning goes on', F.View.AutoTurning);
+  G.FakeModal := False;
+  F.BossKeyPressed;
+  AssertTrue(F.WindowHidden);
+end;
+
+{ Where there are no global keys: the settings dialog has no boss key row, and a stored boss key
+  registers nothing and brings no tray icon. }
+procedure TMainFormTest.NoGlobalKeysNoBossKey;
+var
+  S: TReaderSettings;
+  Dlg: TSettingsForm;
+begin
+  S := F.Settings;
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  FreeAndNil(F);
+  NextFakeHotKey := TFakeHotKey.Create(nil);
+  NextFakeHotKey.NotSupported := True;
+  F := TSpeechMainForm.Create(nil);
+  AssertEquals('nothing registered', '', (F as TSpeechMainForm).FakeHotKey.Log);
+  AssertFalse('no icon for a boss key that cannot be', F.TrayIconShown);
+  Dlg := (F as TSpeechMainForm).SettingsDialog;
+  try
+    AssertFalse('the dialog has no boss key row', Dlg.BossKeyCheck.Visible);
+    AssertFalse(Dlg.BossKeyEdit.Visible);
+    AssertTrue('the tray rows stay', Dlg.ShowTrayCheck.Visible);
+  finally
+    Dlg.Free;
+  end;
+  F.BossKeyPressed;   // cannot come, but does no harm
 end;
 
 initialization

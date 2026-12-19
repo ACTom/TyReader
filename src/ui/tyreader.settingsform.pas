@@ -116,6 +116,11 @@ type
     ModeLabel: TTyLabel;
     ModeCombo: TTyComboBox;
     RestoreCheck: TTyCheckBox;
+    ShowTrayCheck: TTyCheckBox;
+    CloseToTrayCheck: TTyCheckBox;
+    BossKeyCheck: TTyCheckBox;
+    BossKeyEdit: TTyHotKey;
+    BossKeyHelp: TTyLabel;
     DefaultsButton: TTyButton;
     CloseButton: TTyButton;
     FontDlg: TTyFontDialog;
@@ -138,6 +143,7 @@ type
     procedure ResetCommandButtonClick(Sender: TObject);
     procedure ResetAllKeysButtonClick(Sender: TObject);
     procedure SampleButtonClick(Sender: TObject);
+    procedure BossKeyEditChange(Sender: TObject);
   private
     FBase: TReaderSettings;      // what LoadFrom was given; the controls are laid over it
     FFontName: string;
@@ -151,6 +157,7 @@ type
     FOnConfirm: TConfirmEvent;
     FVoices: TStringArray;       // the engine's voices: VoiceCombo's rows after the default
     FOnSpeakSample: TNotifyEvent;
+    FBossKey: Word;              // the boss key the controls say: BossKeyEdit's last allowed key
     procedure ShowFontName;
     { VoiceCombo's row for AVoice: the default for '' or when there are no voices to choose
       from; none for a voice the engine does not have. Enabled only with voices. }
@@ -201,6 +208,9 @@ type
     procedure LoadVoices(AAvailable: Boolean; const AVoices: array of string);
     { 试听: the owner speaks a sentence with the settings reported so far. }
     property OnSpeakSample: TNotifyEvent read FOnSpeakSample write FOnSpeakSample;
+    { The general page's boss key row: hidden where the platform has no global keys
+      (ASupported False); shown until this says otherwise. Fires nothing. }
+    procedure LoadBossKeySupport(ASupported: Boolean);
   end;
 
 { The one list of the fields the dialog edits: copies them from ASrc into ADest and leaves
@@ -261,6 +271,10 @@ begin
   ADest.SpeechVoice := ASrc.SpeechVoice;
   ADest.SpeechRate := ASrc.SpeechRate;
   ADest.SpeechVolume := ASrc.SpeechVolume;
+  ADest.ShowTrayIcon := ASrc.ShowTrayIcon;
+  ADest.CloseToTray := ASrc.CloseToTray;
+  ADest.BossKeyEnabled := ASrc.BossKeyEnabled;
+  ADest.BossKey := ASrc.BossKey;
 end;
 
 { The row whose text is exactly AName, -1 when there is none. }
@@ -454,6 +468,11 @@ begin
     else
       ModeCombo.ItemIndex := 0;
     RestoreCheck.Checked := ASettings.RestoreLastBook;
+    ShowTrayCheck.Checked := ASettings.ShowTrayIcon;
+    CloseToTrayCheck.Checked := ASettings.CloseToTray;
+    BossKeyCheck.Checked := ASettings.BossKeyEnabled;
+    FBossKey := ASettings.BossKey;
+    BossKeyEdit.HotKey := FBossKey;
     ShowVoice(ASettings.SpeechVoice);
     RateTrack.Position := ASettings.SpeechRate;
     VolumeTrack.Position := ASettings.SpeechVolume;
@@ -508,6 +527,10 @@ begin
   Result.SpeechVoice := ChosenVoice;
   Result.SpeechRate := RateTrack.Position;
   Result.SpeechVolume := VolumeTrack.Position;
+  Result.ShowTrayIcon := ShowTrayCheck.Checked;
+  Result.CloseToTray := CloseToTrayCheck.Checked;
+  Result.BossKeyEnabled := BossKeyCheck.Checked;
+  Result.BossKey := FBossKey;
 end;
 
 function TSettingsForm.Current: TReaderSettings;
@@ -581,6 +604,7 @@ begin
   AutoSpeedValue.Caption := Format(rsScrollSpeed, [AutoSpeedTrack.Position]);
   RateValue.Caption := IntToStr(RateTrack.Position);
   VolumeValue.Caption := IntToStr(VolumeTrack.Position);
+  BossKeyEdit.Enabled := BossKeyCheck.Checked;
 end;
 
 { The page's colours under the chosen scheme; the theme's own reading page under 'theme'. }
@@ -735,6 +759,33 @@ procedure TSettingsForm.SampleButtonClick(Sender: TObject);
 begin
   if Assigned(FOnSpeakSample) then
     FOnSpeakSample(Self);
+end;
+
+{ --- the general page --- }
+
+procedure TSettingsForm.LoadBossKeySupport(ASupported: Boolean);
+begin
+  BossKeyCheck.Visible := ASupported;
+  BossKeyEdit.Visible := ASupported;
+  BossKeyHelp.Visible := ASupported;
+end;
+
+{ The field puts Ctrl on a key pressed alone or with Shift (its InvalidKeys and Modifiers); one
+  it records without Ctrl, Alt or Meta all the same -- Space, Del or Enter alone, none at all
+  (Backspace) -- would type in other programs, and gives way to the key before. }
+procedure TSettingsForm.BossKeyEditChange(Sender: TObject);
+begin
+  if FLoading or (csLoading in ComponentState) then
+    Exit;
+  if not BossKeyAllowed(BossKeyEdit.HotKey) then
+  begin
+    BossKeyEdit.HotKey := FBossKey;   // comes back here with nothing changed
+    Exit;
+  end;
+  if BossKeyEdit.HotKey = FBossKey then
+    Exit;
+  FBossKey := BossKeyEdit.HotKey;
+  Changed;
 end;
 
 { --- the shortcuts page --- }

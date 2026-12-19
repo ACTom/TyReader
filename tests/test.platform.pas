@@ -6,7 +6,8 @@ unit test.platform;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, tyreader.speech, tyreader.platform.speech;
+  Classes, SysUtils, fpcunit, testregistry, tyreader.commands, tyreader.speech,
+  tyreader.platform.speech, tyreader.platform.hotkey;
 
 type
   { Platform engines are only created and asked for voices: nothing here speaks. }
@@ -17,9 +18,17 @@ type
     procedure SayVoiceListing;
     procedure EspeakVoiceListing;
     procedure ProgramArguments;
+    procedure HotKeysOnWindowsOnly;
+    procedure HotKeyRegistersAndUnregisters;
+    procedure RegisteringAgainReplacesTheKey;
+    procedure TakenKeyIsRefused;
   end;
 
 implementation
+
+const
+  { The one global hot key a test may register, and only for a moment: no one uses it. }
+  TestHotKey = scCtrl or scAlt or scShift or (VK_F1 + 23);   // Ctrl+Alt+Shift+F24
 
 function Joined(const A: TStringArray): string;
 var
@@ -124,6 +133,90 @@ begin
   // out of range is clamped
   AssertEquals('[-w][-r][100][-i][100][ a]',
     Joined(SpeechProgramArgs(spSpdSay, '', 99, 300, 'a')));
+end;
+
+{ Global hot keys are Windows' only; PathDelim is '\' on Windows alone among the targets. }
+procedure TPlatformTest.HotKeysOnWindowsOnly;
+var
+  H: TGlobalHotKey;
+begin
+  H := TGlobalHotKey.Create(nil);
+  try
+    AssertEquals('supported on Windows', PathDelim = '\', H.Supported);
+    AssertFalse('no key, nothing registered', H.Register(0));
+    AssertFalse('modifiers without a key', H.Register(scCtrl or scAlt));
+    AssertEquals(0, H.ShortCut);
+    H.Unregister;   // nothing to unregister: no harm
+  finally
+    H.Free;
+  end;
+end;
+
+procedure TPlatformTest.HotKeyRegistersAndUnregisters;
+var
+  H: TGlobalHotKey;
+begin
+  H := TGlobalHotKey.Create(nil);
+  try
+    if not H.Supported then
+      Ignore('no global hot keys on this platform');
+    AssertTrue('Ctrl+Alt+Shift+F24 is free', H.Register(TestHotKey));
+    AssertEquals('the key held', TestHotKey, H.ShortCut);
+    H.Unregister;
+    AssertEquals('none held', 0, H.ShortCut);
+  finally
+    H.Free;
+  end;
+end;
+
+{ Register lets go of the key held before: the same key registers again (Windows refuses a key
+  a window of this thread holds already), a refused key leaves none held, and another instance
+  can take the key then. Freeing lets go of it too. }
+procedure TPlatformTest.RegisteringAgainReplacesTheKey;
+var
+  A, B: TGlobalHotKey;
+begin
+  A := TGlobalHotKey.Create(nil);
+  B := TGlobalHotKey.Create(nil);
+  try
+    if not A.Supported then
+      Ignore('no global hot keys on this platform');
+    AssertTrue(A.Register(TestHotKey));
+    AssertTrue('the old key was let go of first', A.Register(TestHotKey));
+    AssertFalse('a refused key', A.Register(0));
+    AssertEquals('leaves none held', 0, A.ShortCut);
+    AssertTrue('the key is free for another', B.Register(TestHotKey));
+    B.Unregister;
+    AssertTrue(A.Register(TestHotKey));
+    FreeAndNil(A);
+    AssertTrue('freed, it let go of the key', B.Register(TestHotKey));
+    B.Unregister;
+  finally
+    A.Free;
+    B.Free;
+  end;
+end;
+
+procedure TPlatformTest.TakenKeyIsRefused;
+var
+  A, B: TGlobalHotKey;
+begin
+  A := TGlobalHotKey.Create(nil);
+  B := TGlobalHotKey.Create(nil);
+  try
+    if not A.Supported then
+      Ignore('no global hot keys on this platform');
+    AssertTrue(A.Register(TestHotKey));
+    try
+      AssertFalse('another holds it', B.Register(TestHotKey));
+      AssertEquals(0, B.ShortCut);
+    finally
+      A.Unregister;
+    end;
+  finally
+    A.Free;
+    B.Free;
+  end;
 end;
 
 initialization

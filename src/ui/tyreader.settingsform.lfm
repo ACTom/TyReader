@@ -882,6 +882,53 @@ object SettingsForm: TSettingsForm
         TabOrder = 2
         OnChange = ControlChanged
       end
+      object ShowTrayCheck: TTyCheckBox
+        Left = 84
+        Top = 136
+        Width = 240
+        Height = 28
+        Caption = '显示托盘图标'
+        TabOrder = 3
+        OnChange = ControlChanged
+      end
+      object CloseToTrayCheck: TTyCheckBox
+        Left = 84
+        Top = 176
+        Width = 240
+        Height = 28
+        Caption = '关闭时最小化到托盘'
+        TabOrder = 4
+        OnChange = ControlChanged
+      end
+      object BossKeyCheck: TTyCheckBox
+        Left = 84
+        Top = 216
+        Width = 96
+        Height = 28
+        Caption = '老板键'
+        TabOrder = 5
+        OnChange = ControlChanged
+      end
+      object BossKeyEdit: TTyHotKey
+        Left = 188
+        Top = 216
+        Width = 160
+        Height = 28
+        TabOrder = 6
+        Modifiers = [hkCtrl]
+        OnChange = BossKeyEditChange
+      end
+      object BossKeyHelp: TTyLabel
+        Left = 84
+        Top = 252
+        Width = 412
+        Height = 40
+        AutoSize = False
+        Caption = '老板键在任何程序里都能隐藏或恢复窗口，要带 Ctrl、Alt 或 Win 键。'
+        WordWrap = True
+        ShowAccelChar = False
+        StyleOverride = 'color: var(--muted);'
+      end
     end
   end
   object DefaultsButton: TTyButton

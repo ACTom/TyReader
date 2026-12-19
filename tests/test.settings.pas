@@ -46,6 +46,9 @@ type
     procedure SchemeColorsArePinned;
     procedure HanConversionRoundTripsAndFallsBack;
     procedure SpeechFieldsRoundTripAndClamp;
+    procedure TrayAndBossKeyFieldsRoundTrip;
+    procedure BossKeyIsStoredAsText;
+    procedure BossKeyNeedsCtrlAltOrMeta;
     procedure RecoversFromBakWhenTargetMissing;
     procedure RecoversFromCompleteTmpWhenTargetMissing;
     procedure IgnoresBrokenTmpWhenTargetMissing;
@@ -742,6 +745,87 @@ begin
   AssertEquals('wrong type: default voice', '', T.SpeechVoice);
   AssertEquals('wrong type: normal rate', 0, T.SpeechRate);
   AssertEquals('wrong type: full volume', 100, T.SpeechVolume);
+end;
+
+procedure TSettingsTest.TrayAndBossKeyFieldsRoundTrip;
+const
+  CtrlQ = scCtrl or (VK_A + 16);
+  CtrlAltB = scCtrl or scAlt or (VK_A + 1);
+begin
+  S := DefaultSettings;
+  AssertFalse('no tray icon by default', S.ShowTrayIcon);
+  AssertFalse('closing exits by default', S.CloseToTray);
+  AssertFalse('no boss key by default', S.BossKeyEnabled);
+  AssertEquals('Ctrl+Q', ShortcutToText(S.BossKey));
+  AssertEquals(CtrlQ, S.BossKey);
+  S.ShowTrayIcon := True;
+  S.CloseToTray := True;
+  S.BossKeyEnabled := True;
+  S.BossKey := CtrlAltB;
+  SaveSettings(FFile, S);
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertTrue(T.ShowTrayIcon);
+  AssertTrue(T.CloseToTray);
+  AssertTrue(T.BossKeyEnabled);
+  AssertEquals(CtrlAltB, T.BossKey);
+  S.ShowTrayIcon := False;
+  S.CloseToTray := False;
+  S.BossKeyEnabled := False;
+  SaveSettings(FFile, S);
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertFalse(T.ShowTrayIcon);
+  AssertFalse(T.CloseToTray);
+  AssertFalse(T.BossKeyEnabled);
+  WriteFixture('{"showTrayIcon": "yes", "closeToTray": 1, "bossKeyEnabled": null}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertFalse('wrong type: off', T.ShowTrayIcon);
+  AssertFalse(T.CloseToTray);
+  AssertFalse(T.BossKeyEnabled);
+end;
+
+procedure TSettingsTest.BossKeyIsStoredAsText;
+begin
+  S := DefaultSettings;
+  S.BossKey := scCtrl or scShift or (VK_F1 + 11);
+  SaveSettings(FFile, S);
+  AssertTrue('the file has the key', Pos('"bossKey"', string(ReadBack(FFile))) > 0);
+  AssertTrue('by its name', Pos('"Ctrl+Shift+F12"', string(ReadBack(FFile))) > 0);
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals(scCtrl or scShift or (VK_F1 + 11), T.BossKey);
+  WriteFixture('{"bossKey": "alt+meta+h"}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('read as the shortcuts are', 'Alt+Meta+H', ShortcutToText(T.BossKey));
+  WriteFixture('{"bossKey": "Ctrl+Nonsense"}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('unknown: the default', 'Ctrl+Q', ShortcutToText(T.BossKey));
+  WriteFixture('{"bossKey": 81}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('wrong type: the default', 'Ctrl+Q', ShortcutToText(T.BossKey));
+end;
+
+{ A key that works in every program must not be one that types: it needs Ctrl, Alt or Meta
+  (the Windows key). One without, read from the file, is the default. }
+procedure TSettingsTest.BossKeyNeedsCtrlAltOrMeta;
+begin
+  AssertTrue(BossKeyAllowed(scCtrl or (VK_A + 16)));
+  AssertTrue(BossKeyAllowed(scAlt or (VK_A + 1)));
+  AssertTrue(BossKeyAllowed(scMeta or (VK_A + 7)));
+  AssertTrue(BossKeyAllowed(scCtrl or scShift or VK_SPACE));
+  AssertTrue(BossKeyAllowed(scAlt or (VK_F1 + 11)));
+  AssertFalse('a letter alone', BossKeyAllowed(VK_A + 16));
+  AssertFalse('Shift and a letter', BossKeyAllowed(scShift or (VK_A + 16)));
+  AssertFalse('a function key alone', BossKeyAllowed(VK_F1 + 11));
+  AssertFalse('Shift and a function key', BossKeyAllowed(scShift or (VK_F1 + 11)));
+  AssertFalse('Space alone', BossKeyAllowed(VK_SPACE));
+  AssertFalse('no key', BossKeyAllowed(0));
+  AssertFalse('modifiers without a key', BossKeyAllowed(scCtrl or scAlt));
+  AssertFalse('a key the file cannot name', BossKeyAllowed(scCtrl or $BA));
+  WriteFixture('{"bossKey": "Q"}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('a letter alone: the default', 'Ctrl+Q', ShortcutToText(T.BossKey));
+  WriteFixture('{"bossKey": "Shift+F5"}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('Shift alone: the default', 'Ctrl+Q', ShortcutToText(T.BossKey));
 end;
 
 initialization
