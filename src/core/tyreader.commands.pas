@@ -39,6 +39,7 @@ type
     cmExit, cmCopyPage, cmNextLine, cmPrevLine, cmNextPage, cmPrevPage, cmNextParagraph,
     cmGotoStart, cmGotoEnd);
   TShortcuts = array of Word;           // TShortCut values
+  TShortcutMap = array[TCommand] of TShortcuts;
 
 const
   ReadingCommands = [cmCopyPage .. cmGotoEnd];   // act only while the page has the focus
@@ -53,6 +54,13 @@ function ShortcutToText(AShortcut: Word): string;
 function TextToShortcut(const AText: string; out AShortcut: Word): Boolean;
 function FindShortcutOwner(const AMap: array of TShortcuts; AShortcut: Word;
   out ACommand: TCommand): Boolean;
+{ The same keys in the same order. }
+function SameShortcuts(const A, B: TShortcuts): Boolean;
+{ AMap as it takes effect: every key on one command only, the first in TCommand order that
+  lists it; a 0, and a key a command lists again, are left out. A settings file edited by
+  hand can give a key to two commands. Each command's keys keep their order; AMap is not
+  changed. }
+function EffectiveShortcuts(const AMap: TShortcutMap): TShortcutMap;
 
 implementation
 
@@ -277,6 +285,61 @@ begin
         ACommand := TCommand(I - Low(AMap));
         Exit(True);
       end;
+end;
+
+function SameShortcuts(const A, B: TShortcuts): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  if Result then
+    for I := 0 to High(A) do
+      if A[I] <> B[I] then
+        Exit(False);
+end;
+
+function EffectiveShortcuts(const AMap: TShortcutMap): TShortcutMap;
+var
+  Map: TShortcutMap;   // built apart from Result, which may be where AMap is
+  C: TCommand;
+  Taken: TShortcuts;   // the keys given out so far, Count of them
+  Count, I, N: Integer;
+  Key: Word;
+
+  function IsTaken(AKey: Word): Boolean;
+  var
+    J: Integer;
+  begin
+    Result := False;
+    for J := 0 to Count - 1 do
+      if Taken[J] = AKey then
+        Exit(True);
+  end;
+
+begin
+  Map := Default(TShortcutMap);
+  Taken := nil;
+  Count := 0;
+  for C := Low(TCommand) to High(TCommand) do
+  begin
+    // a new array of its own: the caller may change it without touching AMap
+    SetLength(Map[C], Length(AMap[C]));
+    N := 0;
+    for I := 0 to High(AMap[C]) do
+    begin
+      Key := AMap[C][I];
+      if (Key = 0) or IsTaken(Key) then
+        Continue;
+      if Count = Length(Taken) then
+        SetLength(Taken, Count * 2 + 8);
+      Taken[Count] := Key;
+      Inc(Count);
+      Map[C][N] := Key;
+      Inc(N);
+    end;
+    SetLength(Map[C], N);
+  end;
+  Result := Map;
 end;
 
 end.

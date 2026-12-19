@@ -18,6 +18,8 @@ type
     procedure DefaultsHaveNoConflicts;
     procedure DefaultsArePinned;
     procedure FindShortcutOwnerFindsIt;
+    procedure SameShortcutsComparesInOrder;
+    procedure EffectiveShortcutsGiveAKeyOneCommand;
   end;
 
 implementation
@@ -191,6 +193,63 @@ begin
   SetLength(Map[cmNextPage], 0);
   AssertTrue(TextToShortcut('Space', V));
   AssertFalse(FindShortcutOwner(Map, V, Owner));
+end;
+
+procedure TCommandsTest.SameShortcutsComparesInOrder;
+begin
+  AssertTrue(SameShortcuts([1, 2], [1, 2]));
+  AssertFalse('order counts', SameShortcuts([1, 2], [2, 1]));
+  AssertFalse(SameShortcuts([1, 2], [1]));
+  AssertTrue(SameShortcuts(nil, nil));
+end;
+
+{ AKeys as the settings file writes them, ',' between. }
+function KeysText(const AKeys: TShortcuts): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(AKeys) do
+  begin
+    if I > 0 then
+      Result := Result + ',';
+    Result := Result + ShortcutToText(AKeys[I]);
+  end;
+end;
+
+{ What TMainForm.ApplyShortcuts and the shortcuts page both show: a settings file edited by
+  hand may give a key to two commands, list it twice or hold a 0. }
+procedure TCommandsTest.EffectiveShortcutsGiveAKeyOneCommand;
+var
+  Map, Got: TShortcutMap;
+  C: TCommand;
+  CtrlB, CtrlF, CtrlO: Word;
+begin
+  for C := Low(TCommand) to High(TCommand) do
+    Map[C] := DefaultShortcuts(C);
+  Got := EffectiveShortcuts(Map);
+  for C := Low(TCommand) to High(TCommand) do
+    AssertTrue('the defaults as they are: ' + CommandKey(C), SameShortcuts(Map[C], Got[C]));
+  AssertTrue(TextToShortcut('Ctrl+B', CtrlB));
+  AssertTrue(TextToShortcut('Ctrl+F', CtrlF));
+  AssertTrue(TextToShortcut('Ctrl+O', CtrlO));
+  Map[cmFind] := [CtrlF, CtrlB, 0, CtrlF];   // the bookmark command, earlier, has Ctrl+B
+  Map[cmCopyPage] := [CtrlO];                // open's
+  Got := EffectiveShortcuts(Map);
+  AssertEquals('the first command in order keeps a key; no 0, no key twice', 'Ctrl+F',
+    KeysText(Got[cmFind]));
+  AssertEquals('Ctrl+B', KeysText(Got[cmAddBookmark]));
+  AssertEquals('Ctrl+O', KeysText(Got[cmOpen]));
+  AssertEquals('nothing left', '', KeysText(Got[cmCopyPage]));
+  AssertEquals('the map given is left alone', 'Ctrl+F,Ctrl+B,,Ctrl+F', KeysText(Map[cmFind]));
+  Map[cmOpen] := [CtrlB, CtrlO];
+  Got := EffectiveShortcuts(Map);
+  AssertEquals('order of the commands, not of the keys', 'Ctrl+B,Ctrl+O', KeysText(Got[cmOpen]));
+  AssertEquals('', KeysText(Got[cmAddBookmark]));
+  Map := EffectiveShortcuts(Map);
+  AssertEquals('into the map given', 'Ctrl+B,Ctrl+O', KeysText(Map[cmOpen]));
+  AssertEquals('Ctrl+F', KeysText(Map[cmFind]));
+  AssertEquals('', KeysText(Map[cmCopyPage]));
 end;
 
 initialization

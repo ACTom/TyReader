@@ -19,7 +19,7 @@ const
   MaxListedHits = 1000;   // rows of the search results list; the rest are reached with "next"
 
 type
-  TConfirmEvent = function(const AText: string): Boolean of object;
+  // TConfirmEvent is the settings dialog's (tyreader.settingsform), which asks too
   TQueryEvent = function: Boolean of object;
   TCopyTextEvent = procedure(const AText: string) of object;
   { The bars that come over the page in full screen when the pointer reaches an edge. }
@@ -227,7 +227,7 @@ type
     FRecentRefreshes: Integer;
     { The shortcuts in effect: the settings' lists with every key on one command only
       (ApplyShortcuts). The reading commands' keys are only here, for ViewKeyDown. }
-    FKeys: array[TCommand] of TShortcuts;
+    FKeys: TShortcutMap;
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -363,8 +363,9 @@ type
     property Settings: TReaderSettings read FSettings;
     property View: TTyReaderView read FView;
     property Session: TReaderSession read FSession;
-    { Asked before a book is removed from the recent list; nil asks with a dialog. Tests set
-      it so that no dialog shows. }
+    { Asked before a book is removed from the recent list, and by the settings dialog before a
+      key moves from one command to another; nil asks with a dialog. Tests set it so that no
+      dialog shows. }
     property OnConfirm: TConfirmEvent read FOnConfirm write FOnConfirm;
     { How many times the recent list was rebuilt. }
     property RecentRefreshes: Integer read FRecentRefreshes;
@@ -1971,6 +1972,7 @@ begin
   Result.LoadFrom(FSettings);
   Result.OnSettingsChanged := @SettingsDialogChanged;
   Result.OnSaveSettings := @SettingsDialogSave;
+  Result.OnConfirm := @Confirm;   // the shortcuts page asks as the main form does
 end;
 
 { Every change in the dialog is applied as it is made; the file is written when the dialog
@@ -2125,45 +2127,19 @@ begin
   end;
 end;
 
-{ Every key goes to one command: the first, in TCommand order, that lists it. A settings file
-  edited by hand can give a key to two commands, or list it twice for one; the shortcuts page
-  does not let that happen. }
+{ Every key goes to one command: the first, in TCommand order, that lists it
+  (EffectiveShortcuts). A settings file edited by hand can give a key to two commands, or list
+  it twice for one; the shortcuts page shows the keys the same way and does not let that
+  happen. }
 procedure TMainForm.ApplyShortcuts;
 var
   C: TCommand;
-  Taken: TShortcuts;   // the keys given out so far, Count of them
-  Count, I: Integer;
-  Key: Word;
+  I: Integer;
   Act: TAction;
-
-  function IsTaken(AKey: Word): Boolean;
-  var
-    J: Integer;
-  begin
-    Result := False;
-    for J := 0 to Count - 1 do
-      if Taken[J] = AKey then
-        Exit(True);
-  end;
-
 begin
-  Taken := nil;
-  Count := 0;
+  FKeys := EffectiveShortcuts(FSettings.Shortcuts);
   for C := Low(TCommand) to High(TCommand) do
   begin
-    FKeys[C] := nil;
-    for I := 0 to High(FSettings.Shortcuts[C]) do
-    begin
-      Key := FSettings.Shortcuts[C][I];
-      if (Key = 0) or IsTaken(Key) then
-        Continue;
-      if Count = Length(Taken) then
-        SetLength(Taken, Count * 2 + 8);
-      Taken[Count] := Key;
-      Inc(Count);
-      SetLength(FKeys[C], Length(FKeys[C]) + 1);
-      FKeys[C][High(FKeys[C])] := Key;
-    end;
     // a key the focused control leaves in its KeyDown goes to the action that has it, before
     // the control can type it: on an action, a reading command's Space would never reach the
     // find box

@@ -125,6 +125,11 @@ resourcestring
   rsAutoTurnPage = '按页';
   rsAutoTurnScroll = '平滑滚动';
   rsScrollSpeed = '%d 像素/秒';
+  rsShortcutTaken = '%s 已经用于“%s”。改给现在这个命令吗？';   // the key, the command that has it
+  // one character alone would be a Char constant, which a resourcestring cannot be
+  rsShortcutNone = '—' + '';
+  rsShortcutSeparator = '、' + '';   // between a command's keys in the list
+  rsShortcutHelp = '在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。';
 
 { The command's name: rsCmdOpen ... rsCmdGotoEnd. }
 function CommandName(ACommand: TCommand): string;

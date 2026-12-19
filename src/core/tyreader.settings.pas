@@ -35,7 +35,7 @@ type
     AutoLineSeconds: Integer; // 1..60
     AutoPageSeconds: Integer; // 5..600
     AutoScrollSpeed: Integer; // logical px per second, 1..60
-    Shortcuts: array[TCommand] of TShortcuts;
+    Shortcuts: TShortcutMap;
     RestoreLastBook: Boolean;
     WindowLeft, WindowTop, WindowWidth, WindowHeight: Integer;  // 0 = let the form decide
     WindowMaximized: Boolean;
@@ -99,17 +99,6 @@ begin
   for I := 2 to 7 do
     if not (Result[I] in ['0'..'9', 'A'..'F']) then
       Exit(ADefault);
-end;
-
-function SameShortcuts(const A, B: TShortcuts): Boolean;
-var
-  I: Integer;
-begin
-  Result := Length(A) = Length(B);
-  if Result then
-    for I := 0 to High(A) do
-      if A[I] <> B[I] then
-        Exit(False);
 end;
 
 procedure LoadShortcuts(AObj: TJSONObject; var ASettings: TReaderSettings);

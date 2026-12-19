@@ -9,11 +9,14 @@ uses
   tyControls.Types, tyControls.Form, tyControls.PageControl, tyControls.TabSheet,
   tyControls.TyLabel, tyControls.SpinEdit, tyControls.ComboBox, tyControls.CheckBox,
   tyControls.Button, tyControls.ColorButton, tyControls.Panel, tyControls.TrackBar,
+  tyControls.ListView, tyControls.ListBox, tyControls.HotKey,
   tyControls.Dialogs.Font, tyControls.Dialogs.FileDialog,
-  tyreader.settings;
+  tyreader.settings, tyreader.commands;
 
 type
   TSettingsChangedEvent = procedure(Sender: TObject; const ASettings: TReaderSettings) of object;
+  { A yes-or-no question; True is yes. The main form's and the settings dialog's. }
+  TConfirmEvent = function(const AText: string): Boolean of object;
 
   { The preferences, applied as they are changed: every edit reports the whole record
     through OnSettingsChanged. There is nothing to confirm or cancel. Writing them down is
@@ -87,6 +90,14 @@ type
     AutoSpeedTrack: TTyTrackBar;
     AutoSpeedValue: TTyLabel;
     ShortcutsPage: TTyTabSheet;
+    ShortcutList: TTyListView;
+    ShortcutKeys: TTyListBox;
+    HotKeyEdit: TTyHotKey;
+    AddKeyButton: TTyButton;
+    RemoveKeyButton: TTyButton;
+    ResetCommandButton: TTyButton;
+    ResetAllKeysButton: TTyButton;
+    ShortcutHelp: TTyLabel;
     GeneralPage: TTyTabSheet;
     ThemeLabel: TTyLabel;
     ThemeCombo: TTyComboBox;
@@ -107,13 +118,24 @@ type
     procedure ImageClearButtonClick(Sender: TObject);
     procedure DefaultsButtonClick(Sender: TObject);
     procedure SaveTimerTimer(Sender: TObject);
+    procedure ShortcutListSelectItem(Sender: TObject; AIndex: Integer; ASelected: Boolean);
+    procedure ShortcutKeysSelectionChange(Sender: TObject; AUser: Boolean);
+    procedure HotKeyEditChange(Sender: TObject);
+    procedure AddKeyButtonClick(Sender: TObject);
+    procedure RemoveKeyButtonClick(Sender: TObject);
+    procedure ResetCommandButtonClick(Sender: TObject);
+    procedure ResetAllKeysButtonClick(Sender: TObject);
   private
     FBase: TReaderSettings;      // what LoadFrom was given; the controls are laid over it
     FFontName: string;
     FPicture: string;            // the background picture; '' none
+    { The shortcuts page's keys: each key on one command at most (EffectiveShortcuts), as the
+      main form puts them in effect. ShortcutList's row N is TCommand(N). }
+    FKeys: TShortcutMap;
     FLoading: Boolean;
     FOnSettingsChanged: TSettingsChangedEvent;
     FOnSaveSettings: TNotifyEvent;
+    FOnConfirm: TConfirmEvent;
     procedure ShowFontName;
     procedure ShowPicture;
     { What follows other controls: the custom colour controls are for 'custom' only, the
@@ -123,6 +145,21 @@ type
     { The controls' values in the fields CopyEditedFields copies; the others are empty. }
     function ControlValues: TReaderSettings;
     procedure Changed;
+    function Confirm(const AText: string): Boolean;
+    { The command of ShortcutList's selected row; False when none is selected. }
+    function SelectedCommand(out ACommand: TCommand): Boolean;
+    { The list's key column from FKeys, then the selected command's keys (ShowCommandKeys). }
+    procedure ShowShortcuts(AKeyRow: Integer);
+    { ShortcutKeys: the selected command's keys, one a row, row AKeyRow selected (the last one
+      when there are fewer; -1 none); then the buttons. }
+    procedure ShowCommandKeys(AKeyRow: Integer);
+    { The page's buttons enabled for what they would do now. }
+    procedure UpdateKeyButtons;
+    { AKey free for ACommand: True when no other command has it, or the one that has it gave
+      it up -- asked first, as every key given to a command is. }
+    function FreeKeyFor(ACommand: TCommand; AKey: Word): Boolean;
+    { FKeys changed: shown with row AKeyRow of ShortcutKeys selected, and reported. }
+    procedure KeysChanged(AKeyRow: Integer);
   public
     procedure LoadFrom(const ASettings: TReaderSettings);   // fills the controls; fires nothing
     function Current: TReaderSettings;                      // what the controls say now
@@ -134,6 +171,9 @@ type
     { The settings reported so far are to be written: 500 ms after the last change, or when
       the dialog closes with a change not yet written. }
     property OnSaveSettings: TNotifyEvent read FOnSaveSettings write FOnSaveSettings;
+    { Asked before a key another command has is given to the selected one; nil asks with a
+      dialog. The main form passes its own; tests set it so that no dialog shows. }
+    property OnConfirm: TConfirmEvent read FOnConfirm write FOnConfirm;
   end;
 
 { The one list of the fields the dialog edits: copies them from ASrc into ADest and leaves
@@ -144,7 +184,7 @@ procedure CopyEditedFields(var ADest: TReaderSettings; const ASrc: TReaderSettin
 implementation
 
 uses
-  tyControls.BuiltinThemes,
+  Dialogs, tyControls.BuiltinThemes, tyControls.Dialogs,
   tyreader.strings;
 
 {$R *.lfm}
@@ -188,7 +228,7 @@ begin
   ADest.AutoLineSeconds := ASrc.AutoLineSeconds;
   ADest.AutoPageSeconds := ASrc.AutoPageSeconds;
   ADest.AutoScrollSpeed := ASrc.AutoScrollSpeed;
-  // Shortcuts: not yet; they join this list with the shortcuts page
+  ADest.Shortcuts := ASrc.Shortcuts;
   ADest.RestoreLastBook := ASrc.RestoreLastBook;
 end;
 
@@ -224,14 +264,92 @@ begin
   Result := TTyColor($FF000000 or Cardinal(StrToIntDef('$' + Copy(AHex, 2, 6), 0)));
 end;
 
+{ A command's keys as the list shows them: as the key field shows each, rsShortcutSeparator
+  between; rsShortcutNone when there are none. }
+function KeysText(const AKeys: TShortcuts): string;
+var
+  I: Integer;
+begin
+  if Length(AKeys) = 0 then
+    Exit(rsShortcutNone);
+  Result := '';
+  for I := 0 to High(AKeys) do
+  begin
+    if I > 0 then
+      Result := Result + rsShortcutSeparator;
+    Result := Result + TTyHotKey.ShortCutText(AKeys[I]);
+  end;
+end;
+
+function KeyIndex(const AKeys: TShortcuts; AKey: Word): Integer;
+begin
+  for Result := 0 to High(AKeys) do
+    if AKeys[Result] = AKey then
+      Exit;
+  Result := -1;
+end;
+
+{ New arrays, so that a list shared with a record handed out (OnSettingsChanged, Current)
+  is never written to. }
+function WithKey(const AKeys: TShortcuts; AKey: Word): TShortcuts;
+begin
+  Result := Copy(AKeys);
+  SetLength(Result, Length(Result) + 1);
+  Result[High(Result)] := AKey;
+end;
+
+function WithoutKey(const AKeys: TShortcuts; AKey: Word): TShortcuts;
+var
+  I, N: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(AKeys));
+  N := 0;
+  for I := 0 to High(AKeys) do
+    if AKeys[I] <> AKey then
+    begin
+      Result[N] := AKeys[I];
+      Inc(N);
+    end;
+  SetLength(Result, N);
+end;
+
+{ A key the page gives a command: one the settings file can write down (ShortcutToText names
+  it; another would be gone after a restart), and not Esc, Enter, Tab or Backspace alone,
+  which the dialog and the key field keep for themselves (rsShortcutHelp says so). }
+function KeyAllowed(AKey: Word): Boolean;
+begin
+  case AKey of
+    0, VK_ESCAPE, VK_RETURN, VK_TAB, VK_BACK:
+      Result := False;
+  else
+    Result := ShortcutToText(AKey) <> '';
+  end;
+end;
+
 { TSettingsForm }
 
 procedure TSettingsForm.FormCreate(Sender: TObject);
 var
   ThemeName: string;
+  C: TCommand;
+  Item: TTyListItem;
 begin
   for ThemeName in TyBuiltinThemeNames do
     ThemeCombo.Items.Add(ThemeName);
+  ShortcutList.BeginUpdate;
+  try
+    for C := Low(TCommand) to High(TCommand) do
+    begin
+      Item := ShortcutList.Items.Add;
+      Item.Caption := CommandName(C);
+      Item.SubItems.Add('');   // the keys: ShowShortcuts
+    end;
+  finally
+    ShortcutList.EndUpdate;
+  end;
+  ShortcutList.ItemIndex := 0;
+  ShortcutHelp.Caption := rsShortcutHelp;
   SchemeCombo.Items.Add(rsSchemeTheme);
   SchemeCombo.Items.Add(rsSchemePaper);
   SchemeCombo.Items.Add(rsSchemeGreen);
@@ -297,6 +415,8 @@ begin
     else
       ModeCombo.ItemIndex := 0;
     RestoreCheck.Checked := ASettings.RestoreLastBook;
+    FKeys := EffectiveShortcuts(ASettings.Shortcuts);
+    ShowShortcuts(0);
     UpdateDependents;
   finally
     FLoading := False;
@@ -336,6 +456,7 @@ begin
   Result.AutoLineSeconds := AutoLineEdit.Value;
   Result.AutoPageSeconds := AutoPageEdit.Value;
   Result.AutoScrollSpeed := AutoSpeedTrack.Position;
+  Result.Shortcuts := FKeys;
   Result.RestoreLastBook := RestoreCheck.Checked;
 end;
 
@@ -500,6 +621,194 @@ begin
   SaveTimer.Enabled := False;
   if Assigned(FOnSaveSettings) then
     FOnSaveSettings(Self);
+end;
+
+{ --- the shortcuts page --- }
+
+function TSettingsForm.Confirm(const AText: string): Boolean;
+begin
+  if Assigned(FOnConfirm) then
+    Result := FOnConfirm(AText)
+  else
+    // "No" is the default: a stray Enter must not take a key from another command
+    Result := TyMessageDlg(AText, mtConfirmation, [mbYes, mbNo], 0, mbNo) = mrYes;
+end;
+
+function TSettingsForm.SelectedCommand(out ACommand: TCommand): Boolean;
+var
+  Row: Integer;
+begin
+  Row := ShortcutList.ItemIndex;
+  Result := (Row >= Ord(Low(TCommand))) and (Row <= Ord(High(TCommand)));
+  if Result then
+    ACommand := TCommand(Row)
+  else
+    ACommand := Low(TCommand);
+end;
+
+procedure TSettingsForm.ShowShortcuts(AKeyRow: Integer);
+var
+  C: TCommand;
+begin
+  ShortcutList.BeginUpdate;
+  try
+    for C := Low(TCommand) to High(TCommand) do
+      ShortcutList.Items[Ord(C)].SubItems[0] := KeysText(FKeys[C]);
+  finally
+    ShortcutList.EndUpdate;
+  end;
+  ShowCommandKeys(AKeyRow);
+end;
+
+procedure TSettingsForm.ShowCommandKeys(AKeyRow: Integer);
+var
+  C: TCommand;
+  I: Integer;
+begin
+  ShortcutKeys.Items.BeginUpdate;
+  try
+    ShortcutKeys.Items.Clear;
+    if SelectedCommand(C) then
+      for I := 0 to High(FKeys[C]) do
+        ShortcutKeys.Items.Add(TTyHotKey.ShortCutText(FKeys[C][I]));
+  finally
+    ShortcutKeys.Items.EndUpdate;
+  end;
+  if AKeyRow >= ShortcutKeys.Count then
+    AKeyRow := ShortcutKeys.Count - 1;
+  ShortcutKeys.ItemIndex := AKeyRow;
+  UpdateKeyButtons;
+end;
+
+procedure TSettingsForm.UpdateKeyButtons;
+var
+  C, D: TCommand;
+  Selected, AllDefault: Boolean;
+begin
+  Selected := SelectedCommand(C);
+  AddKeyButton.Enabled := Selected and KeyAllowed(HotKeyEdit.HotKey) and
+    (KeyIndex(FKeys[C], HotKeyEdit.HotKey) < 0);
+  RemoveKeyButton.Enabled := Selected and (ShortcutKeys.ItemIndex >= 0);
+  ResetCommandButton.Enabled := Selected and not SameShortcuts(FKeys[C], DefaultShortcuts(C));
+  AllDefault := True;
+  for D := Low(TCommand) to High(TCommand) do
+    if not SameShortcuts(FKeys[D], DefaultShortcuts(D)) then
+      AllDefault := False;
+  ResetAllKeysButton.Enabled := not AllDefault;
+end;
+
+function TSettingsForm.FreeKeyFor(ACommand: TCommand; AKey: Word): Boolean;
+var
+  Holder: TCommand;   // the command that has AKey
+begin
+  Result := True;
+  if not FindShortcutOwner(FKeys, AKey, Holder) or (Holder = ACommand) then
+    Exit;
+  Result := Confirm(Format(rsShortcutTaken, [TTyHotKey.ShortCutText(AKey),
+    CommandName(Holder)]));
+  if Result then
+    FKeys[Holder] := WithoutKey(FKeys[Holder], AKey);
+end;
+
+procedure TSettingsForm.KeysChanged(AKeyRow: Integer);
+begin
+  ShowShortcuts(AKeyRow);
+  Changed;
+end;
+
+{ Fires for the row let go of and the one chosen; either way the keys shown follow. }
+procedure TSettingsForm.ShortcutListSelectItem(Sender: TObject; AIndex: Integer;
+  ASelected: Boolean);
+begin
+  if csLoading in ComponentState then
+    Exit;
+  ShowCommandKeys(0);
+end;
+
+procedure TSettingsForm.ShortcutKeysSelectionChange(Sender: TObject; AUser: Boolean);
+begin
+  if csLoading in ComponentState then
+    Exit;
+  UpdateKeyButtons;
+end;
+
+{ A key recorded is no change yet: AddKeyButton gives it to the command. }
+procedure TSettingsForm.HotKeyEditChange(Sender: TObject);
+begin
+  if csLoading in ComponentState then
+    Exit;
+  UpdateKeyButtons;
+end;
+
+{ The recorded key to the selected command, after the ones it has. Nothing when the command
+  has it already; a key another command has is asked about (FreeKeyFor). }
+procedure TSettingsForm.AddKeyButtonClick(Sender: TObject);
+var
+  C: TCommand;
+  Key: Word;
+begin
+  Key := HotKeyEdit.HotKey;
+  if not SelectedCommand(C) or not KeyAllowed(Key) or (KeyIndex(FKeys[C], Key) >= 0) then
+    Exit;
+  if not FreeKeyFor(C, Key) then
+    Exit;
+  FKeys[C] := WithKey(FKeys[C], Key);
+  KeysChanged(High(FKeys[C]));
+end;
+
+{ The key selected in ShortcutKeys off the selected command; the next one takes its row. }
+procedure TSettingsForm.RemoveKeyButtonClick(Sender: TObject);
+var
+  C: TCommand;
+  Row: Integer;
+begin
+  Row := ShortcutKeys.ItemIndex;
+  if not SelectedCommand(C) or (Row < 0) or (Row > High(FKeys[C])) then
+    Exit;
+  FKeys[C] := WithoutKey(FKeys[C], FKeys[C][Row]);
+  KeysChanged(Row);
+end;
+
+{ The selected command's default keys, and no others. A default key another command has now
+  is given back only if the user says so, as any key added. }
+procedure TSettingsForm.ResetCommandButtonClick(Sender: TObject);
+var
+  C: TCommand;
+  Defaults, Keys: TShortcuts;
+  I: Integer;
+begin
+  if not SelectedCommand(C) then
+    Exit;
+  Defaults := DefaultShortcuts(C);
+  Keys := nil;
+  for I := 0 to High(Defaults) do
+    if FreeKeyFor(C, Defaults[I]) then
+      Keys := WithKey(Keys, Defaults[I]);
+  // a key taken back from another command makes Keys differ: same means nothing moved
+  if SameShortcuts(Keys, FKeys[C]) then
+    Exit;
+  FKeys[C] := Keys;
+  KeysChanged(0);
+end;
+
+{ Every command's default keys; they share none, so nothing is asked. }
+procedure TSettingsForm.ResetAllKeysButtonClick(Sender: TObject);
+var
+  C: TCommand;
+  Defaults: TShortcutMap;
+  Same: Boolean;
+begin
+  Same := True;
+  for C := Low(TCommand) to High(TCommand) do
+  begin
+    Defaults[C] := DefaultShortcuts(C);
+    if not SameShortcuts(Defaults[C], FKeys[C]) then
+      Same := False;
+  end;
+  if Same then
+    Exit;
+  FKeys := EffectiveShortcuts(Defaults);
+  KeysChanged(0);
 end;
 
 end.

@@ -10,6 +10,7 @@ uses
   tyControls.TyLabel, tyControls.Button, tyControls.SpinEdit, tyControls.Edit,
   tyControls.ComboBox, tyControls.CheckBox, tyControls.TabStrip, tyControls.TabSheet,
   tyControls.PageControl, tyControls.Panel, tyControls.TrackBar, tyControls.ColorButton,
+  tyControls.ListView, tyControls.ListBox, tyControls.HotKey, tyControls.ScrollBar,
   tyreader.paths, tyreader.jsonfile, tyreader.commands, tyreader.settings, tyreader.strings,
   tyreader.mainform, tyreader.settingsform, test.view, test.support;
 
@@ -20,8 +21,12 @@ type
     FEvents: Integer;
     FSaves: Integer;
     FLast: TReaderSettings;
+    FConfirms: Integer;     // questions asked through OnConfirm
+    FAsked: string;         // the last one
+    FAnswer: Boolean;       // what they get
     procedure SettingsChanged(Sender: TObject; const ASettings: TReaderSettings);
     procedure SaveAsked(Sender: TObject);
+    function ConfirmAsked(const AText: string): Boolean;
     { Every control set, from code, to a value other than DefaultSettings'. }
     procedure ChangeEveryControl;
     { A new folder under the temp folder, for a main form's data; the caller deletes it. }
@@ -51,6 +56,14 @@ type
     procedure EditedFieldListIsComplete;
     procedure SavesAreDebounced;
     procedure ClosingCommitsATypedNumber;
+    procedure ListShowsEveryCommand;
+    procedure ListShowsTheKeysInEffect;
+    procedure AddAKey;
+    procedure KeysThatCannotBeAdded;
+    procedure TakenKeyAsksAndMoves;
+    procedure RemoveAKey;
+    procedure ResetOneAndAll;
+    procedure ShortcutsAppliedLive;
     procedure WritesDialogSample;
   end;
 
@@ -61,16 +74,40 @@ type
   TMainFormAccess = class(TMainForm);
 
 const
-  { The fields the dialog edits, in TReaderSettings' order; the shortcuts join them when the
-    shortcuts page edits them. }
+  { The fields the dialog edits, in TReaderSettings' order. }
   DialogFields = 'ThemeName ThemeMode FontName FontSize LineSpacingPct ParaSpacing IndentChars ' +
     'LetterSpacing MarginLeft MarginRight MarginTop MarginBottom WheelLines ScrollBarMode ' +
     'ReadingScheme SchemeBackColor SchemeTextColor BackgroundImage BackgroundMode ClickToTurn ' +
-    'AutoTurnMode AutoLineSeconds AutoPageSeconds AutoScrollSpeed RestoreLastBook';
+    'AutoTurnMode AutoLineSeconds AutoPageSeconds AutoScrollSpeed Shortcuts RestoreLastBook';
   { Every other field. }
-  OtherFields = 'Shortcuts WindowLeft WindowTop WindowWidth WindowHeight WindowMaximized ' +
+  OtherFields = 'WindowLeft WindowTop WindowWidth WindowHeight WindowMaximized ' +
     'SidebarVisible SidebarWidth SidebarTab';
   APicture = 'C:\pictures\paper.png';
+  KeyF5 = VK_F1 + 4;
+  KeyF6 = VK_F1 + 5;
+  KeyCtrlB = scCtrl or (VK_A + 1);
+  KeyCtrlF = scCtrl or (VK_A + 5);
+  KeyCtrlK = scCtrl or (VK_A + 10);
+
+{ AKeys as the settings file writes them, ',' between. }
+function KeysOf(const AKeys: TShortcuts): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(AKeys) do
+  begin
+    if I > 0 then
+      Result := Result + ',';
+    Result := Result + ShortcutToText(AKeys[I]);
+  end;
+end;
+
+{ What the field shows for AKey. }
+function Shown(AKey: Word): string;
+begin
+  Result := TTyHotKey.ShortCutText(AKey);
+end;
 
 function SameKeys(const A, B: TShortcuts): Boolean;
 var
@@ -167,6 +204,13 @@ begin
   Inc(FSaves);
 end;
 
+function TSettingsFormTest.ConfirmAsked(const AText: string): Boolean;
+begin
+  Inc(FConfirms);
+  FAsked := AText;
+  Result := FAnswer;
+end;
+
 procedure TSettingsFormTest.ChangeEveryControl;
 begin
   F.ThemeCombo.ItemIndex := (F.ThemeCombo.ItemIndex + 1) mod F.ThemeCombo.Items.Count;
@@ -193,6 +237,9 @@ begin
   F.AutoLineEdit.Value := 9;
   F.AutoPageEdit.Value := 77;
   F.AutoSpeedTrack.Position := 33;
+  F.ShortcutList.ItemIndex := Ord(cmToggleMode);
+  F.HotKeyEdit.HotKey := scCtrl or scShift or (VK_A + 3);   // Ctrl+Shift+D, no one's
+  F.AddKeyButton.Click;
   F.RestoreCheck.Checked := False;
 end;
 
@@ -209,8 +256,12 @@ begin
   FEvents := 0;
   FSaves := 0;
   FLast := Default(TReaderSettings);
+  FConfirms := 0;
+  FAsked := '';
+  FAnswer := False;
   F := TSettingsForm.Create(nil);
   F.OnSettingsChanged := @SettingsChanged;
+  F.OnConfirm := @ConfirmAsked;
 end;
 
 procedure TSettingsFormTest.TearDown;
@@ -305,6 +356,17 @@ begin
   F.AutoPageEdit.Value := 77;       Expect('seconds a page', 23);
   F.AutoSpeedTrack.Position := 33;  Expect('scroll speed', 24);
   F.ScrollBarCombo.ItemIndex := 2;  Expect('scroll bar again', 25);
+  F.ShortcutList.ItemIndex := Ord(cmAutoTurn);
+  F.HotKeyEdit.HotKey := KeyF6;     Expect('a key recorded, not yet added', 25);
+  F.AddKeyButton.Click;             Expect('add a key', 26);
+  F.ShortcutKeys.ItemIndex := 0;
+  F.RemoveKeyButton.Click;          Expect('remove a key', 27);
+  AssertEquals('F6', KeysOf(FLast.Shortcuts[cmAutoTurn]));
+  F.ResetCommandButton.Click;       Expect('reset one command', 28);
+  AssertEquals('F5', KeysOf(FLast.Shortcuts[cmAutoTurn]));
+  F.AddKeyButton.Click;             Expect('add it again', 29);
+  F.ResetAllKeysButton.Click;       Expect('reset every command', 30);
+  AssertEquals('F5', KeysOf(FLast.Shortcuts[cmAutoTurn]));
   AssertEquals(200, FLast.LineSpacingPct);
   AssertEquals(12, FLast.ParaSpacing);
   AssertEquals(0, FLast.IndentChars);
@@ -348,9 +410,14 @@ begin
   S.ThemeMode := 'dark';  S.FontName := '宋体';  S.LetterSpacing := 3;
   S.SidebarWidth := 345;  S.ReadingScheme := 'custom';  S.BackgroundImage := APicture;
   S.AutoTurnMode := 'line';
+  S.Shortcuts[cmFind] := [KeyCtrlK];
   F.LoadFrom(S);
+  AssertEquals(Shown(KeyCtrlK), F.ShortcutList.Items[Ord(cmFind)].SubItems[0]);
   F.DefaultsButton.Click;
   AssertEquals('one event', 1, FEvents);
+  AssertEquals('the shortcuts too', 'Ctrl+F', KeysOf(FLast.Shortcuts[cmFind]));
+  AssertEquals('and the page shows them', Shown(KeyCtrlF),
+    F.ShortcutList.Items[Ord(cmFind)].SubItems[0]);
   AssertEquals(14, FLast.FontSize);
   AssertEquals(1234, FLast.WindowWidth);            // window geometry is not a preference to reset
   AssertEquals('nor is the sidebar', 345, FLast.SidebarWidth);
@@ -477,6 +544,9 @@ begin
   AssertTrue(F.WheelLinesEdit.Parent = F.TurningPage);
   AssertTrue(F.ScrollBarCombo.Parent = F.TurningPage);
   AssertTrue(F.ShortcutsPage = F.Pages.Pages[3]);
+  AssertTrue(F.ShortcutList.Parent = F.ShortcutsPage);
+  AssertTrue(F.ShortcutKeys.Parent = F.ShortcutsPage);
+  AssertTrue(F.HotKeyEdit.Parent = F.ShortcutsPage);
   AssertTrue(F.RestoreCheck.Parent = F.GeneralPage);
 end;
 
@@ -644,7 +714,6 @@ begin
   F.LoadFrom(Edited);
   AssertEquals('LoadFrom shows every field', '', ChangedFields(Edited, F.Current));
   // and the fields it does not edit, changed too, stay out of the copy
-  Edited.Shortcuts[cmOpen] := [scCtrl or VK_A];
   Edited.WindowLeft := 5;  Edited.WindowTop := 6;  Edited.WindowWidth := 700;
   Edited.WindowHeight := 500;  Edited.WindowMaximized := True;
   Edited.SidebarVisible := False;  Edited.SidebarWidth := 400;  Edited.SidebarTab := 1;
@@ -719,6 +788,295 @@ begin
   end;
 end;
 
+procedure TSettingsFormTest.ListShowsEveryCommand;
+var
+  C: TCommand;
+begin
+  F.LoadFrom(DefaultSettings);
+  AssertEquals('a row a command', Ord(High(TCommand)) + 1, F.ShortcutList.Items.Count);
+  AssertEquals('two columns', 2, F.ShortcutList.ColumnCount);
+  AssertEquals('命令', F.ShortcutList.Column[0].Text);
+  AssertEquals('快捷键', F.ShortcutList.Column[1].Text);
+  for C := Low(TCommand) to High(TCommand) do
+    AssertEquals(CommandKey(C), CommandName(C), F.ShortcutList.Items[Ord(C)].Caption);
+  AssertEquals('下一页', F.ShortcutList.Items[Ord(cmNextPage)].Caption);
+  AssertEquals('the keys as the field shows them',
+    Format('%s、%s、%s', [Shown(VK_NEXT), Shown(VK_RIGHT), Shown(VK_SPACE)]),
+    F.ShortcutList.Items[Ord(cmNextPage)].SubItems[0]);
+  AssertEquals(Shown(KeyCtrlF), F.ShortcutList.Items[Ord(cmFind)].SubItems[0]);
+  AssertEquals('none', '—', F.ShortcutList.Items[Ord(cmSettings)].SubItems[0]);
+  AssertEquals('—', rsShortcutNone);
+  AssertTrue('read-only', F.ShortcutList.ReadOnly);
+  AssertTrue('whole rows', F.ShortcutList.RowSelect);
+  AssertTrue('bare keys too', F.HotKeyEdit.InvalidKeys = []);
+  AssertEquals('在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。',
+    rsShortcutHelp);
+  AssertEquals(rsShortcutHelp, F.ShortcutHelp.Caption);
+  // the selected command's keys, one a row
+  F.ShortcutList.ItemIndex := Ord(cmNextPage);
+  AssertEquals(3, F.ShortcutKeys.Count);
+  AssertEquals(Shown(VK_NEXT), F.ShortcutKeys.Items[0]);
+  AssertEquals(Shown(VK_RIGHT), F.ShortcutKeys.Items[1]);
+  AssertEquals(Shown(VK_SPACE), F.ShortcutKeys.Items[2]);
+  AssertEquals('the first selected', 0, F.ShortcutKeys.ItemIndex);
+  F.ShortcutList.ItemIndex := Ord(cmSettings);
+  AssertEquals('none, no rows', 0, F.ShortcutKeys.Count);
+  AssertFalse('nothing to remove', F.RemoveKeyButton.Enabled);
+  F.ShortcutList.ItemIndex := -1;
+  AssertEquals('no command, no rows', 0, F.ShortcutKeys.Count);
+  AssertEquals('showing fires nothing', 0, FEvents);
+end;
+
+{ #3 review: a settings file edited by hand can give a key to two commands, or list it twice;
+  the page shows the keys as TMainForm.ApplyShortcuts puts them in effect. }
+procedure TSettingsFormTest.ListShowsTheKeysInEffect;
+var
+  S: TReaderSettings;
+begin
+  S := DefaultSettings;
+  S.Shortcuts[cmFind] := [KeyCtrlF, KeyCtrlB, 0, KeyCtrlF];   // the bookmark command, earlier, has Ctrl+B
+  S.Shortcuts[cmCopyPage] := [scCtrl or (VK_A + 14)];         // Ctrl+O: open's
+  F.LoadFrom(S);
+  AssertEquals('the first command in order keeps a key', Shown(KeyCtrlF),
+    F.ShortcutList.Items[Ord(cmFind)].SubItems[0]);
+  AssertEquals(Shown(KeyCtrlB), F.ShortcutList.Items[Ord(cmAddBookmark)].SubItems[0]);
+  AssertEquals('—', F.ShortcutList.Items[Ord(cmCopyPage)].SubItems[0]);
+  AssertEquals('Ctrl+F', KeysOf(F.Current.Shortcuts[cmFind]));
+  AssertEquals('', KeysOf(F.Current.Shortcuts[cmCopyPage]));
+  AssertEquals('Ctrl+O', KeysOf(F.Current.Shortcuts[cmOpen]));
+  F.ShortcutList.ItemIndex := Ord(cmFind);
+  AssertEquals(1, F.ShortcutKeys.Count);
+  // the key the file gave find too is the bookmark's: adding it asks
+  F.HotKeyEdit.HotKey := KeyCtrlB;
+  AssertTrue(F.AddKeyButton.Enabled);
+  F.AddKeyButton.Click;
+  AssertEquals('asked', 1, FConfirms);
+  AssertEquals('and refused: nothing changes', 0, FEvents);
+end;
+
+procedure TSettingsFormTest.AddAKey;
+begin
+  F.LoadFrom(DefaultSettings);
+  F.ShortcutList.ItemIndex := Ord(cmAutoTurn);
+  AssertFalse('nothing recorded yet', F.AddKeyButton.Enabled);
+  F.HotKeyEdit.HotKey := KeyF6;
+  AssertTrue(F.AddKeyButton.Enabled);
+  AssertEquals('recording is no change', 0, FEvents);
+  F.AddKeyButton.Click;
+  AssertEquals('one change', 1, FEvents);
+  AssertEquals('F5,F6', KeysOf(FLast.Shortcuts[cmAutoTurn]));
+  AssertEquals('F5,F6', KeysOf(F.Current.Shortcuts[cmAutoTurn]));
+  AssertEquals('F6 was free', 0, FConfirms);
+  AssertTrue('a save waits', F.SaveTimer.Enabled);
+  AssertEquals(Format('%s、%s', [Shown(KeyF5), Shown(KeyF6)]),
+    F.ShortcutList.Items[Ord(cmAutoTurn)].SubItems[0]);
+  AssertEquals(2, F.ShortcutKeys.Count);
+  AssertEquals(Shown(KeyF6), F.ShortcutKeys.Items[1]);
+  AssertEquals('the new key selected', 1, F.ShortcutKeys.ItemIndex);
+  // the same key again: nothing
+  AssertFalse('it has it', F.AddKeyButton.Enabled);
+  F.AddKeyButtonClick(F.AddKeyButton);
+  AssertEquals(1, FEvents);
+  AssertEquals('F5,F6', KeysOf(F.Current.Shortcuts[cmAutoTurn]));
+  // another command may take it, but not without asking
+  F.ShortcutList.ItemIndex := Ord(cmToggleMode);
+  AssertTrue(F.AddKeyButton.Enabled);
+end;
+
+{ Esc, Enter, Tab and Backspace on their own are the dialog's and the field's (rsShortcutHelp);
+  a key the settings file has no name for would be lost when it is written. }
+procedure TSettingsFormTest.KeysThatCannotBeAdded;
+const
+  VK_OEM_1 = $BA;   // ';'
+  Refused: array[0..5] of Word = (VK_ESCAPE, VK_RETURN, VK_TAB, VK_BACK,
+    scCtrl or VK_OEM_1, 0);
+var
+  I: Integer;
+begin
+  F.LoadFrom(DefaultSettings);
+  F.ShortcutList.ItemIndex := Ord(cmSettings);
+  for I := 0 to High(Refused) do
+  begin
+    F.HotKeyEdit.HotKey := Refused[I];
+    AssertFalse(IntToStr(Refused[I]), F.AddKeyButton.Enabled);
+    F.AddKeyButtonClick(F.AddKeyButton);
+  end;
+  AssertEquals(0, FEvents);
+  AssertEquals('', KeysOf(F.Current.Shortcuts[cmSettings]));
+  // with a modifier they are keys like any other
+  F.HotKeyEdit.HotKey := scCtrl or VK_RETURN;
+  AssertTrue(F.AddKeyButton.Enabled);
+  F.AddKeyButton.Click;
+  AssertEquals(1, FEvents);
+  AssertEquals('Ctrl+Enter', KeysOf(FLast.Shortcuts[cmSettings]));
+  // no command selected: nowhere to add
+  F.ShortcutList.ItemIndex := -1;
+  F.HotKeyEdit.HotKey := KeyF6;
+  AssertFalse(F.AddKeyButton.Enabled);
+  F.AddKeyButtonClick(F.AddKeyButton);
+  AssertEquals(1, FEvents);
+end;
+
+procedure TSettingsFormTest.TakenKeyAsksAndMoves;
+begin
+  F.LoadFrom(DefaultSettings);
+  F.ShortcutList.ItemIndex := Ord(cmFind);
+  F.HotKeyEdit.HotKey := KeyCtrlB;
+  FAnswer := False;
+  F.AddKeyButton.Click;
+  AssertEquals('asked', 1, FConfirms);
+  AssertEquals(Format('%s 已经用于“加书签”。改给现在这个命令吗？', [Shown(KeyCtrlB)]), FAsked);
+  AssertEquals(Format(rsShortcutTaken, [Shown(KeyCtrlB), rsCmdAddBookmark]), FAsked);
+  AssertEquals('no: nothing changes', 0, FEvents);
+  AssertEquals('Ctrl+F', KeysOf(F.Current.Shortcuts[cmFind]));
+  AssertEquals('Ctrl+B', KeysOf(F.Current.Shortcuts[cmAddBookmark]));
+  AssertFalse('nor waits to be saved', F.SaveTimer.Enabled);
+  FAnswer := True;
+  F.AddKeyButton.Click;
+  AssertEquals(2, FConfirms);
+  AssertEquals('yes: one change', 1, FEvents);
+  AssertEquals('Ctrl+F,Ctrl+B', KeysOf(FLast.Shortcuts[cmFind]));
+  AssertEquals('moved', '', KeysOf(FLast.Shortcuts[cmAddBookmark]));
+  AssertEquals(Format('%s、%s', [Shown(KeyCtrlF), Shown(KeyCtrlB)]),
+    F.ShortcutList.Items[Ord(cmFind)].SubItems[0]);
+  AssertEquals('—', F.ShortcutList.Items[Ord(cmAddBookmark)].SubItems[0]);
+end;
+
+procedure TSettingsFormTest.RemoveAKey;
+begin
+  F.LoadFrom(DefaultSettings);
+  F.ShortcutList.ItemIndex := Ord(cmNextPage);
+  F.ShortcutKeys.ItemIndex := 1;   // Right
+  AssertTrue(F.RemoveKeyButton.Enabled);
+  F.RemoveKeyButton.Click;
+  AssertEquals(1, FEvents);
+  AssertEquals('PgDn,Space', KeysOf(FLast.Shortcuts[cmNextPage]));
+  AssertEquals(Format('%s、%s', [Shown(VK_NEXT), Shown(VK_SPACE)]),
+    F.ShortcutList.Items[Ord(cmNextPage)].SubItems[0]);
+  AssertEquals(2, F.ShortcutKeys.Count);
+  AssertEquals('the next key takes the row', 1, F.ShortcutKeys.ItemIndex);
+  F.RemoveKeyButton.Click;
+  AssertEquals('PgDn', KeysOf(FLast.Shortcuts[cmNextPage]));
+  AssertEquals('the last row left', 0, F.ShortcutKeys.ItemIndex);
+  F.RemoveKeyButton.Click;
+  AssertEquals(3, FEvents);
+  AssertEquals('', KeysOf(FLast.Shortcuts[cmNextPage]));
+  AssertEquals('—', F.ShortcutList.Items[Ord(cmNextPage)].SubItems[0]);
+  AssertEquals(0, F.ShortcutKeys.Count);
+  AssertFalse('nothing left to remove', F.RemoveKeyButton.Enabled);
+  F.RemoveKeyButtonClick(F.RemoveKeyButton);
+  AssertEquals(3, FEvents);
+  AssertEquals('the others keep theirs', 'PgUp,Left', KeysOf(F.Current.Shortcuts[cmPrevPage]));
+end;
+
+procedure TSettingsFormTest.ResetOneAndAll;
+var
+  C: TCommand;
+begin
+  F.LoadFrom(DefaultSettings);
+  AssertFalse('every command has its defaults', F.ResetAllKeysButton.Enabled);
+  // auto turn on F6 instead of F5
+  F.ShortcutList.ItemIndex := Ord(cmAutoTurn);
+  AssertFalse('it has its defaults', F.ResetCommandButton.Enabled);
+  F.RemoveKeyButton.Click;
+  F.HotKeyEdit.HotKey := KeyF6;
+  F.AddKeyButton.Click;
+  // find takes the bookmark command's Ctrl+B
+  F.ShortcutList.ItemIndex := Ord(cmFind);
+  F.HotKeyEdit.HotKey := KeyCtrlB;
+  FAnswer := True;
+  F.AddKeyButton.Click;
+  AssertEquals(3, FEvents);
+  AssertEquals(1, FConfirms);
+  AssertTrue(F.ResetAllKeysButton.Enabled);
+  // one command back to its defaults
+  F.ShortcutList.ItemIndex := Ord(cmAutoTurn);
+  AssertTrue(F.ResetCommandButton.Enabled);
+  F.ResetCommandButton.Click;
+  AssertEquals(4, FEvents);
+  AssertEquals('F5', KeysOf(FLast.Shortcuts[cmAutoTurn]));
+  AssertEquals('F5 was free', 1, FConfirms);
+  AssertFalse(F.ResetCommandButton.Enabled);
+  AssertEquals(Shown(KeyF5), F.ShortcutList.Items[Ord(cmAutoTurn)].SubItems[0]);
+  // a default key another command has now is taken back as any key is added: asked
+  F.ShortcutList.ItemIndex := Ord(cmAddBookmark);
+  FAnswer := False;
+  F.ResetCommandButton.Click;
+  AssertEquals(2, FConfirms);
+  AssertEquals(Format(rsShortcutTaken, [Shown(KeyCtrlB), rsCmdFind]), FAsked);
+  AssertEquals('no: it stays with find', 4, FEvents);
+  AssertEquals('Ctrl+F,Ctrl+B', KeysOf(F.Current.Shortcuts[cmFind]));
+  AssertEquals('', KeysOf(F.Current.Shortcuts[cmAddBookmark]));
+  FAnswer := True;
+  F.ResetCommandButton.Click;
+  AssertEquals(3, FConfirms);
+  AssertEquals(5, FEvents);
+  AssertEquals('Ctrl+B', KeysOf(FLast.Shortcuts[cmAddBookmark]));
+  AssertEquals('Ctrl+F', KeysOf(FLast.Shortcuts[cmFind]));
+  // every command back
+  F.ShortcutList.ItemIndex := Ord(cmNextPage);
+  F.RemoveKeyButton.Click;
+  F.ShortcutList.ItemIndex := Ord(cmSettings);
+  F.HotKeyEdit.HotKey := KeyCtrlK;
+  F.AddKeyButton.Click;
+  AssertEquals(7, FEvents);
+  F.ResetAllKeysButton.Click;
+  AssertEquals('one change for them all', 8, FEvents);
+  AssertEquals('nothing asked', 3, FConfirms);
+  for C := Low(TCommand) to High(TCommand) do
+    AssertEquals(CommandKey(C), KeysOf(DefaultShortcuts(C)), KeysOf(FLast.Shortcuts[C]));
+  AssertEquals('—', F.ShortcutList.Items[Ord(cmSettings)].SubItems[0]);
+  AssertEquals(Format('%s、%s、%s', [Shown(VK_NEXT), Shown(VK_RIGHT), Shown(VK_SPACE)]),
+    F.ShortcutList.Items[Ord(cmNextPage)].SubItems[0]);
+  AssertEquals('the selected command''s keys follow', 0, F.ShortcutKeys.Count);
+  AssertFalse(F.ResetAllKeysButton.Enabled);
+  F.ResetAllKeysButtonClick(F.ResetAllKeysButton);
+  AssertEquals('nothing to reset', 8, FEvents);
+end;
+
+{ The dialog's keys reach the main form's actions as they change, and the file when it is
+  written; a taken key is asked about through the main form's OnConfirm. }
+procedure TSettingsFormTest.ShortcutsAppliedLive;
+var
+  Dir: string;
+  Main: TMainFormAccess;
+  Dlg: TSettingsForm;
+  Saved: TReaderSettings;
+begin
+  Dir := NewDataDir;
+  OverrideDataDir(Dir);
+  Main := nil;
+  Dlg := nil;
+  try
+    Main := TMainFormAccess.Create(nil);
+    Main.OnConfirm := @ConfirmAsked;
+    Dlg := Main.CreateSettingsDialog;
+    AssertEquals(Integer(KeyCtrlF), Integer(Main.actFind.ShortCut));
+    Dlg.ShortcutList.ItemIndex := Ord(cmFind);
+    Dlg.RemoveKeyButton.Click;   // Ctrl+F, its one key
+    Dlg.HotKeyEdit.HotKey := KeyCtrlK;
+    Dlg.AddKeyButton.Click;
+    AssertEquals('applied at once', Integer(KeyCtrlK), Integer(Main.actFind.ShortCut));
+    AssertEquals('Ctrl+K', KeysOf(Main.Settings.Shortcuts[cmFind]));
+    AssertEquals('the hint follows', Format(rsHintWithShortcut, [rsHintFind, 'Ctrl+K']),
+      Main.ShortcutHint(cmFind));
+    Dlg.HotKeyEdit.HotKey := KeyCtrlB;
+    FAnswer := False;
+    Dlg.AddKeyButton.Click;
+    AssertEquals('asked through the main form', 1, FConfirms);
+    AssertEquals(Integer(KeyCtrlB), Integer(Main.actAddBookmark.ShortCut));
+    Dlg.SaveTimer.OnTimer(Dlg.SaveTimer);
+    AssertTrue(LoadSettings(SettingsFileName, Saved) = jlOk);
+    AssertEquals('written', 'Ctrl+K', KeysOf(Saved.Shortcuts[cmFind]));
+    AssertEquals('Ctrl+B', KeysOf(Saved.Shortcuts[cmAddBookmark]));
+  finally
+    Dlg.Free;
+    Main.Free;
+    OverrideDataDir(TestDataRoot);
+    DeleteDirectory(Dir, False);
+  end;
+end;
+
 type
   TLabelAccess = class(TTyLabel);
   TButtonAccess = class(TTyCustomButton);
@@ -730,6 +1088,9 @@ type
   TBarAccess = class(TTyCustomTitleBar);
   TPanelAccess = class(TTyCustomPanel);
   TTrackAccess = class(TTyCustomTrackBar);
+  TListViewAccess = class(TTyCustomListView);
+  TListBoxAccess = class(TTyCustomListBox);
+  TScrollBarAccess = class(TTyCustomScrollBar);
 
 procedure TSettingsFormTest.WritesDialogSample;
 
@@ -751,6 +1112,12 @@ procedure TSettingsFormTest.WritesDialogSample;
       TPanelAccess(AControl).RenderTo(ACanvas, R, 96)
     else if AControl is TTyCustomTrackBar then
       TTrackAccess(AControl).RenderTo(ACanvas, R, 96)
+    else if AControl is TTyCustomListView then
+      TListViewAccess(AControl).RenderTo(ACanvas, R, 96)
+    else if AControl is TTyCustomListBox then
+      TListBoxAccess(AControl).RenderTo(ACanvas, R, 96)
+    else if AControl is TTyCustomScrollBar then
+      TScrollBarAccess(AControl).RenderTo(ACanvas, R, 96)
     else if AControl is TTyLabel then
       TLabelAccess(AControl).RenderTo(ACanvas, R, 96)
     else if AControl is TTyCustomEdit then
@@ -797,7 +1164,7 @@ procedure TSettingsFormTest.WritesDialogSample;
   end;
 
 const
-  PageNames: array[0..4] of string = ('look', 'scheme', 'turning', 'shortcuts', 'general');
+  PageNames: array[0..4] of string = ('look', 'scheme', 'turning', 'keys', 'general');
 var
   Ctrl: TTyStyleController;
   S: TReaderSettings;
@@ -815,6 +1182,10 @@ begin
     F.Controller := Ctrl;
     Ctrl.Mode := 'light';
     F.LoadFrom(S);
+    // the keys page with a command of three keys, a key recorded in the field
+    F.ShortcutList.ItemIndex := Ord(cmNextPage);
+    F.ShortcutList.ScrollIntoView(Ord(cmNextPage));
+    F.HotKeyEdit.HotKey := KeyCtrlK;
     AssertEquals(Length(PageNames), F.Pages.PageCount);
     for I := 0 to High(PageNames) do
     begin
@@ -833,6 +1204,7 @@ begin
     Ctrl.Free;
   end;
   AssertEquals('the global mode is untouched', 'light', TyDefaultController.Mode);
+  AssertTrue(FileExists(LookSampleDir + 'settings-keys-light.png'));
   AssertTrue(FileExists(LookSampleDir + 'settings-scheme-dark.png'));
 end;
 
