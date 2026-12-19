@@ -39,6 +39,7 @@ type
     procedure EncodingMenuFollowsTheBook;
     procedure ChangingTheEncodingReloads;
     procedure FailedEncodingChangeKeepsTheView;
+    procedure FailedOpenKeepsTheBookOnScreen;
     procedure DestroyStopsTimersFirst;
     procedure HandlersWithoutAViewDoNothing;
     procedure EmptyLibraryShowsAHint;
@@ -373,6 +374,25 @@ begin
   AssertTrue('the view still shows the book', F.View.HasDoc);
   AssertEquals('at its place', Before, F.View.Position);
   AssertTrue('the reason is shown', F.StatusLabel.Caption <> '');
+end;
+
+{ A failed open leaves the book being read on screen, at its place. }
+procedure TMainFormTest.FailedOpenKeepsTheBookOnScreen;
+var
+  Error: string;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  AssertFalse('a folder is no book', F.OpenBookFile(FDir));
+  AssertTrue('the view still shows the book', F.View.HasDoc);
+  AssertEquals('at its place', 5000, F.View.Position);
+  AssertTrue('on the reading page', F.View.Visible);
+  AssertFalse(F.RecentList.Visible);
+  AssertEquals('the caption still names the book', 'book · TyReader', F.Caption);
+  // a failed open changes nothing, so asking again gives the same reason
+  AssertFalse(F.Session.Open(ExpandFileName(FDir), Now, Error));
+  AssertTrue(Error <> '');
+  AssertEquals('the status is the reason', Error, F.StatusLabel.Caption);
 end;
 
 procedure TMainFormTest.DestroyStopsTimersFirst;

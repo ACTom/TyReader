@@ -24,8 +24,8 @@ function TocPresetKey(AIndex: Integer): string;
 function TocPresetPattern(AIndex: Integer): UnicodeString;
 
 { APattern '' = automatic. False (and AError = the regex engine's message, AToc empty) when
-  APattern does not compile. ATruncated: more than MaxTocEntries paragraphs matched; the
-  first MaxTocEntries are returned. }
+  APattern does not compile or the engine fails while matching. ATruncated: more than
+  MaxTocEntries paragraphs matched; the first MaxTocEntries are returned. }
 function BuildToc(ADoc: TTextDoc; const APattern: UnicodeString; out AToc: TTocEntries;
   out ATruncated: Boolean; out AError: string): Boolean;
 
@@ -96,6 +96,13 @@ begin
   Inc(M.Count);
 end;
 
+function RegexMessage(E: ERegExpr): string;
+begin
+  Result := E.Message;
+  if Result = '' then
+    Result := 'invalid pattern';
+end;
+
 function BuildToc(ADoc: TTextDoc; const APattern: UnicodeString; out AToc: TTocEntries;
   out ATruncated: Boolean; out AError: string): Boolean;
 var
@@ -133,26 +140,33 @@ begin
     except
       on Ex: ERegExpr do
       begin
-        AError := Ex.Message;
-        if AError = '' then
-          AError := 'invalid pattern';
+        AError := RegexMessage(Ex);
         Exit;
       end;
     end;
-    for K := 0 to ADoc.ParaCount - 1 do
-    begin
-      S := ADoc.ParaStart(K);
-      E := ADoc.ParaEnd(K);
-      while (S < E) and IsBlankUnit(ADoc.Text[S + 1]) do
-        Inc(S);
-      while (E > S) and IsBlankUnit(ADoc.Text[E]) do
-        Dec(E);
-      if (E = S) or (E - S > MaxTitleChars) then
-        Continue;
-      Title := Copy(ADoc.Text, S + 1, E - S);
-      for I := 0 to High(Ms) do
-        if Ms[I].Re.Exec(Title) then
-          AddMatch(Ms[I], Title, ADoc.ParaStart(K));
+    try
+      for K := 0 to ADoc.ParaCount - 1 do
+      begin
+        S := ADoc.ParaStart(K);
+        E := ADoc.ParaEnd(K);
+        while (S < E) and IsBlankUnit(ADoc.Text[S + 1]) do
+          Inc(S);
+        while (E > S) and IsBlankUnit(ADoc.Text[E]) do
+          Dec(E);
+        if (E = S) or (E - S > MaxTitleChars) then
+          Continue;
+        Title := Copy(ADoc.Text, S + 1, E - S);
+        for I := 0 to High(Ms) do
+          if Ms[I].Re.Exec(Title) then
+            AddMatch(Ms[I], Title, ADoc.ParaStart(K));
+      end;
+    except
+      on Ex: ERegExpr do
+      begin
+        // the engine failed while matching: no TOC rather than part of one
+        AError := RegexMessage(Ex);
+        Exit;
+      end;
     end;
     Best := 0;
     if Automatic then

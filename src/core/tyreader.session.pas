@@ -5,10 +5,22 @@ unit tyreader.session;
 interface
 
 uses
-  tyreader.encoding, tyreader.textdoc, tyreader.bookshelf;
+  tyreader.encoding, tyreader.textdoc, tyreader.bookshelf, tyreader.toc;
+
+const
+  BookmarkExcerptChars = 30;   // also used for PlaceExcerpt
+
+{ Where a stored place is in a text that may have changed. Same length: APos. Otherwise, when
+  AExcerpt <> '' and ADoc.Excerpt(APos, BookmarkExcerptChars) starts with it (text appended
+  after, or changed only after, the place): APos, clamped. Otherwise:
+  ScalePosition(APos, AOldLength, ADoc.Length). AExcerpt is UTF-8, as the library keeps it;
+  the two are compared as decoded text. }
+function RelocatePosition(ADoc: TTextDoc; APos, AOldLength: Integer;
+  const AExcerpt: string): Integer;
 
 type
-  { The book that is open right now. Owns its document; does not own the library. }
+  { The book that is open right now. Owns its document; does not own the library.
+    The bookmark and TOC methods change the library only: Flush saves it. }
   TReaderSession = class
   private
     FLibrary: TLibrary;
@@ -16,25 +28,48 @@ type
     FBook: TBookRecord;
     FStartPos: Integer;
     FPos: Integer;
+    FStoredPos: Integer;      // the place last stored or restored,
+    FStoredLength: Integer;   // and the length of the text it was in
+    FToc: TTocEntries;
+    FTocTruncated: Boolean;
     function GetIsOpen: Boolean;
+    function KnownEncoding(const APath, AFingerprint: string): TBookEncoding;
     procedure StorePosition;
+    procedure BuildBookToc;
     procedure CloseBook;
   public
     constructor Create(ALibrary: TLibrary);
     destructor Destroy; override;
-    { Closes the current book first; a failure to save it does not stop the open
-      (the position stays in memory and the library stays dirty). }
+    { Loads the new book first. On failure the open book stays open and untouched, and AError
+      says why. On success the previous book's place is stored, the new one becomes the open
+      book, its TOC is built, and the library is saved at once (a failure leaves it dirty). }
     function Open(const APath: string; ANow: TDateTime; out AError: string): Boolean;
     { Raises when the library cannot be saved; the book is closed anyway. }
     procedure Close;
+    { Also rebuilds the TOC. On failure nothing changes. }
     function ChangeEncoding(AEncoding: TBookEncoding; out AError: string): Boolean;
     procedure NotePosition(APos: Integer);
-    { Raises when the library cannot be saved. }
+    { Stores the place, when it moved, and saves. Raises when the library cannot be saved. }
     procedure Flush;
+    { Builds with APattern first; on success stores it for the book and replaces Toc; on
+      failure nothing changes. '' = automatic. }
+    function SetTocPattern(const APattern: UnicodeString; out AError: string): Boolean;
+    { The open book's bookmarks with Position mapped into the open text by RelocatePosition
+      (and TextLength its length), sorted by that Position; empty when no book is open. }
+    function Bookmarks: TBookmarks;
+    { The new bookmark's id; '' when one of Bookmarks already sits at APos (or no book is
+      open). Raises EInOutError when the system gives no id (TLibrary.AddBookmark). }
+    function AddBookmark(APos: Integer; ANow: TDateTime): string;
+    function RenameBookmark(const AId, AName: string): Boolean;
+    function RemoveBookmark(const AId: string): Boolean;
+    procedure AddReadingTime(ASeconds: Integer);
+    function ReadSeconds: Integer;   // 0 when no book is open
     property IsOpen: Boolean read GetIsOpen;
     property Doc: TTextDoc read FDoc;
     property Book: TBookRecord read FBook;
     property StartPos: Integer read FStartPos;
+    property Toc: TTocEntries read FToc;   // empty when no book is open
+    property TocTruncated: Boolean read FTocTruncated;
   end;
 
 implementation
@@ -45,6 +80,27 @@ uses
 function Msg(const AText: UTF8String): string;
 begin
   Result := AText;
+end;
+
+function RelocatePosition(ADoc: TTextDoc; APos, AOldLength: Integer;
+  const AExcerpt: string): Integer;
+var
+  Old: UnicodeString;
+begin
+  if (AOldLength <> ADoc.Length) and (AExcerpt <> '') then
+  begin
+    Result := APos;
+    if Result > ADoc.Length then
+      Result := ADoc.Length;
+    if Result < 0 then
+      Result := 0;
+    // the excerpt never splits a surrogate pair, so a prefix of it ends on a whole character
+    Old := UTF8Decode(AExcerpt);
+    if (Old <> '') and
+      (Copy(ADoc.Excerpt(Result, BookmarkExcerptChars), 1, Length(Old)) = Old) then
+      Exit;
+  end;
+  Result := ScalePosition(APos, AOldLength, ADoc.Length);
 end;
 
 constructor TReaderSession.Create(ALibrary: TLibrary);
@@ -69,10 +125,51 @@ begin
   Result := FBook <> nil;
 end;
 
+{ The encoding the library has for the book at APath: its record by fingerprint, else the
+  one last read at that path (an edited file), as TLibrary.OpenBook finds them; beAuto for
+  a book it does not know. }
+function TReaderSession.KnownEncoding(const APath, AFingerprint: string): TBookEncoding;
+var
+  Books: TBookRecords;
+  ByPath: TBookRecord;
+  I: Integer;
+begin
+  Books := FLibrary.Recent(FLibrary.Count);   // newest first; equals in the library's order
+  ByPath := nil;
+  for I := 0 to High(Books) do
+  begin
+    if Books[I].Fingerprint = AFingerprint then
+      Exit(NameToEncoding(Books[I].Encoding));
+    if (ByPath = nil) and SameFileName(Books[I].Path, APath) then
+      ByPath := Books[I];
+  end;
+  if ByPath <> nil then
+    Result := NameToEncoding(ByPath.Encoding)
+  else
+    Result := beAuto;
+end;
+
+{ Only a place that moved since it was last stored or restored is stored: an idle copy never
+  writes its old place over a newer one another copy saved. }
 procedure TReaderSession.StorePosition;
 begin
-  if FBook <> nil then
-    FLibrary.SetPlace(FBook, FPos, FDoc.Length, '');
+  if FBook = nil then
+    Exit;
+  if (FPos = FStoredPos) and (FDoc.Length = FStoredLength) then
+    Exit;
+  FLibrary.SetPlace(FBook, FPos, FDoc.Length,
+    UTF8Encode(FDoc.Excerpt(FPos, BookmarkExcerptChars)));
+  FStoredPos := FPos;
+  FStoredLength := FDoc.Length;
+end;
+
+procedure TReaderSession.BuildBookToc;
+var
+  Error: string;
+begin
+  // a stored rule that no longer compiles (the file was edited by hand): automatic
+  if not BuildToc(FDoc, UTF8Decode(FBook.TocPattern), FToc, FTocTruncated, Error) then
+    BuildToc(FDoc, '', FToc, FTocTruncated, Error);
 end;
 
 procedure TReaderSession.CloseBook;
@@ -83,6 +180,10 @@ begin
   FBook := nil;
   FStartPos := 0;
   FPos := 0;
+  FStoredPos := 0;
+  FStoredLength := 0;
+  FToc := nil;
+  FTocTruncated := False;
 end;
 
 procedure TReaderSession.Close;
@@ -94,36 +195,61 @@ end;
 function TReaderSession.Open(const APath: string; ANow: TDateTime;
   out AError: string): Boolean;
 var
-  Rec: TBookRecord;
+  Fp: string;
+  Encoding: TBookEncoding;
   Content: TBookContent;
-  Created: Boolean;
+  NewDoc, OldDoc: TTextDoc;
+  Rec: TBookRecord;
 begin
   Result := False;
   AError := '';
-  CloseBook;
+  // until the new book has loaded, nothing here changes the open book or the library
+  Fp := TLibrary.FingerprintOf(APath);
+  if Fp = '' then
+  begin
+    AError := Msg('无法读取文件。');
+    Exit;
+  end;
+  FLibrary.Reload;   // another copy may have opened the book since, or changed its encoding
+  Encoding := KnownEncoding(APath, Fp);
+  if not LoadBook(APath, Encoding, Content, AError) then
+    Exit;
+  NewDoc := TTextDoc.Create(Content.Text);
+  Content.Text := '';
+  try
+    Rec := FLibrary.OpenBook(APath, ANow);
+  except
+    NewDoc.Free;
+    raise;
+  end;
+  if Rec = nil then
+  begin
+    // the file could not be read again; OpenBook changed nothing
+    NewDoc.Free;
+    AError := Msg('无法读取文件。');
+    Exit;
+  end;
+  // another copy changed the encoding since the reload: the record says what was used
+  if NameToEncoding(Rec.Encoding) <> Encoding then
+    FLibrary.SetEncoding(Rec, EncodingToName(Encoding));
+  StorePosition;   // the previous book's place, in its own text
+  OldDoc := FDoc;
+  FDoc := NewDoc;
+  FBook := Rec;
+  FLibrary.Reading := Rec;   // never dropped by a read of the library file while open
+  OldDoc.Free;
+  // after StorePosition: reopening the book being read starts where it was left
+  FStartPos := RelocatePosition(FDoc, Rec.Position, Rec.TextLength, Rec.PlaceExcerpt);
+  FPos := FStartPos;
+  FStoredPos := FStartPos;
+  FStoredLength := FDoc.Length;
+  BuildBookToc;
   try
     FLibrary.Save;
   except
     on Exception do
       ;  // stays dirty; a later save retries
   end;
-  Rec := FLibrary.OpenBook(APath, ANow, Created);
-  if Rec = nil then
-  begin
-    AError := Msg('无法读取文件。');
-    Exit;
-  end;
-  if not LoadBook(APath, NameToEncoding(Rec.Encoding), Content, AError) then
-  begin
-    if Created then
-      FLibrary.Remove(Rec);  // do not keep a record of a book that cannot be read
-    Exit;
-  end;
-  FDoc := TTextDoc.Create(Content.Text);
-  FBook := Rec;
-  FLibrary.Reading := Rec;   // never dropped by a read of the library file while open
-  FStartPos := FLibrary.RestoredPosition(Rec, FDoc.Length);
-  FPos := FStartPos;
   Result := True;
 end;
 
@@ -147,6 +273,7 @@ begin
   FDoc.Free;
   FDoc := NewDoc;
   FLibrary.SetEncoding(FBook, EncodingToName(AEncoding));
+  BuildBookToc;
   Result := True;
 end;
 
@@ -165,6 +292,100 @@ procedure TReaderSession.Flush;
 begin
   StorePosition;
   FLibrary.Save;
+end;
+
+function TReaderSession.SetTocPattern(const APattern: UnicodeString;
+  out AError: string): Boolean;
+var
+  NewToc: TTocEntries;
+  NewTruncated: Boolean;
+begin
+  AError := '';
+  if FBook = nil then
+  begin
+    AError := Msg('没有打开的书。');
+    Exit(False);
+  end;
+  if not BuildToc(FDoc, APattern, NewToc, NewTruncated, AError) then
+    Exit(False);
+  FLibrary.SetTocPattern(FBook, UTF8Encode(APattern));
+  FToc := NewToc;
+  FTocTruncated := NewTruncated;
+  Result := True;
+end;
+
+function TReaderSession.Bookmarks: TBookmarks;
+var
+  I, J: Integer;
+  Tmp: TBookmark;
+begin
+  Result := nil;
+  if FBook = nil then
+    Exit;
+  Result := FLibrary.Bookmarks(FBook);
+  for I := 0 to High(Result) do
+  begin
+    Result[I].Position := RelocatePosition(FDoc, Result[I].Position, Result[I].TextLength,
+      Result[I].Excerpt);
+    Result[I].TextLength := FDoc.Length;
+  end;
+  // insertion sort: stable, so bookmarks at one place keep the library's order (by Created)
+  for I := 1 to High(Result) do
+  begin
+    Tmp := Result[I];
+    J := I - 1;
+    while (J >= 0) and (Result[J].Position > Tmp.Position) do
+    begin
+      Result[J + 1] := Result[J];
+      Dec(J);
+    end;
+    Result[J + 1] := Tmp;
+  end;
+end;
+
+function TReaderSession.AddBookmark(APos: Integer; ANow: TDateTime): string;
+var
+  Marks: TBookmarks;
+  I: Integer;
+begin
+  Result := '';
+  if FBook = nil then
+    Exit;
+  if APos > FDoc.Length then
+    APos := FDoc.Length;
+  if APos < 0 then
+    APos := 0;
+  // ruling R3: compared where the user sees them; the library's own check stays a safety net
+  Marks := Bookmarks;
+  for I := 0 to High(Marks) do
+    if Marks[I].Position = APos then
+      Exit;
+  Result := FLibrary.AddBookmark(FBook, APos, FDoc.Length,
+    UTF8Encode(FDoc.Excerpt(APos, BookmarkExcerptChars)), ANow);
+end;
+
+function TReaderSession.RenameBookmark(const AId, AName: string): Boolean;
+begin
+  Result := (FBook <> nil) and FLibrary.RenameBookmark(FBook, AId, AName);
+end;
+
+function TReaderSession.RemoveBookmark(const AId: string): Boolean;
+begin
+  Result := (FBook <> nil) and FLibrary.RemoveBookmark(FBook, AId);
+end;
+
+procedure TReaderSession.AddReadingTime(ASeconds: Integer);
+begin
+  if FBook <> nil then
+    FLibrary.AddReadingTime(FBook, ASeconds);
+end;
+
+function TReaderSession.ReadSeconds: Integer;
+begin
+  if FBook = nil then
+    Result := 0
+  else
+    Result := FBook.ReadSeconds;
 end;
 
 end.

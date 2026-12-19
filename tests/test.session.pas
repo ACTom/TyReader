@@ -8,19 +8,21 @@ interface
 uses
   Classes, SysUtils, fpcunit, testregistry, LConvEncoding,
   tyreader.encoding, tyreader.formats, tyreader.textdoc, tyreader.layout, tyreader.pager,
-  tyreader.bookshelf, tyreader.session;
+  tyreader.bookshelf, tyreader.toc, tyreader.session;
 
 type
   TSessionTest = class(TTestCase)
   private
-    FDir, FLibFile, FA, FB, FEmpty, F200, FGbk: string;
+    FDir, FLibFile, FA, FB, FEmpty, F200, FGbk, FLong: string;
     T1, T2: TDateTime;
     Lib, L2: TLibrary;
     S: TReaderSession;
     Err: string;
     procedure WriteFile(const AFileName: string; const AContent: RawByteString);
+    procedure AppendFile(const AFileName: string; const AContent: RawByteString);
     procedure RemoveAll;
     procedure BreakSaving;
+    function RecordOf(ALibrary: TLibrary; const APath: string): TBookRecord;
     function WidthOfCodePoint(ACodePoint: Cardinal): Integer;
   protected
     procedure SetUp; override;
@@ -42,12 +44,60 @@ type
     procedure DestroySwallowsSaveFailure;
     procedure UnreadableBookLeavesNoRecord;
     procedure LargeBooksOpenQuickly;
+    procedure FailedOpenKeepsTheCurrentBook;
+    procedure FailedLoadOfAKnownBookKeepsItsRecord;
+    procedure FailedEncodingChangeKeepsTheBook;
+    procedure OpenWhenSavingThePreviousFails;
+    procedure OpenSavesAtOnce;
+    procedure IdleSessionDoesNotOverwriteAnotherCopysPlace;
+    procedure OpeningTheSameBookAgainKeepsThePlace;
+    procedure TocIsBuiltOnOpen;
+    procedure TocPatternIsRememberedPerBook;
+    procedure AppendedTextKeepsThePlaceAndBookmarks;
+    procedure AppendedTextAddsNoDuplicateBookmark;
+    procedure PlaceNearTheOldEndSurvivesAppending;
+    procedure ChangedTextScalesThePlace;
+    procedure BookmarkExcerptIsTheTextThere;
+    procedure ReadingTimeAccumulates;
   end;
 
 implementation
 
 const
   cHans: UTF8String = '这是一段简体中文的测试，没有签名。我们的时间不多了。';
+  cLongChars = 10000;
+
+{ ASCII text of exactly AChars characters made of numbered words, so that no two stretches
+  of it read the same; another APrefix gives text that matches none of it. }
+function Filler(const APrefix: string; AChars: Integer): RawByteString;
+var
+  S: string;
+  I: Integer;
+begin
+  S := '';
+  I := 0;
+  while Length(S) < AChars do
+  begin
+    S := S + APrefix + Format('%.5d ', [I]);
+    Inc(I);
+  end;
+  Result := Copy(S, 1, AChars);
+end;
+
+{ False when the platform lets another handle read a file this process holds exclusively. }
+function LockIsEnforced(const AFileName: string): Boolean;
+var
+  Probe: TFileStream;
+begin
+  try
+    Probe := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+    Probe.Free;
+    Result := False;
+  except
+    on Exception do
+      Result := True;
+  end;
+end;
 
 procedure TSessionTest.WriteFile(const AFileName: string; const AContent: RawByteString);
 var
@@ -60,6 +110,33 @@ begin
   finally
     F.Free;
   end;
+end;
+
+procedure TSessionTest.AppendFile(const AFileName: string; const AContent: RawByteString);
+var
+  F: TFileStream;
+begin
+  F := TFileStream.Create(AFileName, fmOpenReadWrite);
+  try
+    F.Seek(0, soEnd);
+    if AContent <> '' then
+      F.WriteBuffer(AContent[1], Length(AContent));
+  finally
+    F.Free;
+  end;
+end;
+
+{ The record of the book at APath in ALibrary; nil when it has none. }
+function TSessionTest.RecordOf(ALibrary: TLibrary; const APath: string): TBookRecord;
+var
+  Books: TBookRecords;
+  I: Integer;
+begin
+  Books := ALibrary.Recent(ALibrary.Count);
+  for I := 0 to High(Books) do
+    if SameFileName(Books[I].Path, APath) then
+      Exit(Books[I]);
+  Result := nil;
 end;
 
 procedure TSessionTest.RemoveAll;
@@ -101,6 +178,8 @@ begin
   FEmpty := FDir + 'empty.txt';
   F200 := FDir + 'f200.txt';
   FGbk := FDir + 'gbk.txt';
+  FLong := FDir + 'long.txt';
+  WriteFile(FLong, Filler('w', cLongChars));
   WriteFile(FA, 'alpha alpha alpha alpha');
   WriteFile(FB, 'bravo bravo bravo');
   WriteFile(FEmpty, '');
@@ -181,9 +260,9 @@ begin
   AssertTrue(S.Open(FB, T2, Err));
   AssertEquals(5, Lib.Recent(2)[1].Position);
   L2 := TLibrary.Create(FLibFile);
-  // the file holds what was saved when the first book was closed
-  AssertEquals(1, L2.Count);
-  AssertEquals(5, L2.Recent(1)[0].Position);
+  // the open saves at once: the first book's place and the second book are in the file
+  AssertEquals(2, L2.Count);
+  AssertEquals(5, L2.Recent(2)[1].Position);
 end;
 
 procedure TSessionTest.FlushWritesTheLibrary;
@@ -206,7 +285,8 @@ begin
   AssertEquals(100, S.StartPos);
 end;
 
-{ New chapters appended to the file: the same book, its place scaled to the new length. }
+{ New chapters appended to the file: the same book, its place where it was (the text there
+  did not change). }
 procedure TSessionTest.EditedFileKeepsItsPlace;
 var
   Stream: TFileStream;
@@ -225,7 +305,7 @@ begin
   end;
   AssertTrue(S.Open(F200, T2, Err));
   AssertEquals('one record', 1, Lib.Count);
-  AssertEquals('the place scaled from 100 of 200 to 400', 200, S.StartPos);
+  AssertEquals('the place stays at 100: only text after it was added', 100, S.StartPos);
   S.Close;
   L2 := TLibrary.Create(FLibFile);
   AssertEquals('one record in the file', 1, L2.Count);
@@ -432,6 +512,297 @@ begin
         IntToStr(cLimitMs) + '; ';
   end;
   AssertEquals('', Verdict);
+end;
+
+const
+  cTocBook: UTF8String = '第一章 开始'#10'正文。'#10'第二章 发展'#10'正文。'#10'第三章 结尾'#10'正文。';
+  cPartBook: UTF8String = 'Part One'#10'第一章 甲'#10'正文。'#10'第二章 乙'#10'正文。'#10 +
+    'Part Two'#10'第三章 丙'#10'正文。';
+  cParaBook: UTF8String = '　　第一段，开头。'#10 +
+    '　　雨是从傍晚开始下的。起初只是零星的几点，打在青石板上，洇出一个个铜钱大小的深色圆斑。'#10 +
+    '　　第三段。';
+
+{ Ledger L105: a failed open used to close the book being read. }
+procedure TSessionTest.FailedOpenKeepsTheCurrentBook;
+var
+  Doc: TTextDoc;
+  Book: TBookRecord;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  Doc := S.Doc;
+  Book := S.Book;
+  S.NotePosition(1234);
+  AssertFalse(S.Open(FDir + 'nope.txt', T2, Err));
+  AssertTrue('the reason', Err <> '');
+  AssertTrue('the book stays open', S.IsOpen);
+  AssertSame('the same book', Book, S.Book);
+  AssertSame('the same document', Doc, S.Doc);
+  S.Flush;
+  L2 := TLibrary.Create(FLibFile);
+  AssertEquals('no record for the missing file', 1, L2.Count);
+  AssertEquals('the place read before the failure', 1234, RecordOf(L2, FLong).Position);
+end;
+
+procedure TSessionTest.FailedLoadOfAKnownBookKeepsItsRecord;
+var
+  Rec: TBookRecord;
+  Lock: TFileStream;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  S.NotePosition(500);
+  AssertTrue(S.Open(FA, T2, Err));
+  Rec := RecordOf(Lib, FLong);
+  AssertEquals(500, Rec.Position);
+  AssertFalse(Lib.Dirty);
+  Lock := TFileStream.Create(FLong, fmOpenReadWrite or fmShareExclusive);
+  try
+    if not LockIsEnforced(FLong) then
+      Exit;   // nothing to test where the platform does not enforce the lock
+    AssertFalse(S.Open(FLong, T2 + 1, Err));
+    AssertTrue('the reason', Err <> '');
+  finally
+    Lock.Free;
+  end;
+  AssertTrue('the book being read stays open', S.IsOpen);
+  AssertEquals(FA, S.Book.Path);
+  AssertEquals('the known book keeps its place', 500, Rec.Position);
+  AssertTrue('and is not marked read now', Rec.LastRead = T1);
+  AssertFalse('the library is untouched', Lib.Dirty);
+  L2 := TLibrary.Create(FLibFile);
+  AssertEquals(500, RecordOf(L2, FLong).Position);
+end;
+
+procedure TSessionTest.FailedEncodingChangeKeepsTheBook;
+var
+  Doc: TTextDoc;
+  Start: Integer;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  S.NotePosition(1234);
+  Doc := S.Doc;
+  Start := S.StartPos;
+  AssertTrue(DeleteFile(FLong));
+  AssertFalse(S.ChangeEncoding(beGBK, Err));
+  AssertTrue('the reason', Err <> '');
+  AssertSame('the same document', Doc, S.Doc);
+  AssertEquals('the encoding', 'auto', S.Book.Encoding);
+  AssertEquals(Start, S.StartPos);
+  S.Flush;
+  AssertEquals('the place', 1234, S.Book.Position);
+end;
+
+procedure TSessionTest.OpenWhenSavingThePreviousFails;
+var
+  Lock: TFileStream;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  S.Flush;
+  S.NotePosition(1234);
+  Lock := TFileStream.Create(FLibFile, fmOpenReadWrite or fmShareExclusive);
+  try
+    // nothing to test here where the platform does not enforce the lock
+    if LockIsEnforced(FLibFile) then
+    begin
+      AssertTrue('opens although the library cannot be read', S.Open(FA, T2, Err));
+      AssertEquals(FA, S.Book.Path);
+      AssertEquals('the first book''s place stays in memory', 1234,
+        RecordOf(Lib, FLong).Position);
+      AssertTrue('and the library dirty', Lib.Dirty);
+    end;
+  finally
+    Lock.Free;
+  end;
+  // a save that raises does not stop the open either
+  BreakSaving;
+  S.NotePosition(3);
+  AssertTrue('opens although the save raises', S.Open(FB, T2 + 1, Err));
+  AssertEquals(FB, S.Book.Path);
+  AssertTrue(Lib.Dirty);
+end;
+
+procedure TSessionTest.OpenSavesAtOnce;
+begin
+  AssertTrue(S.Open(FA, T1, Err));
+  AssertFalse(Lib.Dirty);
+  L2 := TLibrary.Create(FLibFile);
+  AssertEquals(1, L2.Count);
+  AssertTrue('with its LastRead', L2.Recent(1)[0].LastRead = T1);
+end;
+
+{ Ledger: idle-open-book protection relies on nothing else dirtying the library. }
+procedure TSessionTest.IdleSessionDoesNotOverwriteAnotherCopysPlace;
+var
+  R: TBookRecord;
+  L3: TLibrary;
+  Marks: TBookmarks;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  S.NotePosition(100);
+  S.Flush;
+  L2 := TLibrary.Create(FLibFile);
+  R := RecordOf(L2, FLong);
+  L2.SetPlace(R, 5000, R.TextLength, '');
+  L2.Save;
+  AssertTrue(S.AddBookmark(3000, T2) <> '');
+  AssertTrue('the bookmark makes the library dirty', Lib.Dirty);
+  S.Flush;
+  S.Flush;   // the first save read the other copy's place: still not this copy's to store
+  L3 := TLibrary.Create(FLibFile);
+  try
+    R := RecordOf(L3, FLong);
+    AssertEquals('the other copy''s place', 5000, R.Position);
+    Marks := L3.Bookmarks(R);
+    AssertEquals('this copy''s bookmark', 1, Length(Marks));
+    AssertEquals(3000, Marks[0].Position);
+  finally
+    L3.Free;
+  end;
+end;
+
+procedure TSessionTest.OpeningTheSameBookAgainKeepsThePlace;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  S.NotePosition(1234);
+  AssertTrue(S.Open(FLong, T2, Err));
+  AssertEquals(1234, S.StartPos);
+  AssertEquals(1, Lib.Count);
+end;
+
+procedure TSessionTest.TocIsBuiltOnOpen;
+var
+  Path: string;
+begin
+  Path := FDir + 'toc.txt';
+  WriteFile(Path, cTocBook);
+  AssertEquals('no book, no TOC', 0, Length(S.Toc));
+  AssertTrue(S.Open(Path, T1, Err));
+  AssertEquals(3, Length(S.Toc));
+  AssertEquals(0, S.Toc[0].Position);
+  AssertTrue(S.Toc[2].Title = UTF8Decode('第三章 结尾'));
+  AssertFalse(S.TocTruncated);
+  S.Close;
+  AssertEquals('closed, no TOC', 0, Length(S.Toc));
+end;
+
+procedure TSessionTest.TocPatternIsRememberedPerBook;
+var
+  Path: string;
+begin
+  Path := FDir + 'parts.txt';
+  WriteFile(Path, cPartBook);
+  AssertTrue(S.Open(Path, T1, Err));
+  AssertEquals('automatic: the chapters', 3, Length(S.Toc));
+  AssertTrue(S.SetTocPattern('^Part', Err));
+  AssertEquals(2, Length(S.Toc));
+  AssertEquals('^Part', S.Book.TocPattern);
+  AssertTrue(S.Open(FA, T2, Err));
+  AssertEquals('another book: automatic', 0, Length(S.Toc));
+  AssertTrue(S.Open(Path, T2 + 1, Err));
+  AssertEquals('the book''s rule is in force', 2, Length(S.Toc));
+  AssertTrue(S.Toc[1].Title = 'Part Two');
+  AssertFalse(S.SetTocPattern('(', Err));
+  AssertTrue('the reason', Err <> '');
+  AssertEquals('the TOC is unchanged', 2, Length(S.Toc));
+  AssertEquals('the rule is unchanged', '^Part', S.Book.TocPattern);
+  L2 := TLibrary.Create(FLibFile);
+  AssertEquals('the rule is in the file', '^Part', RecordOf(L2, Path).TocPattern);
+end;
+
+procedure TSessionTest.AppendedTextKeepsThePlaceAndBookmarks;
+var
+  Marks: TBookmarks;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  S.NotePosition(1000);
+  AssertTrue(S.AddBookmark(3000, T1) <> '');
+  S.Close;
+  AppendFile(FLong, Filler('v', cLongChars));
+  AssertTrue(S.Open(FLong, T2, Err));
+  AssertEquals(2 * cLongChars, S.Doc.Length);
+  AssertEquals('the place', 1000, S.StartPos);
+  Marks := S.Bookmarks;
+  AssertEquals(1, Length(Marks));
+  AssertEquals('the bookmark', 3000, Marks[0].Position);
+end;
+
+{ Ruling R3: the duplicate check sees the bookmarks where the user sees them. }
+procedure TSessionTest.AppendedTextAddsNoDuplicateBookmark;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  AssertTrue(S.AddBookmark(3000, T1) <> '');
+  S.Close;
+  AppendFile(FLong, Filler('v', cLongChars));
+  AssertTrue(S.Open(FLong, T2, Err));
+  AssertEquals('one is already there', '', S.AddBookmark(3000, T2));
+  AssertEquals(1, Length(S.Bookmarks));
+end;
+
+{ The text at the place ran to the old end: its excerpt is shorter than the limit. }
+procedure TSessionTest.PlaceNearTheOldEndSurvivesAppending;
+var
+  Path: string;
+  Place: Integer;
+begin
+  Path := FDir + 'near.txt';
+  WriteFile(Path, cHans + cHans + cHans);
+  AssertTrue(S.Open(Path, T1, Err));
+  Place := S.Doc.Length - 10;
+  S.NotePosition(Place);
+  S.Close;
+  AppendFile(Path, cHans + cHans + cHans);
+  AssertTrue(S.Open(Path, T2, Err));
+  AssertEquals(Place, S.StartPos);
+end;
+
+procedure TSessionTest.ChangedTextScalesThePlace;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  S.NotePosition(1000);
+  S.Close;
+  WriteFile(FLong, Filler('z', 2 * cLongChars));
+  AssertTrue(S.Open(FLong, T2, Err));
+  AssertEquals(1, Lib.Count);
+  AssertEquals(2000, S.StartPos);
+end;
+
+procedure TSessionTest.BookmarkExcerptIsTheTextThere;
+var
+  Path, Id: string;
+  Place: Integer;
+  Marks: TBookmarks;
+  First: string;
+begin
+  Path := FDir + 'paras.txt';
+  WriteFile(Path, cParaBook);
+  AssertTrue(S.Open(Path, T1, Err));
+  Place := S.Doc.ParaStart(1);
+  Id := S.AddBookmark(Place, T1);
+  AssertTrue(Id <> '');
+  Marks := S.Bookmarks;
+  AssertEquals(1, Length(Marks));
+  AssertEquals(Id, Marks[0].Id);
+  AssertEquals(Place, Marks[0].Position);
+  AssertEquals(S.Doc.Length, Marks[0].TextLength);
+  AssertEquals(string(UTF8Encode(S.Doc.Excerpt(Place, 30))), Marks[0].Excerpt);
+  First := UTF8String('雨');
+  AssertEquals('the paragraph''s first character, not its indent', First,
+    Copy(Marks[0].Excerpt, 1, Length(First)));
+end;
+
+procedure TSessionTest.ReadingTimeAccumulates;
+begin
+  AssertTrue(S.Open(FLong, T1, Err));
+  S.AddReadingTime(1);
+  S.AddReadingTime(1);
+  S.AddReadingTime(1);
+  AssertEquals(3, S.ReadSeconds);
+  S.Flush;
+  S.Close;
+  AssertEquals('no book, no time', 0, S.ReadSeconds);
+  AssertTrue(S.Open(FLong, T2, Err));
+  AssertEquals('kept across reopen', 3, S.ReadSeconds);
+  L2 := TLibrary.Create(FLibFile);
+  AssertEquals('and in the file', 3, RecordOf(L2, FLong).ReadSeconds);
 end;
 
 initialization

@@ -163,7 +163,7 @@ end;
 
 function TTextDoc.Excerpt(APos, AMaxChars: Integer): UnicodeString;
 var
-  I, N, O, Taken: Integer;
+  I, N, O, Taken, Cap: Integer;
   C: WideChar;
 begin
   Result := '';
@@ -176,7 +176,11 @@ begin
   while (I <= N) and ((FText[I] = ' ') or (FText[I] = #9) or (FText[I] = #10)
     or (FText[I] = WideChar($3000)) or (FText[I] = WideChar($00A0))) do
     Inc(I);
-  SetLength(Result, 2 * AMaxChars);  // a character is at most two units
+  // a character is at most two units, and no more units are taken than the text has left
+  Cap := N - I + 1;
+  if Int64(AMaxChars) * 2 < Cap then
+    Cap := AMaxChars * 2;
+  SetLength(Result, Cap);
   O := 0;
   Taken := 0;
   while (I <= N) and (Taken < AMaxChars) do

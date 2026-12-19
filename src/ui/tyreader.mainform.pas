@@ -245,22 +245,32 @@ end;
 function TMainForm.OpenBookFile(const APath: string): Boolean;
 var
   Error: string;
+  Place: Integer;
 begin
-  // the session frees the current document: the view must not point at it meanwhile
+  // the session frees the current document once the new one has loaded: the view lets go
+  // of it first
+  Place := FView.Position;
   FView.SetDoc(nil, 0);
   // the library keeps the path; a relative one would not be found from elsewhere
   Result := FSession.Open(ExpandFileName(APath), Now, Error);
   if Result then
-    FView.SetDoc(FSession.Doc, FSession.StartPos);
-  ShowReadingPage(Result);
-  if Result then
   begin
+    FView.SetDoc(FSession.Doc, FSession.StartPos);
+    ShowReadingPage(True);
     Caption := Format(rsTitleWithBook, [FSession.Book.Title]);
     ShowStatus(FSession.Book.Title);
     FocusView;
   end
+  else if FSession.IsOpen then
+  begin
+    // the book being read is still open: back on screen where it was
+    FView.SetDoc(FSession.Doc, Place);
+    ShowReadingPage(True);
+    ShowStatus(Error);
+  end
   else
   begin
+    ShowReadingPage(False);
     Caption := rsAppTitle;
     ShowStatus(Error);
   end;

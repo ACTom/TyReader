@@ -20,6 +20,7 @@ type
     procedure ExcerptStopsAtTheLimit;
     procedure ExcerptNeverSplitsASurrogatePair;
     procedure ExcerptClampsThePosition;
+    procedure ExcerptWithAHugeLimit;
     procedure TextEndingInCrOrCrLf;
     // pins today's behaviour: U+00A0 counts as a blank, so a line of only NBSP is blank
     procedure NonBreakingSpaceLine;
@@ -152,6 +153,25 @@ begin
     AssertTrue(D.Excerpt(-5, 10) = UnicodeString('abc'));
     AssertTrue(D.Excerpt(D.Length + 3, 10) = UnicodeString(''));
     AssertTrue(D.Excerpt(D.Length, 10) = UnicodeString(''));
+  finally
+    D.Free;
+  end;
+end;
+
+{ The buffer is sized by the text left, not by the limit: 2 * High(Integer) overflows on
+  32-bit targets and asks for 8 GB on 64-bit ones. }
+procedure TTextDocTest.ExcerptWithAHugeLimit;
+var
+  D: TTextDoc;
+  Before: PtrUInt;
+begin
+  D := TTextDoc.Create(UnicodeString('ab'#10'cd'));
+  try
+    Before := GetFPCHeapStatus.MaxHeapUsed;
+    AssertTrue(D.Excerpt(0, High(Integer)) = UnicodeString('ab cd'));
+    AssertTrue(D.Excerpt(1, High(Integer)) = UnicodeString('b cd'));
+    AssertTrue('no buffer sized by the limit',
+      GetFPCHeapStatus.MaxHeapUsed - Before < 1024 * 1024);
   finally
     D.Free;
   end;
