@@ -10,7 +10,7 @@ uses
   tyControls.Form, tyControls.GlyphButtons, tyControls.Icons.Lucide, tyControls.Panel,
   tyControls.TyLabel, tyControls.TrackBar, tyControls.ScrollBar, tyControls.ListBox,
   tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint, tyControls.Alert,
-  tyControls.TabSet, tyControls.Splitter,
+  tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
   tyreader.settingsform;
 
@@ -20,6 +20,7 @@ type
     SettingsButton: TTyGlyphButton;
     ModeButton: TTyGlyphButton;
     SidebarButton: TTyGlyphButton;
+    BookmarkButton: TTyGlyphButton;
     OpenButton: TTyGlyphButton;
     NoticeBar: TTyAlert;
     BottomBar: TTyPanel;
@@ -48,11 +49,15 @@ type
     actToggleSidebar: TAction;
     actToggleMode: TAction;
     actSettings: TAction;
+    actAddBookmark: TAction;
+    actJump: TAction;
     actExit: TAction;
     ViewMenu: TTyPopupMenu;
     MenuOpen: TMenuItem;
     MenuCloseBook: TMenuItem;
     MenuToggleSidebar: TMenuItem;
+    MenuAddBookmark: TMenuItem;
+    MenuJump: TMenuItem;
     EncodingMenu: TMenuItem;
     EncAuto: TMenuItem;
     EncUTF8: TMenuItem;
@@ -63,6 +68,10 @@ type
     MenuSeparator: TMenuItem;
     MenuSettings: TMenuItem;
     MenuExit: TMenuItem;
+    BookmarkMenu: TTyPopupMenu;
+    MenuBookmarkGo: TMenuItem;
+    MenuBookmarkRename: TMenuItem;
+    MenuBookmarkDelete: TMenuItem;
     OpenDlg: TTyOpenDialog;
     SaveTimer: TTimer;
     ClockTimer: TTimer;
@@ -96,6 +105,15 @@ type
     procedure TocListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure TocListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
       X, Y: Integer);
+    procedure actAddBookmarkExecute(Sender: TObject);
+    procedure actJumpExecute(Sender: TObject);
+    procedure BookmarkListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure BookmarkListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+      X, Y: Integer);
+    procedure MenuBookmarkGoClick(Sender: TObject);
+    procedure MenuBookmarkRenameClick(Sender: TObject);
+    procedure MenuBookmarkDeleteClick(Sender: TObject);
+    procedure NoticeBarClose(Sender: TObject; var AllowClose: Boolean);
   private
     FSettings: TReaderSettings;
     FLibrary: TLibrary;
@@ -108,6 +126,8 @@ type
     FLastActivity: TDateTime;     // the last reading done in the view; 0 never
     FNewerReported: Boolean;      // rsLibraryNewer has been said
     FSetAsideSeen: Integer;       // the library's SetAsideCount already reported
+    FMarks: TBookmarks;           // the bookmarks behind BookmarkList's rows, in position order
+    FDismissed: string;           // the notice the user closed; not shown again until a save works
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -124,6 +144,10 @@ type
     procedure SelectSideList(AIndex: Integer);
     procedure FillTocList;
     procedure UpdateChapter;
+    procedure FillBookmarkList;
+    procedure SelectBookmark(AIndex: Integer);
+    function SaveNow: Boolean;
+    procedure RenameBookmarkQuery(AIndex: Integer);
     procedure GoToChapter(AIndex: Integer);
     procedure UpdateReadTime;
     procedure ShowReadingPage(AReading: Boolean);
@@ -156,6 +180,14 @@ type
       focus), the window is not minimized and the last reading in the view was at most five
       minutes before ANow. }
     procedure AccrueReading(AActive: Boolean; ANow: TDateTime);
+    { Bookmark the view's place. False when no book is open or one is already there (said in
+      the status line). The row index is the one in BookmarkList. }
+    function AddBookmarkHere: Boolean;
+    function RenameBookmarkAt(AIndex: Integer; const AName: string): Boolean;
+    function DeleteBookmarkAt(AIndex: Integer): Boolean;
+    procedure GoToBookmarkAt(AIndex: Integer);
+    { Percentage ('35%') or character number; False + status text when not understood. }
+    function JumpTo(const AInput: string): Boolean;
     function OpenBookFile(const APath: string): Boolean;   // False + status text on failure; never a dialog
     procedure CloseBook;                                    // back to the recent-books page
     procedure ApplySettings(const ASettings: TReaderSettings);  // to controller, view, scroll bar; saves
@@ -177,7 +209,7 @@ implementation
 
 uses
   tyControls.Controller,
-  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.strings;
+  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.search, tyreader.strings;
 
 {$R *.lfm}
 
@@ -203,6 +235,34 @@ begin
     Result := Format(rsReadMinutes, [ASeconds div 60])
   else
     Result := Format(rsReadHours, [ASeconds div 3600, ASeconds mod 3600 div 60]);
+end;
+
+{ The words of a bookmark's row: its name, or the excerpt; blanks collapsed and cut short,
+  so the percentage after it stays in the narrow sidebar. }
+function BookmarkLabel(const AMark: TBookmark): string;
+const
+  MaxChars = 12;
+var
+  Src, Dst: UnicodeString;
+  I: Integer;
+begin
+  if AMark.Name <> '' then
+    Src := UTF8Decode(AMark.Name)
+  else
+    Src := UTF8Decode(AMark.Excerpt);
+  Dst := '';
+  for I := 1 to Length(Src) do
+    if (Src[I] <= ' ') or (Src[I] = #$3000) then
+    begin
+      if (Dst <> '') and (Dst[Length(Dst)] <> ' ') then
+        Dst := Dst + ' ';
+    end
+    else
+      Dst := Dst + Src[I];
+  Dst := Trim(Dst);
+  if Length(Dst) > MaxChars then
+    Dst := Copy(Dst, 1, MaxChars) + #$2026;
+  Result := UTF8Encode(Dst);
 end;
 
 { TMainForm }
@@ -237,6 +297,8 @@ begin
   actOpen.Hint := rsHintOpen;
   actSettings.Hint := rsHintSettings;
   actToggleSidebar.Hint := rsHintSidebar;
+  actAddBookmark.Hint := rsHintAddBookmark;
+  NoticeBar.OnClose := @NoticeBarClose;
 
   RestoreWindowPlacement;
   ApplyLook(FSettings);
@@ -324,6 +386,7 @@ begin
   begin
     FView.SetDoc(FSession.Doc, FSession.StartPos);
     FillTocList;
+    FillBookmarkList;
     ShowReadingPage(True);
     Caption := Format(rsTitleWithBook, [FSession.Book.Title]);
     FLastActivity := Now;
@@ -360,6 +423,7 @@ begin
   end;
   ReportLibraryState;
   FillTocList;
+  FillBookmarkList;
   Caption := rsAppTitle;
   ShowReadingPage(False);
   ShowNotice(Failure);
@@ -497,7 +561,7 @@ end;
 
 procedure TMainForm.ShowNotice(const AText: string);
 begin
-  if AText = '' then
+  if (AText = '') or ((FDismissed <> '') and (Pos(AText, FDismissed) > 0)) then
     Exit;
   if not NoticeBar.Visible or (NoticeBar.Message = '') then
     NoticeBar.Message := AText
@@ -505,6 +569,12 @@ begin
     NoticeBar.Message := NoticeBar.Message + ' ' + AText;
   NoticeBar.Hint := NoticeBar.Message;   // the strip cuts a long text short
   NoticeBar.Visible := True;
+end;
+
+{ The user closed the strip: what it said is not said again until a save works. }
+procedure TMainForm.NoticeBarClose(Sender: TObject; var AllowClose: Boolean);
+begin
+  FDismissed := NoticeBar.Message;
 end;
 
 procedure TMainForm.ShowStatus(const AText: string);
@@ -584,6 +654,8 @@ begin
   ProgressTrack.Enabled := AReading;
   actCloseBook.Enabled := AReading;
   actToggleSidebar.Enabled := AReading;
+  actAddBookmark.Enabled := AReading;
+  actJump.Enabled := AReading;
   UpdateSidebar;
   RefreshEncodingMenu;
   SyncProgress;
@@ -662,6 +734,8 @@ var
   W: Integer;
 begin
   W := EnsureRange(ScaleFontTo96(SidePanel.Width), SidebarMinWidth, SidebarMaxWidth);
+  if SidePanel.Width <> Scale96ToFont(W) then
+    SidePanel.Width := Scale96ToFont(W);   // a drag past the limit stays at the limit
   if W = FSettings.SidebarWidth then
     Exit;
   FSettings.SidebarWidth := W;
@@ -742,6 +816,221 @@ begin
   Row := TocList.ItemAtPos(Point(X, Y), True);
   if (Row >= 0) and (Row = TocList.ItemIndex) then
     GoToChapter(Row);
+end;
+
+{ The bookmarks of the open book, in position order, or a hint row when there are none. }
+procedure TMainForm.FillBookmarkList;
+var
+  I, J: Integer;
+  Tmp: TBookmark;
+  Shown: string;
+begin
+  FMarks := nil;
+  if FSession.IsOpen then
+    FMarks := FSession.Bookmarks;
+  for I := 1 to High(FMarks) do   // insertion sort: few, and mostly in order already
+  begin
+    Tmp := FMarks[I];
+    J := I - 1;
+    while (J >= 0) and (FMarks[J].Position > Tmp.Position) do
+    begin
+      FMarks[J + 1] := FMarks[J];
+      Dec(J);
+    end;
+    FMarks[J + 1] := Tmp;
+  end;
+  BookmarkList.Items.BeginUpdate;
+  try
+    BookmarkList.Items.Clear;
+    if FSession.IsOpen then
+    begin
+      for I := 0 to High(FMarks) do
+      begin
+        Shown := BookmarkLabel(FMarks[I]);
+        if FMarks[I].TextLength > 0 then
+          Shown := Format(rsBookmarkRow, [Shown,
+            PercentText(FMarks[I].Position / FMarks[I].TextLength)])
+        else
+          Shown := Format(rsBookmarkRow, [Shown, PercentText(0)]);
+        BookmarkList.Items.Add(Shown);
+      end;
+      if Length(FMarks) = 0 then
+        BookmarkList.Items.Add(rsBookmarksEmpty);
+    end;
+  finally
+    BookmarkList.Items.EndUpdate;
+  end;
+  BookmarkList.ItemIndex := -1;
+end;
+
+procedure TMainForm.SelectBookmark(AIndex: Integer);
+begin
+  if Length(FMarks) = 0 then
+    BookmarkList.ItemIndex := -1
+  else
+    BookmarkList.ItemIndex := EnsureRange(AIndex, 0, High(FMarks));
+end;
+
+function TMainForm.AddBookmarkHere: Boolean;
+var
+  Id: string;
+  I, Row: Integer;
+begin
+  Result := False;
+  if not FView.HasDoc then
+    Exit;
+  try
+    Id := FSession.AddBookmark(FView.Position, Now);
+  except
+    on E: Exception do
+    begin
+      ShowNotice(Format(rsSaveFailed, [E.Message]));
+      Exit;
+    end;
+  end;
+  if Id = '' then
+  begin
+    ShowStatus(rsBookmarkExists);
+    Exit;
+  end;
+  Result := True;
+  SaveNow;   // a failure is a notice; the bookmark stays in this run's library
+  FillBookmarkList;
+  Row := -1;
+  for I := 0 to High(FMarks) do
+    if FMarks[I].Id = Id then
+      Row := I;
+  SelectBookmark(Row);
+  if FSettings.SidebarVisible then
+    ShowSideTab(1);
+  ShowStatus(rsBookmarkAdded);
+end;
+
+function TMainForm.RenameBookmarkAt(AIndex: Integer; const AName: string): Boolean;
+begin
+  Result := False;
+  if not FSession.IsOpen or (AIndex < 0) or (AIndex > High(FMarks)) then
+    Exit;
+  try
+    Result := FSession.RenameBookmark(FMarks[AIndex].Id, AName);
+  except
+    on E: Exception do
+      ShowNotice(Format(rsSaveFailed, [E.Message]));
+  end;
+  if not Result then
+    Exit;
+  SaveNow;
+  FillBookmarkList;
+  SelectBookmark(AIndex);
+end;
+
+function TMainForm.DeleteBookmarkAt(AIndex: Integer): Boolean;
+begin
+  Result := False;
+  if not FSession.IsOpen or (AIndex < 0) or (AIndex > High(FMarks)) then
+    Exit;
+  try
+    Result := FSession.RemoveBookmark(FMarks[AIndex].Id);
+  except
+    on E: Exception do
+      ShowNotice(Format(rsSaveFailed, [E.Message]));
+  end;
+  if not Result then
+    Exit;
+  SaveNow;
+  FillBookmarkList;
+  SelectBookmark(AIndex);
+end;
+
+procedure TMainForm.GoToBookmarkAt(AIndex: Integer);
+begin
+  if not FView.HasDoc or (AIndex < 0) or (AIndex > High(FMarks)) then
+    Exit;
+  FView.GotoPos(FMarks[AIndex].Position);
+  FocusView;
+end;
+
+function TMainForm.JumpTo(const AInput: string): Boolean;
+var
+  Target: Integer;
+begin
+  Result := False;
+  if not FView.HasDoc then
+    Exit;
+  if not ParseJumpTarget(AInput, FSession.Doc.Length, Target) then
+  begin
+    ShowStatus(rsJumpInvalid);
+    Exit;
+  end;
+  FView.GotoPos(Target);
+  Result := True;
+end;
+
+procedure TMainForm.RenameBookmarkQuery(AIndex: Integer);
+var
+  Value: string;
+begin
+  if (AIndex < 0) or (AIndex > High(FMarks)) then
+    Exit;
+  Value := FMarks[AIndex].Name;
+  if TyInputQuery(rsRenameBookmarkTitle, rsRenameBookmarkPrompt, Value) then
+    RenameBookmarkAt(AIndex, Trim(Value));
+end;
+
+procedure TMainForm.actAddBookmarkExecute(Sender: TObject);
+begin
+  AddBookmarkHere;
+end;
+
+procedure TMainForm.actJumpExecute(Sender: TObject);
+var
+  Value: string;
+begin
+  Value := '';
+  if TyInputQuery(rsJumpTitle, rsJumpPrompt, Value) and JumpTo(Value) then
+    FocusView;
+end;
+
+procedure TMainForm.BookmarkListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Shift <> [] then
+    Exit;
+  case Key of
+    VK_RETURN: GoToBookmarkAt(BookmarkList.ItemIndex);
+    VK_F2: RenameBookmarkQuery(BookmarkList.ItemIndex);
+    VK_DELETE: DeleteBookmarkAt(BookmarkList.ItemIndex);
+  else
+    Exit;   // the arrows only move the selection
+  end;
+  Key := 0;
+end;
+
+{ A left click: the press selected the row, the release goes there. }
+procedure TMainForm.BookmarkListMouseUp(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+var
+  Row: Integer;
+begin
+  if Button <> mbLeft then
+    Exit;
+  Row := BookmarkList.ItemAtPos(Point(X, Y), True);
+  if (Row >= 0) and (Row = BookmarkList.ItemIndex) then
+    GoToBookmarkAt(Row);
+end;
+
+procedure TMainForm.MenuBookmarkGoClick(Sender: TObject);
+begin
+  GoToBookmarkAt(BookmarkList.ItemIndex);
+end;
+
+procedure TMainForm.MenuBookmarkRenameClick(Sender: TObject);
+begin
+  RenameBookmarkQuery(BookmarkList.ItemIndex);
+end;
+
+procedure TMainForm.MenuBookmarkDeleteClick(Sender: TObject);
+begin
+  DeleteBookmarkAt(BookmarkList.ItemIndex);
 end;
 
 procedure TMainForm.AccrueReading(AActive: Boolean; ANow: TDateTime);
@@ -904,6 +1193,7 @@ begin
   begin
     FView.SetDoc(FSession.Doc, FSession.StartPos);
     FillTocList;   // the session built the chapters of the new text
+    FillBookmarkList;
   end
   else
   begin
@@ -966,14 +1256,24 @@ begin
   Close;
 end;
 
-procedure TMainForm.SaveTimerTimer(Sender: TObject);
+{ Stores the place and the library; a failure is a notice, a success lets the notice the
+  user closed come back should it be needed again. }
+function TMainForm.SaveNow: Boolean;
 begin
+  Result := False;
   try
     FSession.Flush;
+    Result := True;
+    FDismissed := '';
   except
     on E: Exception do
       ShowNotice(Format(rsSaveFailed, [E.Message]));
   end;
+end;
+
+procedure TMainForm.SaveTimerTimer(Sender: TObject);
+begin
+  SaveNow;
   ReportLibraryState;
 end;
 

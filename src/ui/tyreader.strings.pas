@@ -32,6 +32,16 @@ resourcestring
   rsReadLessThanAMinute = '已读不到 1 分钟';
   rsReadMinutes = '已读 %d 分钟';
   rsReadHours = '已读 %d 小时 %d 分';
+  rsBookmarkRow = '%s　%s';
+  rsBookmarksEmpty = '还没有书签。按 Ctrl+B 在当前位置加一个。';
+  rsBookmarkAdded = '已加书签';
+  rsBookmarkExists = '这里已经有书签了';
+  rsRenameBookmarkTitle = '重命名书签';
+  rsRenameBookmarkPrompt = '书签名（留空则显示摘要）：';
+  rsJumpTitle = '跳转';
+  rsJumpPrompt = '输入百分比（如 35%）或第几个字（如 120000）：';
+  rsJumpInvalid = '没看懂要跳到哪里：请输入 0–100% 或一个字数';
+  rsHintAddBookmark = '加书签 (Ctrl+B)';
 
   // settings dialog
   rsDefaultFont = '默认字体';

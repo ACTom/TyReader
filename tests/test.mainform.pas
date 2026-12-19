@@ -67,6 +67,24 @@ type
     procedure SaveFailureIsANotice;
     procedure TwoNoticesAreJoined;
     procedure WritesSidebarSamples;
+    procedure AddBookmarkListsIt;
+    procedure AddingTwiceAtTheSamePlaceIsRefused;
+    procedure BookmarksSurviveARestart;
+    procedure ClickingABookmarkGoesThere;
+    procedure RenameShowsTheNewName;
+    procedure DeleteRemovesIt;
+    procedure DeleteSelectsTheNeighbour;
+    procedure BookmarksAreListedInPositionOrder;
+    procedure JumpToPercent;
+    procedure JumpToCharacter;
+    procedure InvalidJumpSaysSo;
+    procedure BookmarkCommandsNeedABook;
+    procedure BookmarkSaveFailureIsANotice;
+    procedure BookmarkKeysWork;
+    procedure SidebarListsHavePadding;
+    procedure DraggedSidebarIsClamped;
+    procedure DismissedSaveFailureStaysDismissed;
+    procedure WritesBookmarkSample;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -923,6 +941,258 @@ begin
   F.ShowNotice(rsLibraryNewer);
   SaveWindowSample(F, 'window-notice-light.png');
   AssertTrue(FileExists(LookSampleDir + 'window-notice-light.png'));
+end;
+
+{ The first characters of the text at APos, without blanks: how a row starts. }
+function ExcerptStart(AForm: TMainForm; APos: Integer): string;
+var
+  Text: UnicodeString;
+begin
+  Text := StringReplace(AForm.Session.Doc.Excerpt(APos, 30), '　', '', [rfReplaceAll]);
+  Result := UTF8Encode(Copy(Trim(Text), 1, 4));
+end;
+
+procedure TMainFormTest.AddBookmarkListsIt;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals('no bookmarks: a hint row', rsBookmarksEmpty, F.BookmarkList.Items[0]);
+  F.View.GotoPos(5000);
+  AssertTrue(F.AddBookmarkHere);
+  AssertEquals(1, F.BookmarkList.Count);
+  AssertEquals('starts with the excerpt', 1, Pos(ExcerptStart(F, 5000), F.BookmarkList.Items[0]));
+  AssertTrue('and ends with the place', Pos('%', F.BookmarkList.Items[0]) > 0);
+  AssertEquals(0, F.BookmarkList.ItemIndex);
+  AssertEquals(rsBookmarkAdded, F.StatusLabel.Caption);
+  AssertTrue('the bookmarks tab shows', F.BookmarkList.Visible);
+end;
+
+procedure TMainFormTest.AddingTwiceAtTheSamePlaceIsRefused;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  AssertTrue(F.AddBookmarkHere);
+  AssertFalse(F.AddBookmarkHere);
+  AssertEquals(rsBookmarkExists, F.StatusLabel.Caption);
+  AssertEquals(1, F.BookmarkList.Count);
+  F.CloseBook;
+  AssertFalse('no book, no bookmark', F.AddBookmarkHere);
+end;
+
+procedure TMainFormTest.BookmarksSurviveARestart;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  AssertTrue(F.AddBookmarkHere);
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);
+  AssertTrue(F.View.HasDoc);
+  AssertEquals(1, F.BookmarkList.Count);
+  AssertTrue(F.BookmarkList.Items[0] <> rsBookmarksEmpty);
+end;
+
+procedure TMainFormTest.ClickingABookmarkGoesThere;
+var
+  Key: Word;
+  R: TRect;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  AssertTrue(F.AddBookmarkHere);
+  F.View.GotoStart;
+  F.GoToBookmarkAt(0);
+  AssertEquals(5000, F.View.Position);
+  F.View.GotoStart;
+  Key := VK_RETURN;
+  F.BookmarkListKeyDown(F.BookmarkList, Key, []);
+  AssertEquals(5000, F.View.Position);
+  AssertEquals('the key is taken', 0, Key);
+  F.View.GotoStart;
+  R := F.BookmarkList.ItemRect(0);
+  F.BookmarkListMouseUp(F.BookmarkList, mbRight, [], (R.Left + R.Right) div 2,
+    (R.Top + R.Bottom) div 2);
+  AssertEquals('not the right button', 0, F.View.Position);
+  F.BookmarkListMouseUp(F.BookmarkList, mbLeft, [], (R.Left + R.Right) div 2,
+    (R.Top + R.Bottom) div 2);
+  AssertEquals(5000, F.View.Position);
+  F.View.GotoPos(100);
+  F.GoToBookmarkAt(7);   // out of range: nothing
+  AssertEquals(100, F.View.Position);
+  AssertTrue(F.DeleteBookmarkAt(0));
+  F.GoToBookmarkAt(0);   // the hint row goes nowhere
+  AssertEquals(100, F.View.Position);
+end;
+
+procedure TMainFormTest.RenameShowsTheNewName;
+var
+  Excerpt: string;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  AssertTrue(F.AddBookmarkHere);
+  Excerpt := ExcerptStart(F, 5000);
+  AssertTrue(F.RenameBookmarkAt(0, '雨夜'));
+  AssertEquals(1, Pos('雨夜', F.BookmarkList.Items[0]));
+  AssertEquals(0, Pos(Excerpt, F.BookmarkList.Items[0]));
+  AssertTrue(F.RenameBookmarkAt(0, ''));
+  AssertEquals(1, Pos(Excerpt, F.BookmarkList.Items[0]));
+  AssertFalse('no such row', F.RenameBookmarkAt(3, 'x'));
+end;
+
+procedure TMainFormTest.DeleteRemovesIt;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  AssertTrue(F.AddBookmarkHere);
+  AssertTrue(F.DeleteBookmarkAt(0));
+  AssertEquals(1, F.BookmarkList.Count);
+  AssertEquals(rsBookmarksEmpty, F.BookmarkList.Items[0]);
+  AssertFalse('the hint row is no bookmark', F.DeleteBookmarkAt(0));
+end;
+
+procedure TMainFormTest.DeleteSelectsTheNeighbour;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(1000);  F.AddBookmarkHere;
+  F.View.GotoPos(5000);  F.AddBookmarkHere;
+  F.View.GotoPos(9000);  F.AddBookmarkHere;
+  AssertTrue(F.DeleteBookmarkAt(1));
+  AssertEquals(2, F.BookmarkList.Count);
+  AssertEquals('the row now at that index', 1, F.BookmarkList.ItemIndex);
+  AssertTrue(F.DeleteBookmarkAt(1));
+  AssertEquals('the last one', 0, F.BookmarkList.ItemIndex);
+end;
+
+procedure TMainFormTest.BookmarksAreListedInPositionOrder;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(9000);  F.AddBookmarkHere;
+  F.View.GotoPos(1000);  F.AddBookmarkHere;
+  AssertEquals('the new one is selected where it sorts', 0, F.BookmarkList.ItemIndex);
+  F.GoToBookmarkAt(0);
+  AssertEquals(1000, F.View.Position);
+  F.GoToBookmarkAt(1);
+  AssertEquals(9000, F.View.Position);
+end;
+
+procedure TMainFormTest.JumpToPercent;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.JumpTo('50%'));
+  AssertEquals(Round(0.5 * F.Session.Doc.Length), F.View.Position);
+end;
+
+procedure TMainFormTest.JumpToCharacter;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.JumpTo('12345'));
+  AssertEquals(12345, F.View.Position);
+end;
+
+procedure TMainFormTest.InvalidJumpSaysSo;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(777);
+  AssertFalse(F.JumpTo('abc'));
+  AssertEquals(rsJumpInvalid, F.StatusLabel.Caption);
+  AssertEquals(777, F.View.Position);
+end;
+
+procedure TMainFormTest.BookmarkCommandsNeedABook;
+begin
+  AssertFalse(F.actAddBookmark.Enabled);
+  AssertFalse(F.actJump.Enabled);
+  AssertEquals('Ctrl+B', ShortCut(VK_B, [ssCtrl]), F.actAddBookmark.ShortCut);
+  AssertEquals('Ctrl+G', ShortCut(VK_G, [ssCtrl]), F.actJump.ShortCut);
+  AssertTrue('the title bar button', F.BookmarkButton.Action = F.actAddBookmark);
+  AssertTrue('the view menu', F.MenuAddBookmark.Action = F.actAddBookmark);
+  AssertTrue('the view menu', F.MenuJump.Action = F.actJump);
+  AssertFalse(F.JumpTo('50%'));
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.actAddBookmark.Enabled);
+  AssertTrue(F.actJump.Enabled);
+  F.CloseBook;
+  AssertFalse(F.actAddBookmark.Enabled);
+  AssertFalse(F.actJump.Enabled);
+end;
+
+procedure TMainFormTest.BookmarkSaveFailureIsANotice;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  ForceDirectories(FDir + 'library.json.bak');
+  WriteFile(FDir + 'library.json.bak' + PathDelim + 'x.txt', 'x');
+  F.View.GotoPos(5000);
+  AssertTrue('added in memory', F.AddBookmarkHere);
+  AssertTrue('a notice', F.NoticeBar.Visible);
+  AssertEquals(1, Pos(Format(rsSaveFailed, ['']), F.NoticeBar.Message));
+  AssertEquals('still listed', 1, F.BookmarkList.Count);
+  DeleteFile(FDir + 'library.json.bak' + PathDelim + 'x.txt');
+  RemoveDir(FDir + 'library.json.bak');
+end;
+
+procedure TMainFormTest.BookmarkKeysWork;
+var
+  Key: Word;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);  F.AddBookmarkHere;
+  Key := VK_DELETE;
+  F.BookmarkListKeyDown(F.BookmarkList, Key, []);
+  AssertEquals(0, Key);
+  AssertEquals(rsBookmarksEmpty, F.BookmarkList.Items[0]);
+  Key := VK_DELETE;
+  F.BookmarkListKeyDown(F.BookmarkList, Key, []);   // the hint row: nothing, no error
+  AssertEquals(rsBookmarksEmpty, F.BookmarkList.Items[0]);
+end;
+
+procedure TMainFormTest.SidebarListsHavePadding;
+begin
+  AssertTrue(Pos('padding: 2px 8px', F.TocList.StyleOverride) > 0);
+  AssertTrue(Pos('padding: 2px 8px', F.BookmarkList.StyleOverride) > 0);
+  AssertTrue(Pos('padding: 2px 8px', F.SearchList.StyleOverride) > 0);
+end;
+
+procedure TMainFormTest.DraggedSidebarIsClamped;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.SidePanel.Width := 900;
+  F.SideSplitter.OnMoved(F.SideSplitter);
+  AssertEquals(F.Scale96ToFont(600), F.SidePanel.Width);
+  AssertEquals(600, F.Settings.SidebarWidth);
+end;
+
+procedure TMainFormTest.DismissedSaveFailureStaysDismissed;
+var
+  Said: string;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  Said := Format(rsSaveFailed, ['disk full']);
+  F.ShowNotice(Said);
+  AssertTrue(F.NoticeBar.Visible);
+  F.NoticeBar.Close;
+  AssertFalse(F.NoticeBar.Visible);
+  F.ShowNotice(Said);
+  AssertFalse('the same text stays hidden', F.NoticeBar.Visible);
+  F.ShowNotice(rsLibraryNewer);
+  AssertTrue('another text shows', F.NoticeBar.Visible);
+  F.NoticeBar.Close;
+  F.View.NextPage;
+  F.SaveTimerTimer(F.SaveTimer);   // a save that works
+  F.ShowNotice(Said);
+  AssertTrue('shown again after a good save', F.NoticeBar.Visible);
+  AssertEquals(Said, F.NoticeBar.Message);
+end;
+
+procedure TMainFormTest.WritesBookmarkSample;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(3000);   F.AddBookmarkHere;
+  F.View.GotoPos(20000);  F.AddBookmarkHere;
+  F.View.GotoPos(5000);   F.AddBookmarkHere;
+  F.RenameBookmarkAt(1, '雨夜的开头');
+  F.BookmarkList.ItemIndex := 1;
+  F.View.GotoPos(5000);
+  SaveWindowSample(F, 'window-bookmarks-light.png');
+  AssertTrue(FileExists(LookSampleDir + 'window-bookmarks-light.png'));
 end;
 
 initialization

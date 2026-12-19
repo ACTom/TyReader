@@ -25,7 +25,7 @@ object MainForm: TMainForm
     ShowIcon = True
     TabOrder = 0
     object SettingsButton: TTyGlyphButton
-      Left = 786
+      Left = 822
       Top = 4
       Width = 34
       Height = 28
@@ -44,8 +44,28 @@ object MainForm: TMainForm
       GlyphSize = 16
       ShowCaption = False
     end
-    object ModeButton: TTyGlyphButton
+    object BookmarkButton: TTyGlyphButton
       Left = 750
+      Top = 4
+      Width = 34
+      Height = 28
+      Action = actAddBookmark
+      Align = alRight
+      BorderSpacing.Top = 4
+      BorderSpacing.Right = 2
+      BorderSpacing.Bottom = 4
+      ShowHint = True
+      TabStop = False
+      TabOrder = 4
+      StyleClass = 'ghost'
+      StyleOverride = 'border-width: 0; padding: 0;'
+      IconFont = LucideIcons
+      GlyphName = 'bookmark-plus'
+      GlyphSize = 16
+      ShowCaption = False
+    end
+    object ModeButton: TTyGlyphButton
+      Left = 786
       Top = 4
       Width = 34
       Height = 28
@@ -235,7 +255,7 @@ object MainForm: TMainForm
       TabOrder = 1
       OnKeyDown = TocListKeyDown
       OnMouseUp = TocListMouseUp
-      StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; outline: 0px transparent;'
+      StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; padding: 2px 8px; outline: 0px transparent;'
       ItemHeight = 30
     end
     object BookmarkList: TTyListBox
@@ -244,9 +264,12 @@ object MainForm: TMainForm
       Width = 260
       Height = 544
       Align = alClient
+      PopupMenu = BookmarkMenu
       TabOrder = 2
       Visible = False
-      StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; outline: 0px transparent;'
+      OnKeyDown = BookmarkListKeyDown
+      OnMouseUp = BookmarkListMouseUp
+      StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; padding: 2px 8px; outline: 0px transparent;'
       ItemHeight = 30
     end
     object SearchList: TTyListBox
@@ -257,7 +280,7 @@ object MainForm: TMainForm
       Align = alClient
       TabOrder = 3
       Visible = False
-      StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; outline: 0px transparent;'
+      StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; padding: 2px 8px; outline: 0px transparent;'
       ItemHeight = 30
     end
   end
@@ -369,6 +392,16 @@ object MainForm: TMainForm
       Caption = '设置…'
       OnExecute = actSettingsExecute
     end
+    object actAddBookmark: TAction
+      Caption = '加书签'
+      ShortCut = 16450
+      OnExecute = actAddBookmarkExecute
+    end
+    object actJump: TAction
+      Caption = '跳转…'
+      ShortCut = 16455
+      OnExecute = actJumpExecute
+    end
     object actExit: TAction
       Caption = '退出'
       OnExecute = actExitExecute
@@ -386,6 +419,12 @@ object MainForm: TMainForm
     end
     object MenuToggleSidebar: TMenuItem
       Action = actToggleSidebar
+    end
+    object MenuAddBookmark: TMenuItem
+      Action = actAddBookmark
+    end
+    object MenuJump: TMenuItem
+      Action = actJump
     end
     object EncodingMenu: TMenuItem
       Caption = '编码'
@@ -440,6 +479,22 @@ object MainForm: TMainForm
     end
     object MenuExit: TMenuItem
       Action = actExit
+    end
+  end
+  object BookmarkMenu: TTyPopupMenu
+    Left = 280
+    Top = 180
+    object MenuBookmarkGo: TMenuItem
+      Caption = '跳到这里'
+      OnClick = MenuBookmarkGoClick
+    end
+    object MenuBookmarkRename: TMenuItem
+      Caption = '重命名…'
+      OnClick = MenuBookmarkRenameClick
+    end
+    object MenuBookmarkDelete: TMenuItem
+      Caption = '删除'
+      OnClick = MenuBookmarkDeleteClick
     end
   end
   object OpenDlg: TTyOpenDialog
