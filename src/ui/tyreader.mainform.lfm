@@ -16,6 +16,7 @@ object MainForm: TMainForm
   OnDestroy = FormDestroy
   OnDropFiles = FormDropFiles
   OnResize = FormResize
+  OnWindowStateChange = FormWindowStateChange
   LCLVersion = '4.4.0.0'
   object WindowBar: TTyTitleBar
     Left = 0
@@ -46,7 +47,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object BookmarkButton: TTyGlyphButton
-      Left = 750
+      Left = 714
       Top = 4
       Width = 34
       Height = 28
@@ -85,8 +86,28 @@ object MainForm: TMainForm
       GlyphSize = 16
       ShowCaption = False
     end
+    object AutoTurnButton: TTyGlyphButton
+      Left = 750
+      Top = 4
+      Width = 34
+      Height = 28
+      Action = actAutoTurn
+      Align = alRight
+      BorderSpacing.Top = 4
+      BorderSpacing.Right = 2
+      BorderSpacing.Bottom = 4
+      ShowHint = True
+      TabStop = False
+      TabOrder = 6
+      StyleClass = 'ghost'
+      StyleOverride = 'border-width: 0; padding: 0;'
+      IconFont = LucideIcons
+      GlyphName = 'play'
+      GlyphSize = 16
+      ShowCaption = False
+    end
     object FindButton: TTyGlyphButton
-      Left = 714
+      Left = 678
       Top = 4
       Width = 34
       Height = 28
@@ -106,7 +127,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object SidebarButton: TTyGlyphButton
-      Left = 678
+      Left = 642
       Top = 4
       Width = 34
       Height = 28
@@ -126,7 +147,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object OpenButton: TTyGlyphButton
-      Left = 642
+      Left = 606
       Top = 4
       Width = 34
       Height = 28
@@ -512,17 +533,14 @@ object MainForm: TMainForm
     Top = 120
     object actOpen: TAction
       Caption = '打开…'
-      ShortCut = 16463
       OnExecute = actOpenExecute
     end
     object actCloseBook: TAction
       Caption = '关闭本书'
-      ShortCut = 16471
       OnExecute = actCloseBookExecute
     end
     object actToggleSidebar: TAction
       Caption = '侧栏'
-      ShortCut = 16468
       OnExecute = actToggleSidebarExecute
     end
     object actToggleMode: TAction
@@ -535,17 +553,14 @@ object MainForm: TMainForm
     end
     object actAddBookmark: TAction
       Caption = '加书签'
-      ShortCut = 16450
       OnExecute = actAddBookmarkExecute
     end
     object actJump: TAction
       Caption = '跳转…'
-      ShortCut = 16455
       OnExecute = actJumpExecute
     end
     object actFind: TAction
       Caption = '查找'
-      ShortCut = 16454
       OnExecute = actFindExecute
     end
     object actTocRules: TAction
@@ -554,17 +569,56 @@ object MainForm: TMainForm
     end
     object actFindNext: TAction
       Caption = '查找下一个'
-      ShortCut = 114
       OnExecute = actFindNextExecute
     end
     object actFindPrev: TAction
       Caption = '查找上一个'
-      ShortCut = 8306
       OnExecute = actFindPrevExecute
     end
     object actExit: TAction
       Caption = '退出'
       OnExecute = actExitExecute
+    end
+    object actFullScreen: TAction
+      Caption = '全屏'
+    end
+    object actAutoTurn: TAction
+      Caption = '自动翻页'
+      OnExecute = actAutoTurnExecute
+    end
+    object actSaveAs: TAction
+      Caption = '另存为 UTF-8…'
+    end
+    object actCopyPage: TAction
+      Caption = '复制当前页…'
+    end
+    object actNextLine: TAction
+      Caption = '下一行'
+      OnExecute = actNextLineExecute
+    end
+    object actPrevLine: TAction
+      Caption = '上一行'
+      OnExecute = actPrevLineExecute
+    end
+    object actNextPage: TAction
+      Caption = '下一页'
+      OnExecute = actNextPageExecute
+    end
+    object actPrevPage: TAction
+      Caption = '上一页'
+      OnExecute = actPrevPageExecute
+    end
+    object actNextParagraph: TAction
+      Caption = '下一段'
+      OnExecute = actNextParagraphExecute
+    end
+    object actGotoStart: TAction
+      Caption = '到开头'
+      OnExecute = actGotoStartExecute
+    end
+    object actGotoEnd: TAction
+      Caption = '到末尾'
+      OnExecute = actGotoEndExecute
     end
   end
   object ViewMenu: TTyPopupMenu

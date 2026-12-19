@@ -17,8 +17,9 @@ type
   TPictureQuality = (pqNone, pqFast, pqFine);
 
   { The reading surface: paints the visible lines of a book in the theme's colours, or the
-    reading scheme's (and its picture), with the reader's own font, and turns keys and the
-    wheel into pager moves; turns the pages itself when asked (auto turning). Geometry (size,
+    reading scheme's (and its picture), with the reader's own font, and turns the wheel into
+    pager moves; turns the pages itself when asked (auto turning). It has no keys of its own:
+    the window turns the keys pressed on it into commands (its OnKeyDown). Geometry (size,
     PPI, settings) is checked lazily at the start of every public method and every paint.
 
     A frame is laid together from kept layers: the background (everything under the text) and,
@@ -175,7 +176,6 @@ type
   protected
     function GetStyleTypeKey: string; override;
     procedure Paint; override;
-    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer;
@@ -2011,6 +2011,8 @@ begin
   PaintFrame(Canvas, ClientRect, CurrentPPI);
 end;
 
+{ The paging keys are the page's, whatever the modifiers: they reach OnKeyDown, where the
+  window's key table decides what they do, instead of moving the focus. }
 procedure TTyReaderView.CMWantSpecialKey(var Message: TLMKey);
 begin
   case Message.CharCode of
@@ -2019,34 +2021,6 @@ begin
   else
     inherited;
   end;
-end;
-
-procedure TTyReaderView.KeyDown(var Key: Word; Shift: TShiftState);
-var
-  Handled: Boolean;
-begin
-  inherited KeyDown(Key, Shift);
-  if Key = 0 then
-    Exit;
-  Handled := True;
-  case Key of
-    VK_UP:
-      PrevLine;
-    VK_DOWN:
-      if ssCtrl in Shift then NextParagraph else NextLine;
-    VK_PRIOR, VK_LEFT:
-      PrevPage;
-    VK_NEXT, VK_RIGHT, VK_SPACE:
-      NextPage;
-    VK_HOME:
-      if ssCtrl in Shift then GotoStart else Handled := False;
-    VK_END:
-      if ssCtrl in Shift then GotoEnd else Handled := False;
-  else
-    Handled := False;
-  end;
-  if Handled then
-    Key := 0;
 end;
 
 { A button held on the page pauses auto turning until the last one held is let go. }

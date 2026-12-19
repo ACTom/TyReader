@@ -12,7 +12,8 @@ uses
   tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint, tyControls.Alert,
   tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
-  tyreader.search, tyreader.settingsform, tyreader.tocrulesform;
+  tyreader.search, tyreader.settingsform, tyreader.tocrulesform,
+  tyreader.commands;   // after Menus: ShortcutToText is the fixed English form
 
 const
   MaxListedHits = 1000;   // rows of the search results list; the rest are reached with "next"
@@ -27,6 +28,7 @@ type
     SidebarButton: TTyGlyphButton;
     FindButton: TTyGlyphButton;
     BookmarkButton: TTyGlyphButton;
+    AutoTurnButton: TTyGlyphButton;
     OpenButton: TTyGlyphButton;
     NoticeBar: TTyAlert;
     BottomBar: TTyPanel;
@@ -69,6 +71,17 @@ type
     actFindNext: TAction;
     actFindPrev: TAction;
     actExit: TAction;
+    actFullScreen: TAction;
+    actAutoTurn: TAction;
+    actSaveAs: TAction;
+    actCopyPage: TAction;
+    actNextLine: TAction;
+    actPrevLine: TAction;
+    actNextPage: TAction;
+    actPrevPage: TAction;
+    actNextParagraph: TAction;
+    actGotoStart: TAction;
+    actGotoEnd: TAction;
     ViewMenu: TTyPopupMenu;
     MenuOpen: TMenuItem;
     MenuCloseBook: TMenuItem;
@@ -157,6 +170,15 @@ type
     procedure SearchListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure SearchListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
       X, Y: Integer);
+    procedure FormWindowStateChange(Sender: TObject);
+    procedure actAutoTurnExecute(Sender: TObject);
+    procedure actNextLineExecute(Sender: TObject);
+    procedure actPrevLineExecute(Sender: TObject);
+    procedure actNextPageExecute(Sender: TObject);
+    procedure actPrevPageExecute(Sender: TObject);
+    procedure actNextParagraphExecute(Sender: TObject);
+    procedure actGotoStartExecute(Sender: TObject);
+    procedure actGotoEndExecute(Sender: TObject);
   private
     FSettings: TReaderSettings;
     FLibrary: TLibrary;
@@ -180,11 +202,21 @@ type
     FSearchedRegex: Boolean;
     FOnConfirm: TConfirmEvent;
     FRecentRefreshes: Integer;
+    { The shortcuts in effect: the settings' lists with every key on one command only
+      (ApplyShortcuts). The reading commands' keys are only here, for ViewKeyDown. }
+    FKeys: array[TCommand] of TShortcuts;
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure ViewMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
       MousePos: TPoint; var Handled: Boolean);
+    procedure ViewAutoTurnStopped(Sender: TObject);
+    procedure UpdateAutoTurnButton;
+    procedure UpdateHints;
+    function HintName(ACommand: TCommand): string;
+    function KeyText(ACommand: TCommand): string;
+    function RecentEmptyText: string;
+    function BookmarksEmptyText: string;
     procedure SyncProgress;
     function IdleStatusText: string;
     procedure SetStatusText(const AText: string);
@@ -242,8 +274,8 @@ type
     { 0 the chapters, 1 the bookmarks, 2 the search results; shows the sidebar. }
     procedure ShowSideTab(AIndex: Integer);
     { One second of reading, counted when a book is open, AActive (the application has the
-      focus), the window is not minimized and the last reading in the view was at most five
-      minutes before ANow. }
+      focus), the window is not minimized, and the view is turning its pages by itself or the
+      user's last reading in it was at most five minutes before ANow. }
     procedure AccrueReading(AActive: Boolean; ANow: TDateTime);
     { Bookmark the view's place. False when no book is open or one is already there (said in
       the status line). The row index is the one in BookmarkList. }
@@ -284,6 +316,23 @@ type
     property OnConfirm: TConfirmEvent read FOnConfirm write FOnConfirm;
     { How many times the recent list was rebuilt. }
     property RecentRefreshes: Integer read FRecentRefreshes;
+    { The action of ACommand; every command has one of its own. }
+    function ActionOf(ACommand: TCommand): TAction;
+    { The settings' shortcuts put in effect: a global command's on its action (ShortCut, the
+      others in SecondaryShortCuts); a reading command's in the page's key table only, its
+      action keeping ShortCut = 0, so the find box and the lists keep their keys. A key two
+      commands list is the first one's in TCommand order. The hints and the rows of the empty
+      lists follow. ApplySettings and the settings dialog's changes run it. }
+    procedure ApplyShortcuts;
+    { '查找 (Ctrl+F)': the name the command's button shows as its hint and its first shortcut
+      in effect; the name alone when it has none. }
+    function ShortcutHint(ACommand: TCommand): string;
+    { What the window's change to AState means for the page: minimized, auto turning waits;
+      shown again, it goes on. OnWindowStateChange runs it; public for the tests. }
+    procedure WindowStateChanged(AState: TWindowState);
+    { The user's last reading in the view (a key, the wheel, a move not made by auto turning);
+      0 never. Writable for the tests. }
+    property LastActivity: TDateTime read FLastActivity write FLastActivity;
   end;
 
 { How long a book has been read, for the status bar. }
@@ -383,16 +432,11 @@ begin
   FView.OnResize := @ViewResized;
   FView.OnKeyDown := @ViewKeyDown;
   FView.OnMouseWheel := @ViewMouseWheel;
+  FView.OnAutoTurnStopped := @ViewAutoTurnStopped;
 
   OpenDlg.Filter := BookFileFilter;
   OpenDlg.Title := rsOpenDialogTitle;
-  actOpen.Hint := rsHintOpen;
-  actSettings.Hint := rsHintSettings;
-  actToggleSidebar.Hint := rsHintSidebar;
-  actAddBookmark.Hint := rsHintAddBookmark;
-  actFind.Hint := rsHintFind;
-  actFindNext.Hint := rsHintFindNext;
-  actFindPrev.Hint := rsHintFindPrev;
+  // the actions' hints come with their shortcuts (ApplyLook -> ApplyShortcuts)
   FindBox.TextHint := rsFindBoxHint;
   RegexButton.Hint := rsHintRegex;
   FindCloseButton.Hint := rsHintCloseFind;
@@ -428,6 +472,11 @@ begin
   SaveTimer.Enabled := False;
   ClockTimer.Enabled := False;
   StatusTimer.Enabled := False;
+  if FView <> nil then
+  begin
+    FView.StopAutoTurn;   // the view's own timer
+    FView.OnAutoTurnStopped := nil;
+  end;
   if FSession <> nil then
     PersistState;   // a failure has nobody left to tell
   if FView <> nil then
@@ -556,6 +605,7 @@ begin
   TyDefaultController.Mode := FSettings.ThemeMode;
   FView.ApplySettings(FSettings);
   ReadScroll.Visible := (FSettings.ScrollBarMode <> 'hidden') and FView.HasDoc;
+  ApplyShortcuts;
   UpdateModeButton;
   SidePanel.Width := Scale96ToFont(FSettings.SidebarWidth);
   SideTabs.TabIndex := FSettings.SidebarTab;
@@ -579,10 +629,12 @@ begin
   end;
 end;
 
+{ A move the user made is reading; one auto turning made is not (AccrueReading counts auto
+  turning by itself). }
 procedure TMainForm.ViewPositionChanged(Sender: TObject);
 begin
   SyncProgress;
-  if FView.HasDoc then
+  if FView.HasDoc and not FView.LastMoveWasAuto then
     FLastActivity := Now;
   UpdateChapter;
 end;
@@ -593,14 +645,25 @@ begin
 end;
 
 { A key or the wheel in the view is reading, even where it does not move the page. Esc closes
-  the find bar while it shows. }
+  the find bar while it shows. A reading command's key, the whole combination with its
+  modifiers, runs that command's action: those keys are on no action, so they act here only,
+  while the page has the focus. }
 procedure TMainForm.ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+var
+  Command: TCommand;
 begin
   FLastActivity := Now;
   if (Key = VK_ESCAPE) and (Shift = []) and FindBar.Visible then
   begin
     CloseFindBar;
     Key := 0;
+  end
+  // the same reading of a key as the action list's (TCustomActionList.IsShortCut)
+  else if (Key <> 0) and FindShortcutOwner(FKeys, KeyToShortCut(Key, Shift), Command)
+    and (Command in ReadingCommands) then
+  begin
+    Key := 0;
+    ActionOf(Command).Execute;
   end;
 end;
 
@@ -770,9 +833,13 @@ begin
 end;
 
 procedure TMainForm.ShowReadingPage(AReading: Boolean; ARefresh: Boolean);
+var
+  C: TCommand;
 begin
   if not AReading and ARefresh then
     RefreshRecentList;
+  if not AReading then
+    FView.StopAutoTurn;   // SetDoc(nil) has done it already; the recent page never turns
   RecentTitle.Visible := not AReading;
   RecentList.Visible := not AReading;
   FView.Visible := AReading;
@@ -786,6 +853,12 @@ begin
   actTocRules.Enabled := AReading;
   actFindNext.Enabled := AReading;
   actFindPrev.Enabled := AReading;
+  actAutoTurn.Enabled := AReading;
+  actSaveAs.Enabled := AReading;
+  for C := Low(TCommand) to High(TCommand) do
+    if C in ReadingCommands then
+      ActionOf(C).Enabled := AReading;
+  UpdateAutoTurnButton;   // a new document stopped auto turning
   if not AReading then
     FindBar.Visible := False;
   UpdateSidebar;
@@ -987,7 +1060,7 @@ begin
         BookmarkList.Items.Add(Shown);
       end;
       if Length(FMarks) = 0 then
-        BookmarkList.Items.Add(rsBookmarksEmpty);
+        BookmarkList.Items.Add(BookmarksEmptyText);
     end;
   finally
     BookmarkList.Items.EndUpdate;
@@ -1426,8 +1499,8 @@ procedure TMainForm.AccrueReading(AActive: Boolean; ANow: TDateTime);
 begin
   if not FSession.IsOpen then
     Exit;
-  if AActive and (WindowState <> wsMinimized) and (FLastActivity > 0)
-    and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000) then
+  if AActive and (WindowState <> wsMinimized) and (FView.AutoTurning or ((FLastActivity > 0)
+    and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000))) then
     FSession.AddReadingTime(1);
   UpdateReadTime;   // another copy's time comes in with a save, too
 end;
@@ -1477,7 +1550,7 @@ begin
       RecentList.Items.Add(Row);
     end;
     if Length(FRecent) = 0 then
-      RecentList.Items.Add(rsRecentEmpty);
+      RecentList.Items.Add(RecentEmptyText);
   finally
     RecentList.Items.EndUpdate;
   end;
@@ -1503,15 +1576,20 @@ end;
 procedure TMainForm.UpdateModeButton;
 begin
   if FSettings.ThemeMode = 'dark' then
-  begin
-    ModeButton.GlyphName := 'sun';
-    actToggleMode.Hint := rsHintLightMode;
-  end
+    ModeButton.GlyphName := 'sun'
   else
-  begin
     ModeButton.GlyphName := 'moon';
-    actToggleMode.Hint := rsHintDarkMode;
-  end;
+  actToggleMode.Hint := ShortcutHint(cmToggleMode);
+end;
+
+{ Play while the pages stand still, pause while they turn. }
+procedure TMainForm.UpdateAutoTurnButton;
+begin
+  if FView.AutoTurning then
+    AutoTurnButton.GlyphName := 'pause'
+  else
+    AutoTurnButton.GlyphName := 'play';
+  actAutoTurn.Hint := ShortcutHint(cmAutoTurn);
 end;
 
 procedure TMainForm.UpdateClock;
@@ -1642,6 +1720,7 @@ begin
     ShowStatus(Error);
   end;
   RefreshEncodingMenu;
+  UpdateAutoTurnButton;   // a new document stopped auto turning
 end;
 
 procedure TMainForm.actOpenExecute(Sender: TObject);
@@ -1830,6 +1909,239 @@ begin
         Result := Format(rsSaveFailed, [E.Message]);
     end;
   end;
+end;
+
+{ --- commands and their shortcuts --- }
+
+function TMainForm.ActionOf(ACommand: TCommand): TAction;
+begin
+  Result := nil;
+  case ACommand of
+    cmOpen: Result := actOpen;
+    cmCloseBook: Result := actCloseBook;
+    cmToggleSidebar: Result := actToggleSidebar;
+    cmToggleMode: Result := actToggleMode;
+    cmSettings: Result := actSettings;
+    cmAddBookmark: Result := actAddBookmark;
+    cmJump: Result := actJump;
+    cmFind: Result := actFind;
+    cmFindNext: Result := actFindNext;
+    cmFindPrev: Result := actFindPrev;
+    cmTocRules: Result := actTocRules;
+    cmFullScreen: Result := actFullScreen;
+    cmAutoTurn: Result := actAutoTurn;
+    cmSaveAs: Result := actSaveAs;
+    tyreader.commands.cmExit: Result := actExit;   // a form has a CMExit of its own
+    cmCopyPage: Result := actCopyPage;
+    cmNextLine: Result := actNextLine;
+    cmPrevLine: Result := actPrevLine;
+    cmNextPage: Result := actNextPage;
+    cmPrevPage: Result := actPrevPage;
+    cmNextParagraph: Result := actNextParagraph;
+    cmGotoStart: Result := actGotoStart;
+    cmGotoEnd: Result := actGotoEnd;
+  end;
+end;
+
+{ Every key goes to one command: the first, in TCommand order, that lists it. A settings file
+  edited by hand can give a key to two commands, or list it twice for one; the shortcuts page
+  does not let that happen. }
+procedure TMainForm.ApplyShortcuts;
+var
+  C: TCommand;
+  Taken: TShortcuts;   // the keys given out so far, Count of them
+  Count, I: Integer;
+  Key: Word;
+  Act: TAction;
+
+  function IsTaken(AKey: Word): Boolean;
+  var
+    J: Integer;
+  begin
+    Result := False;
+    for J := 0 to Count - 1 do
+      if Taken[J] = AKey then
+        Exit(True);
+  end;
+
+begin
+  Taken := nil;
+  Count := 0;
+  for C := Low(TCommand) to High(TCommand) do
+  begin
+    FKeys[C] := nil;
+    for I := 0 to High(FSettings.Shortcuts[C]) do
+    begin
+      Key := FSettings.Shortcuts[C][I];
+      if (Key = 0) or IsTaken(Key) then
+        Continue;
+      if Count = Length(Taken) then
+        SetLength(Taken, Count * 2 + 8);
+      Taken[Count] := Key;
+      Inc(Count);
+      SetLength(FKeys[C], Length(FKeys[C]) + 1);
+      FKeys[C][High(FKeys[C])] := Key;
+    end;
+    // a key the focused control leaves in its KeyDown goes to the action that has it, before
+    // the control can type it: on an action, a reading command's Space would never reach the
+    // find box
+    Act := ActionOf(C);
+    Act.SecondaryShortCuts.Clear;
+    if (C in ReadingCommands) or (Length(FKeys[C]) = 0) then
+      Act.ShortCut := 0
+    else
+    begin
+      Act.ShortCut := FKeys[C][0];
+      for I := 1 to High(FKeys[C]) do
+        Act.SecondaryShortCuts.AddObject(ShortcutToText(FKeys[C][I]),
+          TObject(PtrUInt(FKeys[C][I])));
+    end;
+  end;
+  UpdateHints;
+  // the rows of the empty lists say how to fill them
+  if (Length(FRecent) = 0) and (RecentList.Count = 1) then
+    RecentList.Items[0] := RecentEmptyText;
+  if FSession.IsOpen and (Length(FMarks) = 0) and (BookmarkList.Count = 1) then
+    BookmarkList.Items[0] := BookmarksEmptyText;
+end;
+
+{ The first shortcut of ACommand in effect, as text; '' when it has none. }
+function TMainForm.KeyText(ACommand: TCommand): string;
+begin
+  Result := '';
+  if Length(FKeys[ACommand]) > 0 then
+    Result := ShortcutToText(FKeys[ACommand][0]);
+end;
+
+{ The words of ACommand's hint, without the shortcut: what its button does now. }
+function TMainForm.HintName(ACommand: TCommand): string;
+begin
+  case ACommand of
+    cmOpen: Result := rsHintOpen;
+    cmToggleSidebar: Result := rsHintSidebar;
+    cmSettings: Result := rsHintSettings;
+    cmAddBookmark: Result := rsHintAddBookmark;
+    cmFind: Result := rsHintFind;
+    cmFindNext: Result := rsHintFindNext;
+    cmFindPrev: Result := rsHintFindPrev;
+    cmToggleMode:
+      if FSettings.ThemeMode = 'dark' then
+        Result := rsHintLightMode
+      else
+        Result := rsHintDarkMode;
+    cmAutoTurn:
+      if (FView <> nil) and FView.AutoTurning then
+        Result := rsHintAutoTurnStop
+      else
+        Result := rsHintAutoTurnStart;
+  else
+    Result := CommandName(ACommand);
+  end;
+end;
+
+function TMainForm.ShortcutHint(ACommand: TCommand): string;
+var
+  Key: string;
+begin
+  Result := HintName(ACommand);
+  Key := KeyText(ACommand);
+  if Key <> '' then
+    Result := Format(rsHintWithShortcut, [Result, Key]);
+end;
+
+{ An action's hint is its controls' hint. }
+procedure TMainForm.UpdateHints;
+var
+  C: TCommand;
+begin
+  for C := Low(TCommand) to High(TCommand) do
+    ActionOf(C).Hint := ShortcutHint(C);
+end;
+
+function TMainForm.RecentEmptyText: string;
+begin
+  if KeyText(cmOpen) <> '' then
+    Result := Format(rsRecentEmpty, [KeyText(cmOpen)])
+  else
+    Result := rsRecentEmptyNoKey;
+end;
+
+function TMainForm.BookmarksEmptyText: string;
+begin
+  if KeyText(cmAddBookmark) <> '' then
+    Result := Format(rsBookmarksEmpty, [KeyText(cmAddBookmark)])
+  else
+    Result := rsBookmarksEmptyNoKey;
+end;
+
+{ --- auto turning --- }
+
+procedure TMainForm.actAutoTurnExecute(Sender: TObject);
+begin
+  if FView.AutoTurning then
+    FView.StopAutoTurn
+  else
+    FView.StartAutoTurn;   // nothing at the end of the book
+  UpdateAutoTurnButton;
+end;
+
+{ It reached the end of the book. }
+procedure TMainForm.ViewAutoTurnStopped(Sender: TObject);
+begin
+  UpdateAutoTurnButton;
+  ShowStatus(rsAutoTurnEnded);
+end;
+
+procedure TMainForm.WindowStateChanged(AState: TWindowState);
+begin
+  if FView = nil then
+    Exit;   // the form file is still being read
+  if AState = wsMinimized then
+    FView.PauseAutoTurn(apMinimized)
+  else
+    FView.ResumeAutoTurn(apMinimized);
+end;
+
+procedure TMainForm.FormWindowStateChange(Sender: TObject);
+begin
+  WindowStateChanged(WindowState);
+end;
+
+{ --- the reading commands: their keys act on the page only (ViewKeyDown) --- }
+
+procedure TMainForm.actNextLineExecute(Sender: TObject);
+begin
+  FView.NextLine;
+end;
+
+procedure TMainForm.actPrevLineExecute(Sender: TObject);
+begin
+  FView.PrevLine;
+end;
+
+procedure TMainForm.actNextPageExecute(Sender: TObject);
+begin
+  FView.NextPage;
+end;
+
+procedure TMainForm.actPrevPageExecute(Sender: TObject);
+begin
+  FView.PrevPage;
+end;
+
+procedure TMainForm.actNextParagraphExecute(Sender: TObject);
+begin
+  FView.NextParagraph;
+end;
+
+procedure TMainForm.actGotoStartExecute(Sender: TObject);
+begin
+  FView.GotoStart;
+end;
+
+procedure TMainForm.actGotoEndExecute(Sender: TObject);
+begin
+  FView.GotoEnd;
 end;
 
 end.

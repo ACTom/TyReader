@@ -52,7 +52,7 @@ type
     procedure ResizesKeepThePositionExactly;
     procedure RenderingAtAnotherPPIKeepsThePosition;
     procedure ReadingFontIsFoundUnderAnyOfItsNames;
-    procedure KeysPage;
+    procedure PageKeysAreLeftToTheForm;
     procedure ZeroSizeDoesNotHang;
     procedure ClearingTheDocumentResets;
     procedure WritesLookSamples;
@@ -543,13 +543,32 @@ begin
     AssertTrue('installed under one of its names, so found', Found <> '');
 end;
 
-procedure TViewTest.KeysPage;
+{ The view has no key table of its own: the main window turns the keys pressed on the page into
+  commands (its OnKeyDown; tested in test.mainform). The view claims the paging keys, whatever
+  the modifiers, so they reach that table instead of moving the focus. }
+procedure TViewTest.PageKeysAreLeftToTheForm;
+const
+  Claimed: array[0..8] of Word = (VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_PRIOR, VK_NEXT,
+    VK_HOME, VK_END, VK_SPACE);
+  AltBit = $20000000;   // the Alt flag of a key message's KeyData
 var
   Key: Word;
+  I: Integer;
 begin
-  Key := VK_NEXT;   V.KeyDown(Key, []);  AssertTrue(V.Position > 0);  AssertEquals(0, Key);
-  Key := VK_PRIOR;  V.KeyDown(Key, []);  AssertEquals(0, V.Position);
-  Key := VK_A;      V.KeyDown(Key, []);  AssertEquals(VK_A, Key);     // not ours
+  Key := VK_NEXT;  V.KeyDown(Key, []);
+  AssertEquals('the view does not page by itself', 0, V.Position);
+  AssertEquals('nor takes the key', VK_NEXT, Key);
+  Key := VK_DOWN;  V.KeyDown(Key, [ssCtrl]);
+  AssertEquals('nor with a modifier', 0, V.Position);
+  for I := Low(Claimed) to High(Claimed) do
+  begin
+    AssertEquals('claims key ' + IntToStr(Claimed[I]), 1,
+      V.Perform(CM_WANTSPECIALKEY, Claimed[I], 0));
+    AssertEquals('claims key ' + IntToStr(Claimed[I]) + ' with Alt', 1,
+      V.Perform(CM_WANTSPECIALKEY, Claimed[I], AltBit));
+  end;
+  AssertEquals('not a letter', 0, V.Perform(CM_WANTSPECIALKEY, VK_A, 0));
+  AssertEquals('nor Tab: it moves the focus', 0, V.Perform(CM_WANTSPECIALKEY, VK_TAB, 0));
 end;
 
 procedure TViewTest.ZeroSizeDoesNotHang;

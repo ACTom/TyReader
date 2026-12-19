@@ -5,10 +5,12 @@ unit test.mainform;
 interface
 
 uses
-  Classes, SysUtils, Types, Math, Controls, StdCtrls, Graphics, LCLType, Menus, Forms, FileUtil,
+  Classes, SysUtils, Types, Math, Controls, StdCtrls, Graphics, LCLType, LMessages, Menus, Forms,
+  ActnList, FileUtil,
   fpcunit, testregistry,
   tyControls.Controller, tyControls.Base, tyControls.Form,
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
+  tyreader.commands,
   test.view, test.support;
 
 type
@@ -22,6 +24,9 @@ type
     FAskCount: Integer;
     function Confirm(const AText: string): Boolean;
     procedure WriteFile(const AName: string; const ABytes: RawByteString);
+    function PressOnPage(AKey: Word; AShift: TShiftState): Word;
+    procedure SetShortcuts(ACommand: TCommand; const AKeys: array of Word);
+    function PageAfter(AFrom: Integer; ACommand: TCommand): Integer;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -121,6 +126,20 @@ type
     procedure TocPatternSurvivesARestart;
     procedure BadTocPatternChangesNothing;
     procedure TocRulesNeedABook;
+    procedure EveryCommandHasAnAction;
+    procedure ReadingKeysWorkOnThePage;
+    procedure ModifiersAreNotIgnored;
+    procedure ReadingKeysDoNotStealTheFindBox;
+    procedure CustomShortcutIsUsed;
+    procedure HintsFollowShortcuts;
+    procedure DuplicateKeysAreResolved;
+    procedure AutoTurnStartsAndStops;
+    procedure AutoTurnEndSaysSo;
+    procedure ClosingTheBookStopsAutoTurn;
+    procedure MinimizePausesAutoTurn;
+    procedure AutoTurnCountsAsReading;
+    procedure AutoMovesAreNotUserActivity;
+    procedure KeyAndWheelCountAsActivity;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -165,6 +184,17 @@ begin
   TyDefaultController.Mode := 'light';
 end;
 
+{ The rows an empty recent list and an empty bookmark list show with the default shortcuts. }
+function RecentEmptyRow: string;
+begin
+  Result := Format(rsRecentEmpty, ['Ctrl+O']);
+end;
+
+function BookmarksEmptyRow: string;
+begin
+  Result := Format(rsBookmarksEmpty, ['Ctrl+B']);
+end;
+
 function TMainFormTest.Confirm(const AText: string): Boolean;
 begin
   FAsked := AText;
@@ -183,6 +213,47 @@ begin
   finally
     S.Free;
   end;
+end;
+
+{ A key pressed while the page has the focus: what the view's OnKeyDown gets. The key that is
+  left: 0 when it was taken. }
+function TMainFormTest.PressOnPage(AKey: Word; AShift: TShiftState): Word;
+begin
+  Result := AKey;
+  F.View.OnKeyDown(F.View, Result, AShift);
+end;
+
+{ The settings with AKeys as ACommand's shortcuts, applied as the settings dialog applies them. }
+procedure TMainFormTest.SetShortcuts(ACommand: TCommand; const AKeys: array of Word);
+var
+  S: TReaderSettings;
+  I: Integer;
+begin
+  S := F.Settings;
+  S.Shortcuts[ACommand] := nil;   // a new list: the form's own is shared with the copy
+  SetLength(S.Shortcuts[ACommand], Length(AKeys));
+  for I := 0 to High(AKeys) do
+    S.Shortcuts[ACommand][I] := AKeys[I];
+  F.ApplySettings(S);
+end;
+
+{ Where the view's own move for ACommand (a page or a paragraph on) goes from AFrom; the view
+  is left at AFrom. }
+function TMainFormTest.PageAfter(AFrom: Integer; ACommand: TCommand): Integer;
+begin
+  F.View.GotoPos(AFrom);
+  case ACommand of
+    cmNextLine: F.View.NextLine;
+    cmPrevLine: F.View.PrevLine;
+    cmNextPage: F.View.NextPage;
+    cmPrevPage: F.View.PrevPage;
+    cmNextParagraph: F.View.NextParagraph;
+  else
+    Fail('not a move');
+  end;
+  Result := F.View.Position;
+  F.View.GotoPos(AFrom);
+  AssertTrue('the move moves', Result <> F.View.Position);
 end;
 
 procedure TMainFormTest.SetUp;
@@ -484,12 +555,16 @@ begin
   AssertTrue(F.OpenBookFile(FBook));
   F.ShowStatus('x');
   AssertTrue('a message is showing', F.StatusTimer.Enabled);
+  F.actAutoTurn.Execute;
+  AssertTrue('the view''s own timer runs', F.View.AutoTurning);
   F.FormDestroy(F);   // what freeing the form runs first
   AssertFalse('save timer stopped', F.SaveTimer.Enabled);
   AssertFalse('clock stopped', F.ClockTimer.Enabled);
   AssertFalse('status timer stopped', F.StatusTimer.Enabled);
+  AssertFalse('auto turning stopped', F.View.AutoTurning);
   AssertFalse('the view no longer reports resizes', Assigned(F.View.OnResize));
   AssertFalse('nor moves', Assigned(F.View.OnPositionChanged));
+  AssertFalse('nor the end of auto turning', Assigned(F.View.OnAutoTurnStopped));
 end;
 
 { An .lfm that streams a position would call these before FormCreate made the view. }
@@ -505,6 +580,8 @@ begin
     G.ReadScrollChange(nil);
     Pos := 0;
     G.ReadScrollScroll(nil, scLineDown, Pos);
+    G.WindowStateChanged(wsMinimized);
+    G.WindowStateChanged(wsNormal);
   finally
     G.Free;
   end;
@@ -513,7 +590,7 @@ end;
 procedure TMainFormTest.EmptyLibraryShowsAHint;
 begin
   AssertEquals(1, F.RecentList.Count);
-  AssertEquals(rsRecentEmpty, F.RecentList.Items[0]);
+  AssertEquals(RecentEmptyRow, F.RecentList.Items[0]);
 end;
 
 procedure TMainFormTest.DeleteKeyRemovesTheOpenBook;
@@ -532,7 +609,7 @@ begin
   F.RecentListKeyDown(F.RecentList, Key, []);
   AssertFalse('the open book was closed first', F.Session.IsOpen);
   AssertFalse(F.View.HasDoc);
-  AssertEquals(rsRecentEmpty, F.RecentList.Items[0]);
+  AssertEquals(RecentEmptyRow, F.RecentList.Items[0]);
 end;
 
 procedure TMainFormTest.RemovingABookAsksFirst;
@@ -548,11 +625,11 @@ begin
   AssertEquals(1, FAskCount);
   AssertEquals(Format(rsRemoveBookConfirm, ['book', 2]), FAsked);
   AssertEquals('a no changes nothing', 1, F.RecentList.Count);
-  AssertTrue(F.RecentList.Items[0] <> rsRecentEmpty);
+  AssertTrue(F.RecentList.Items[0] <> RecentEmptyRow);
   FAnswer := True;
   F.MenuRecentRemove.Click;
   AssertEquals(2, FAskCount);
-  AssertEquals(rsRecentEmpty, F.RecentList.Items[0]);
+  AssertEquals(RecentEmptyRow, F.RecentList.Items[0]);
 end;
 
 procedure TMainFormTest.DeleteKeyAsksToo;
@@ -568,11 +645,11 @@ begin
   F.RecentListKeyDown(F.RecentList, Key, []);
   AssertEquals(1, FAskCount);
   AssertEquals(Format(rsRemoveBookConfirm, ['book', 0]), FAsked);
-  AssertTrue('still listed', F.RecentList.Items[0] <> rsRecentEmpty);
+  AssertTrue('still listed', F.RecentList.Items[0] <> RecentEmptyRow);
   FAnswer := True;
   Key := VK_DELETE;
   F.RecentListKeyDown(F.RecentList, Key, []);
-  AssertEquals(rsRecentEmpty, F.RecentList.Items[0]);
+  AssertEquals(RecentEmptyRow, F.RecentList.Items[0]);
 end;
 
 procedure TMainFormTest.RecentRightPressSelectsTheRow;
@@ -1175,7 +1252,7 @@ end;
 procedure TMainFormTest.AddBookmarkListsIt;
 begin
   AssertTrue(F.OpenBookFile(FBook));
-  AssertEquals('no bookmarks: a hint row', rsBookmarksEmpty, F.BookmarkList.Items[0]);
+  AssertEquals('no bookmarks: a hint row', BookmarksEmptyRow, F.BookmarkList.Items[0]);
   F.View.GotoPos(5000);
   AssertTrue(F.AddBookmarkHere);
   AssertEquals(1, F.BookmarkList.Count);
@@ -1207,7 +1284,7 @@ begin
   F := TMainForm.Create(nil);
   AssertTrue(F.View.HasDoc);
   AssertEquals(1, F.BookmarkList.Count);
-  AssertTrue(F.BookmarkList.Items[0] <> rsBookmarksEmpty);
+  AssertTrue(F.BookmarkList.Items[0] <> BookmarksEmptyRow);
 end;
 
 procedure TMainFormTest.ClickingABookmarkGoesThere;
@@ -1286,7 +1363,7 @@ begin
   AssertTrue(F.AddBookmarkHere);
   AssertTrue(F.DeleteBookmarkAt(0));
   AssertEquals(1, F.BookmarkList.Count);
-  AssertEquals(rsBookmarksEmpty, F.BookmarkList.Items[0]);
+  AssertEquals(BookmarksEmptyRow, F.BookmarkList.Items[0]);
   AssertFalse('the hint row is no bookmark', F.DeleteBookmarkAt(0));
 end;
 
@@ -1379,10 +1456,10 @@ begin
   Key := VK_DELETE;
   F.BookmarkListKeyDown(F.BookmarkList, Key, []);
   AssertEquals(0, Key);
-  AssertEquals(rsBookmarksEmpty, F.BookmarkList.Items[0]);
+  AssertEquals(BookmarksEmptyRow, F.BookmarkList.Items[0]);
   Key := VK_DELETE;
   F.BookmarkListKeyDown(F.BookmarkList, Key, []);   // the hint row: nothing, no error
-  AssertEquals(rsBookmarksEmpty, F.BookmarkList.Items[0]);
+  AssertEquals(BookmarksEmptyRow, F.BookmarkList.Items[0]);
 end;
 
 procedure TMainFormTest.SidebarListsHavePadding;
@@ -1885,6 +1962,417 @@ begin
   AssertTrue(F.actTocRules.Enabled);
   F.CloseBook;
   AssertFalse(F.actTocRules.Enabled);
+end;
+
+function Keys(const A: array of Word): TShortcuts;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(A));
+  for I := 0 to High(A) do
+    Result[I] := A[I];
+end;
+
+procedure TMainFormTest.EveryCommandHasAnAction;
+var
+  C, D: TCommand;
+begin
+  for C := Low(TCommand) to High(TCommand) do
+  begin
+    AssertNotNull(CommandKey(C), F.ActionOf(C));
+    AssertTrue(CommandKey(C) + ' is in the action list', F.ActionOf(C).ActionList = F.Actions);
+    AssertTrue(CommandKey(C) + ' has a caption', F.ActionOf(C).Caption <> '');
+    for D := Low(TCommand) to High(TCommand) do
+      if D <> C then
+        AssertTrue(CommandKey(C) + ' and ' + CommandKey(D) + ' are two actions',
+          F.ActionOf(C) <> F.ActionOf(D));
+  end;
+  AssertEquals('打开', CommandName(cmOpen));
+  AssertEquals('到末尾', CommandName(cmGotoEnd));
+  for C := Low(TCommand) to High(TCommand) do
+    AssertTrue(CommandKey(C) + ' has a name', CommandName(C) <> '');
+end;
+
+procedure TMainFormTest.ReadingKeysWorkOnThePage;
+
+  procedure Check(AKey: Word; AShift: TShiftState; ACommand: TCommand; const AName: string);
+  var
+    Expected: Integer;
+  begin
+    Expected := PageAfter(5000, ACommand);
+    AssertEquals(AName + ' is taken', 0, PressOnPage(AKey, AShift));
+    AssertEquals(AName, Expected, F.View.Position);
+  end;
+
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  Check(VK_NEXT, [], cmNextPage, 'PgDn');
+  Check(VK_RIGHT, [], cmNextPage, 'Right');
+  Check(VK_SPACE, [], cmNextPage, 'Space');
+  Check(VK_PRIOR, [], cmPrevPage, 'PgUp');
+  Check(VK_LEFT, [], cmPrevPage, 'Left');
+  Check(VK_DOWN, [], cmNextLine, 'Down');
+  Check(VK_UP, [], cmPrevLine, 'Up');
+  Check(VK_DOWN, [ssCtrl], cmNextParagraph, 'Ctrl+Down');
+  AssertEquals('Ctrl+End is taken', 0, PressOnPage(VK_END, [ssCtrl]));
+  AssertTrue('Ctrl+End goes to the end', F.View.AtEnd);
+  AssertEquals('Ctrl+Home is taken', 0, PressOnPage(VK_HOME, [ssCtrl]));
+  AssertEquals('Ctrl+Home goes to the start', 0, F.View.Position);
+end;
+
+{ Phase-1 #30: the old key table did not look at the modifiers. }
+procedure TMainFormTest.ModifiersAreNotIgnored;
+
+  procedure Check(AKey: Word; AShift: TShiftState; const AName: string);
+  begin
+    F.View.GotoPos(5000);
+    AssertEquals(AName + ' is left alone', AKey, PressOnPage(AKey, AShift));
+    AssertEquals(AName + ' does not move the page', 5000, F.View.Position);
+  end;
+
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  Check(VK_SPACE, [ssShift], 'Shift+Space');
+  Check(VK_LEFT, [ssAlt], 'Alt+Left');
+  Check(VK_LEFT, [ssCtrl], 'Ctrl+Left');
+  Check(VK_NEXT, [ssShift], 'Shift+PgDn');
+  Check(VK_DOWN, [ssShift], 'Shift+Down');
+  Check(VK_DOWN, [ssCtrl, ssShift], 'Ctrl+Shift+Down');
+  Check(VK_END, [], 'End');
+end;
+
+procedure TMainFormTest.ReadingKeysDoNotStealTheFindBox;
+const
+  PageKeys: array[0..6] of Word = (VK_SPACE, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_LEFT, VK_DOWN, VK_UP);
+var
+  C: TCommand;
+  Key: Word;
+  Msg: TLMKey;
+  I: Integer;
+begin
+  for C := Low(TCommand) to High(TCommand) do
+    if C in ReadingCommands then
+    begin
+      AssertEquals(CommandKey(C) + ': no shortcut on the action', 0, F.ActionOf(C).ShortCut);
+      AssertEquals(CommandKey(C) + ': nor a second one', 0,
+        F.ActionOf(C).SecondaryShortCuts.Count);
+    end;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  F.actFind.Execute;
+  Key := VK_SPACE;
+  F.FindBox.OnKeyDown(F.FindBox, Key, []);
+  AssertEquals('the box keeps its space', VK_SPACE, Key);
+  AssertEquals('the page stays', 5000, F.View.Position);
+  // the form's own dispatch, which comes before any control's: the page keys are no shortcuts
+  for I := Low(PageKeys) to High(PageKeys) do
+  begin
+    Msg := Default(TLMKey);
+    Msg.Msg := LM_KEYDOWN;
+    Msg.CharCode := PageKeys[I];
+    AssertFalse('key ' + IntToStr(PageKeys[I]) + ' is not the form''s', F.IsShortcut(Msg));
+  end;
+  AssertEquals('the page still stays', 5000, F.View.Position);
+  F.CloseFindBar;
+  Msg := Default(TLMKey);
+  Msg.Msg := LM_KEYDOWN;
+  Msg.CharCode := VK_F3;
+  AssertTrue('a global command''s key is', F.IsShortcut(Msg));
+  AssertTrue('F3 with nothing found opens the bar', F.FindBar.Visible);
+end;
+
+procedure TMainFormTest.CustomShortcutIsUsed;
+var
+  Expected: Integer;
+  Msg: TLMKey;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  SetShortcuts(cmNextPage, [VK_J]);
+  Expected := PageAfter(5000, cmNextPage);
+  AssertEquals('J is taken', 0, PressOnPage(VK_J, []));
+  AssertEquals('J turns the page', Expected, F.View.Position);
+  F.View.GotoPos(5000);
+  AssertEquals('PgDn is no longer the next page', VK_NEXT, PressOnPage(VK_NEXT, []));
+  AssertEquals(5000, F.View.Position);
+  SetShortcuts(cmFind, [ShortCut(VK_K, [ssCtrl])]);
+  AssertEquals('Ctrl+K', ShortCut(VK_K, [ssCtrl]), F.actFind.ShortCut);
+  AssertEquals('查找 (Ctrl+K)', F.FindButton.Hint);
+  AssertEquals('one key, no second', 0, F.actFind.SecondaryShortCuts.Count);
+  // a second key for a global command is a secondary shortcut of its action
+  SetShortcuts(cmFind, [ShortCut(VK_K, [ssCtrl]), VK_F6]);
+  AssertEquals(ShortCut(VK_K, [ssCtrl]), F.actFind.ShortCut);
+  AssertEquals(1, F.actFind.SecondaryShortCuts.Count);
+  AssertEquals(VK_F6, F.actFind.SecondaryShortCuts.ShortCuts[0]);
+  AssertEquals('the hint names the first', '查找 (Ctrl+K)', F.FindButton.Hint);
+  Msg := Default(TLMKey);
+  Msg.Msg := LM_KEYDOWN;
+  Msg.CharCode := VK_F6;
+  AssertTrue('the second key works', F.IsShortcut(Msg));
+  AssertTrue(F.FindBar.Visible);
+  // what the settings file keeps comes back with the next run
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);
+  AssertEquals(ShortCut(VK_K, [ssCtrl]), F.actFind.ShortCut);
+  AssertEquals(VK_F6, F.actFind.SecondaryShortCuts.ShortCuts[0]);
+  F.View.GotoPos(5000);
+  AssertEquals('J again', 0, PressOnPage(VK_J, []));
+  AssertTrue(F.View.Position > 5000);
+end;
+
+procedure TMainFormTest.HintsFollowShortcuts;
+begin
+  // the defaults say what the old fixed texts said
+  AssertEquals(Format(rsRecentEmpty, ['Ctrl+O']), F.RecentList.Items[0]);
+  AssertEquals('打开书籍 (Ctrl+O)', F.OpenButton.Hint);
+  AssertEquals('侧栏 (Ctrl+T)', F.SidebarButton.Hint);
+  AssertEquals('查找 (Ctrl+F)', F.FindButton.Hint);
+  AssertEquals('加书签 (Ctrl+B)', F.BookmarkButton.Hint);
+  AssertEquals('上一个 (Shift+F3)', F.FindPrevButton.Hint);
+  AssertEquals('下一个 (F3)', F.FindNextButton.Hint);
+  AssertEquals('no key: the name alone', rsHintSettings, F.SettingsButton.Hint);
+  AssertEquals(rsHintDarkMode, F.ModeButton.Hint);
+  SetShortcuts(cmOpen, []);
+  AssertEquals('the open hint without its key', rsHintOpen, F.OpenButton.Hint);
+  AssertEquals('the empty library''s row', rsRecentEmptyNoKey, F.RecentList.Items[0]);
+  AssertEquals(0, Pos('Ctrl+O', F.RecentList.Items[0]));
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals(Format(rsBookmarksEmpty, ['Ctrl+B']), F.BookmarkList.Items[0]);
+  SetShortcuts(cmAddBookmark, []);
+  AssertEquals('only the name', '加书签', F.BookmarkButton.Hint);
+  AssertEquals('the empty bookmark list''s row', rsBookmarksEmptyNoKey, F.BookmarkList.Items[0]);
+  AssertEquals(0, Pos('Ctrl+B', F.BookmarkList.Items[0]));
+  SetShortcuts(cmAddBookmark, [VK_F2]);
+  AssertEquals('加书签 (F2)', F.BookmarkButton.Hint);
+  AssertEquals(Format(rsBookmarksEmpty, ['F2']), F.BookmarkList.Items[0]);
+  // a command without a default key gets one: its hint says so, whatever the mode
+  SetShortcuts(cmToggleMode, [VK_F9]);
+  AssertEquals(rsHintDarkMode + ' (F9)', F.ModeButton.Hint);
+  F.actToggleMode.Execute;
+  AssertEquals(rsHintLightMode + ' (F9)', F.ModeButton.Hint);
+end;
+
+{ Phase-3 Task 3 review: a hand-edited settings file can give one key to two commands, or list a
+  key twice for one. The first command in TCommand order keeps the key; the others lose it; a key
+  listed twice counts once. }
+procedure TMainFormTest.DuplicateKeysAreResolved;
+var
+  S: TReaderSettings;
+  CtrlK, CtrlO, CtrlC: Word;
+  C: TCommand;
+  All: array of Word;
+  I, J: Integer;
+  Expected: Integer;
+
+  procedure CheckActions(const AWhen: string);
+  begin
+    AssertEquals(AWhen + ': find keeps Ctrl+K', CtrlK, F.actFind.ShortCut);
+    AssertEquals(AWhen + ': Ctrl+K once, then F3', 1, F.actFind.SecondaryShortCuts.Count);
+    AssertEquals(AWhen + ': find keeps F3', VK_F3, F.actFind.SecondaryShortCuts.ShortCuts[0]);
+    AssertEquals(AWhen + ': find next loses F3', 0, F.actFindNext.ShortCut);
+    AssertEquals(AWhen, 0, F.actFindNext.SecondaryShortCuts.Count);
+    AssertEquals(AWhen + ': open keeps Ctrl+O', CtrlO, F.actOpen.ShortCut);
+    AssertEquals(AWhen + ': find prev keeps Shift+F3', ShortCut(VK_F3, [ssShift]),
+      F.actFindPrev.ShortCut);
+    AssertEquals(AWhen + ': and loses Ctrl+O', 0, F.actFindPrev.SecondaryShortCuts.Count);
+    AssertEquals(AWhen + ': jump keeps F5', VK_F5, F.actJump.SecondaryShortCuts.ShortCuts[0]);
+    AssertEquals(AWhen + ': auto turn loses it', 0, F.actAutoTurn.ShortCut);
+    AssertEquals(AWhen + ': save as keeps Ctrl+C', CtrlC,
+      F.actSaveAs.SecondaryShortCuts.ShortCuts[0]);
+    AssertEquals(AWhen + ': copy page has no key left', rsCmdCopyPage,
+      F.ShortcutHint(cmCopyPage));
+    AssertEquals(AWhen + ': auto turn''s hint has no key', rsHintAutoTurnStart,
+      F.ShortcutHint(cmAutoTurn));
+  end;
+
+begin
+  CtrlK := ShortCut(VK_K, [ssCtrl]);
+  CtrlO := ShortCut(VK_O, [ssCtrl]);
+  CtrlC := ShortCut(VK_C, [ssCtrl]);
+  S := F.Settings;
+  S.Shortcuts[cmFind] := Keys([CtrlK, CtrlK, VK_F3]);            // F3 is find next's, later
+  S.Shortcuts[cmFindPrev] := Keys([ShortCut(VK_F3, [ssShift]), CtrlO]);   // open's, earlier
+  S.Shortcuts[cmJump] := Keys([ShortCut(VK_G, [ssCtrl]), VK_F5]);   // auto turn's, later
+  S.Shortcuts[cmSaveAs] := Keys([ShortCut(VK_S, [ssCtrl]), CtrlC]); // copy page's, a page key
+  S.Shortcuts[cmPrevPage] := Keys([VK_SPACE, VK_PRIOR, VK_PRIOR]);  // next page's, earlier
+  F.ApplySettings(S);
+  CheckActions('applied');
+  // no key is on two actions
+  All := nil;
+  for C := Low(TCommand) to High(TCommand) do
+  begin
+    if F.ActionOf(C).ShortCut <> 0 then
+    begin
+      SetLength(All, Length(All) + 1);
+      All[High(All)] := F.ActionOf(C).ShortCut;
+    end;
+    for I := 0 to F.ActionOf(C).SecondaryShortCuts.Count - 1 do
+    begin
+      SetLength(All, Length(All) + 1);
+      All[High(All)] := F.ActionOf(C).SecondaryShortCuts.ShortCuts[I];
+    end;
+  end;
+  for I := 0 to High(All) do
+    for J := I + 1 to High(All) do
+      AssertTrue('key ' + IntToStr(All[I]) + ' is on one action', All[I] <> All[J]);
+  // the page keys follow the same rule
+  AssertTrue(F.OpenBookFile(FBook));
+  Expected := PageAfter(5000, cmNextPage);
+  AssertEquals('Space stays the next page''s', 0, PressOnPage(VK_SPACE, []));
+  AssertEquals(Expected, F.View.Position);
+  Expected := PageAfter(5000, cmPrevPage);
+  AssertEquals(0, PressOnPage(VK_PRIOR, []));
+  AssertEquals('PgUp, listed twice, is the previous page''s', Expected, F.View.Position);
+  F.View.GotoPos(5000);
+  AssertEquals('Ctrl+C is not the page''s any more', VK_C, PressOnPage(VK_C, [ssCtrl]));
+  // the same settings, the same keys
+  F.ApplyShortcuts;
+  CheckActions('again');
+end;
+
+procedure TMainFormTest.AutoTurnStartsAndStops;
+begin
+  AssertEquals('F5', VK_F5, F.actAutoTurn.ShortCut);
+  AssertTrue('the title bar button', F.AutoTurnButton.Action = F.actAutoTurn);
+  AssertTrue('between the bookmark and mode buttons',
+    (F.BookmarkButton.Left < F.AutoTurnButton.Left) and (F.AutoTurnButton.Left < F.ModeButton.Left));
+  AssertFalse('no book, no auto turning', F.actAutoTurn.Enabled);
+  AssertEquals('play', F.AutoTurnButton.GlyphName);
+  AssertEquals('开始自动翻页 (F5)', F.AutoTurnButton.Hint);
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.actAutoTurn.Enabled);
+  F.actAutoTurn.Execute;
+  AssertTrue('started', F.View.AutoTurning);
+  AssertEquals('pause', F.AutoTurnButton.GlyphName);
+  AssertEquals('停止自动翻页 (F5)', F.AutoTurnButton.Hint);
+  F.actAutoTurn.Execute;
+  AssertFalse('stopped', F.View.AutoTurning);
+  AssertEquals('play', F.AutoTurnButton.GlyphName);
+  AssertEquals('开始自动翻页 (F5)', F.AutoTurnButton.Hint);
+end;
+
+procedure TMainFormTest.AutoTurnEndSaysSo;
+var
+  I: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoEnd;
+  F.View.PrevPage;
+  F.actAutoTurn.Execute;
+  AssertTrue(F.View.AutoTurning);
+  for I := 1 to 100 do
+    if F.View.AutoTurning then
+      F.View.AutoTurnStep(100000);
+  AssertFalse('stopped at the end', F.View.AutoTurning);
+  AssertTrue(F.View.AtEnd);
+  AssertEquals(rsAutoTurnEnded, F.StatusLabel.Caption);
+  AssertTrue('a message that passes', F.StatusTimer.Enabled);
+  AssertEquals('the button offers to start again', 'play', F.AutoTurnButton.GlyphName);
+end;
+
+procedure TMainFormTest.ClosingTheBookStopsAutoTurn;
+begin
+  WriteFile(FDir + 'other.txt', BookText(50));
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actAutoTurn.Execute;
+  AssertTrue(F.View.AutoTurning);
+  F.CloseBook;
+  AssertFalse('back on the recent page: stopped', F.View.AutoTurning);
+  AssertEquals('play', F.AutoTurnButton.GlyphName);
+  AssertFalse(F.actAutoTurn.Enabled);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actAutoTurn.Execute;
+  AssertTrue(F.View.AutoTurning);
+  AssertTrue(F.OpenBookFile(FDir + 'other.txt'));
+  AssertFalse('another book: stopped', F.View.AutoTurning);
+  AssertEquals('play', F.AutoTurnButton.GlyphName);
+  F.actAutoTurn.Execute;
+  AssertTrue(F.View.AutoTurning);
+  F.EncGBK.Click;
+  AssertFalse('the book read again in another encoding: stopped', F.View.AutoTurning);
+  AssertEquals('play', F.AutoTurnButton.GlyphName);
+end;
+
+procedure TMainFormTest.MinimizePausesAutoTurn;
+var
+  Before: Integer;
+begin
+  AssertTrue('the form hears its window state change', Assigned(F.OnWindowStateChange));
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actAutoTurn.Execute;
+  F.WindowStateChanged(wsMinimized);
+  Before := F.View.Position;
+  F.View.AutoTurnStep(100000);
+  AssertEquals('waits while minimized', Before, F.View.Position);
+  AssertTrue('still on', F.View.AutoTurning);
+  F.WindowStateChanged(wsNormal);
+  F.View.AutoTurnStep(100000);
+  AssertTrue('goes on once restored', F.View.Position > Before);
+  F.WindowStateChanged(wsMinimized);
+  Before := F.View.Position;
+  F.View.AutoTurnStep(100000);
+  AssertEquals(Before, F.View.Position);
+  F.WindowStateChanged(wsMaximized);
+  F.View.AutoTurnStep(100000);
+  AssertTrue('restored to maximized goes on too', F.View.Position > Before);
+end;
+
+procedure TMainFormTest.AutoTurnCountsAsReading;
+var
+  T: TDateTime;
+  Before: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  T := Now;
+  F.LastActivity := T - 600 / SecsPerDay;   // no key for ten minutes
+  Before := F.Session.ReadSeconds;
+  F.AccrueReading(True, T);
+  AssertEquals('away, and not auto turning', Before, F.Session.ReadSeconds);
+  F.actAutoTurn.Execute;
+  F.AccrueReading(True, T);
+  AssertEquals('auto turning is reading', Before + 1, F.Session.ReadSeconds);
+  F.AccrueReading(False, T);
+  AssertEquals('but not while another application is active', Before + 1, F.Session.ReadSeconds);
+  F.actAutoTurn.Execute;
+  AssertFalse(F.View.AutoTurning);
+  F.AccrueReading(True, T);
+  AssertEquals('stopped, and the last key over 300 s ago', Before + 1, F.Session.ReadSeconds);
+end;
+
+procedure TMainFormTest.AutoMovesAreNotUserActivity;
+var
+  Old: TDateTime;
+  Before: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  Old := Now - 1;
+  F.LastActivity := Old;
+  F.actAutoTurn.Execute;
+  Before := F.View.Position;
+  F.View.AutoTurnStep(100000);
+  AssertTrue('the page moved', F.View.Position > Before);
+  AssertTrue(F.View.LastMoveWasAuto);
+  AssertTrue('an auto move is not the user''s', F.LastActivity = Old);
+  F.View.NextPage;
+  AssertTrue('the user''s move is', F.LastActivity > Old);
+end;
+
+{ Phase-2 T7. }
+procedure TMainFormTest.KeyAndWheelCountAsActivity;
+var
+  Key: Word;
+  Handled: Boolean;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.LastActivity := 0;
+  Key := VK_A;   // not even a command
+  F.View.OnKeyDown(F.View, Key, []);
+  AssertTrue('a key on the page', F.LastActivity > 0);
+  F.LastActivity := 0;
+  Handled := False;
+  F.View.OnMouseWheel(F.View, [], -120, Point(10, 10), Handled);
+  AssertTrue('the wheel on the page', F.LastActivity > 0);
+  AssertFalse('the view scrolls itself', Handled);
 end;
 
 initialization
