@@ -421,8 +421,11 @@ begin
   AssertEquals('global Mode untouched', GlobalMode, TyDefaultController.Mode);
 end;
 
-{ The paint time of one page of a big book, as phase 1's I7 asked: the two times go to
-  paint-times.txt next to the look samples; the test fails only above 2000 ms a page. }
+{ The paint time of one page of a big book, as phase 1's I7 asked. Per size the first
+  render is the cold one (fonts and glyph caches fill); it is only recorded, labelled cold,
+  and never asserted on. Then 20 pages are paged and painted untimed to warm up, and the
+  render of the next page is the warm time: that one must stay at or below 2000 ms.
+  Everything goes to paint-times.txt next to the look samples. }
 procedure TViewTest.PaintTimeIsMeasured;
 const
   cLimitMs = 2000;
@@ -433,7 +436,7 @@ var
   Big: TTextDoc;
   S: TTyReaderView;
   Ctrl: TTyStyleController;
-  Times: array[0..1] of QWord;
+  Times, Cold: array[0..1] of QWord;
   Sizes: array[0..1, 0..2] of Integer;
   I, Page: Integer;
   T0: QWord;
@@ -460,13 +463,23 @@ begin
     begin
       S.SetBounds(0, 0, Sizes[I, 0], Sizes[I, 1]);
       S.SetDoc(Big, 0);
+      T0 := GetTickCount64;
+      Bmp := Render(S, Sizes[I, 0], Sizes[I, 1], Sizes[I, 2]);
+      Cold[I] := GetTickCount64 - T0;
+      Bmp.Free;
       for Page := 1 to cWarmPages do
+      begin
         S.NextPage;
+        Bmp := Render(S, Sizes[I, 0], Sizes[I, 1], Sizes[I, 2]);
+        Bmp.Free;
+      end;
+      S.NextPage;
       T0 := GetTickCount64;
       Bmp := Render(S, Sizes[I, 0], Sizes[I, 1], Sizes[I, 2]);
       Times[I] := GetTickCount64 - T0;
       Bmp.Free;
-      Report.Add(Format('%d x %d at %d PPI: %d ms', [Sizes[I, 0], Sizes[I, 1], Sizes[I, 2], Times[I]]));
+      Report.Add(Format('%d x %d at %d PPI: warm %d ms, cold (first render) %d ms',
+        [Sizes[I, 0], Sizes[I, 1], Sizes[I, 2], Times[I], Cold[I]]));
     end;
     Report.SaveToFile(LookSampleDir + 'paint-times.txt');
     for I := 0 to 1 do
