@@ -23,7 +23,9 @@ function TocPresetCount: Integer;
 function TocPresetKey(AIndex: Integer): string;
 function TocPresetPattern(AIndex: Integer): UnicodeString;
 
-{ APattern '' = automatic. False (and AError = the regex engine's message, AToc empty) when
+{ APattern '' = automatic: the presets in order, the first that matches at least two paragraphs
+  wins; when none does, the one with the most matches, a tie going to the earlier.
+  False (and AError = the regex engine's message, AToc empty) when
   APattern does not compile or the engine fails while matching. ATruncated: more than
   MaxTocEntries paragraphs matched; the first MaxTocEntries are returned. }
 function BuildToc(ADoc: TTextDoc; const APattern: UnicodeString; out AToc: TTocEntries;
@@ -36,7 +38,9 @@ implementation
 
 const
   Numerals = '0-9０-９零〇一二三四五六七八九十百千万两';
-  NoSentence = '[^。！？，,!?]*';
+  SentenceMarks = '。！？，,!?';
+  NoSentence = '[^' + SentenceMarks + ']*';
+  Digit = '[0-9０-９]';
 
 function TocPresetCount: Integer;
 begin
@@ -54,14 +58,28 @@ begin
   end;
 end;
 
+{ chinese: 第N章 (回 节 卷 集 部 篇), after an optional 正文, 卷N or 第N卷 (and the like), with no
+  sentence after it; 第N回合… and 第N节课… are no headings. Also 卷N and the special headings.
+  english: Chapter or Chap. and an Arabic or Roman number; a Roman number is all upper or all
+  lower case, so "Chapter Mix" is no heading.
+  number: 1-4 digits, alone or with a separator and a title, but not 1900-2099 (years) and not
+  3.14 or 12:30 (a digit right after the separator).
+  TRegExpr has no look-ahead: "not followed by X" is written as "nothing more, or a first
+  character that is neither X nor a sentence mark". }
 function TocPresetPattern(AIndex: Integer): UnicodeString;
 begin
   case AIndex of
-    0: Result := '^(第[' + Numerals + ']+[章回节卷集部篇]' + NoSentence
+    0: Result := '^(((正文卷?|卷[' + Numerals + ']+|第[' + Numerals + ']+[卷集部篇])[ \t　]*)?'
+         + '第[' + Numerals + ']+'
+         + '([章卷集部篇]' + NoSentence
+         + '|回([^合' + SentenceMarks + ']' + NoSentence + ')?'
+         + '|节([^课' + SentenceMarks + ']' + NoSentence + ')?)'
          + '|卷[' + Numerals + ']+' + NoSentence
          + '|(序章|序言|楔子|引子|前言|尾声|后记|终章|番外)' + NoSentence + ')$';
-    1: Result := '(?i)^chap(ter|\.)\s*([0-9]+|[ivxlcdm]+)\b';
-    2: Result := '^[0-9０-９]{1,4}([.．、:：　 ]' + NoSentence + ')?$';
+    1: Result := '^[Cc][Hh][Aa][Pp]([Tt][Ee][Rr]|\.)\s*([0-9]+|[IVXLCDM]+|[ivxlcdm]+)\b';
+    2: Result := '^(' + Digit + '{1,3}|[03-9０３-９]' + Digit + '{3}|[1１][0-8０-８]' + Digit
+         + '{2}|[2２][1-9１-９]' + Digit + '{2})'
+         + '([.．、:：　 ]([^0-9０-９' + SentenceMarks + ']' + NoSentence + ')?)?$';
   else
     Result := '';
   end;

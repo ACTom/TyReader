@@ -30,6 +30,9 @@ type
     procedure CustomKeepsItsText;
     procedure PresetCaptionsComeFromTheStrings;
     procedure WritesTocRulesSamples;
+    procedure PreviewWaitsForAPauseInTyping;
+    procedure PresetAndLoadPreviewAtOnce;
+    procedure ApplyRunsAPendingPreview;
   end;
 
 implementation
@@ -123,10 +126,12 @@ begin
   AssertEquals(Format(rsTocFound, [3]), F.HintLabel.Caption);
   F.PresetCombo.ItemIndex := 4;                 // 自定义: editable
   F.PatternEdit.Text := '^Part';
+  F.PreviewTimerTimer(F.PreviewTimer);          // the typing has paused
   AssertEquals(4, F.PreviewList.Count);
   AssertEquals('Part 2', F.PreviewList.Items[1]);
   AssertEquals(Format(rsTocFound, [4]), F.HintLabel.Caption);
   F.PatternEdit.Text := '^Nothing here';
+  F.PreviewTimerTimer(F.PreviewTimer);
   AssertEquals(0, F.PreviewList.Count);
   AssertEquals(rsTocNoMatch, F.HintLabel.Caption);
   AssertTrue('no match still applies', F.ApplyButton.Enabled);
@@ -137,10 +142,12 @@ begin
   F.LoadFrom(FDoc, '');
   F.PresetCombo.ItemIndex := 4;
   F.PatternEdit.Text := '(';
+  F.PreviewTimerTimer(F.PreviewTimer);
   AssertFalse(F.ApplyButton.Enabled);
   AssertEquals(1, Pos('正则写错了', F.HintLabel.Caption));
   AssertEquals(0, F.PreviewList.Count);
   F.PatternEdit.Text := '^Part';
+  F.PreviewTimerTimer(F.PreviewTimer);
   AssertTrue(F.ApplyButton.Enabled);
   AssertEquals(4, F.PreviewList.Count);
 end;
@@ -242,6 +249,69 @@ begin
   end;
   AssertEquals('the global mode is untouched', 'light', TyDefaultController.Mode);
   AssertTrue(FileExists(LookSampleDir + 'tocrules-dark.png'));
+end;
+
+{ Phase-2 M3: typing does not run the pattern; a 300 ms pause does, once. }
+procedure TTocRulesFormTest.PreviewWaitsForAPauseInTyping;
+begin
+  F.LoadFrom(FDoc, '');
+  AssertFalse('nothing waits after loading', F.PreviewTimer.Enabled);
+  AssertEquals(300, F.PreviewTimer.Interval);
+  F.PresetCombo.ItemIndex := 4;
+  AssertFalse('choosing 自定义 previews at once', F.PreviewTimer.Enabled);
+  F.PatternEdit.Text := '^P';
+  F.PatternEdit.Text := '^Part';
+  AssertTrue('the wait has started', F.PreviewTimer.Enabled);
+  AssertEquals('no preview while typing', 3, F.PreviewList.Count);
+  AssertEquals(Format(rsTocFound, [3]), F.HintLabel.Caption);
+  F.PreviewTimerTimer(F.PreviewTimer);
+  AssertFalse('one preview, then no more', F.PreviewTimer.Enabled);
+  AssertEquals(4, F.PreviewList.Count);
+  AssertEquals(Format(rsTocFound, [4]), F.HintLabel.Caption);
+  F.PatternEdit.Text := '(';
+  AssertTrue(F.PreviewTimer.Enabled);
+  AssertTrue('the bad pattern is not run yet', F.ApplyButton.Enabled);
+  AssertEquals(4, F.PreviewList.Count);
+  F.PreviewTimerTimer(F.PreviewTimer);
+  AssertFalse(F.ApplyButton.Enabled);
+  AssertEquals(0, F.PreviewList.Count);
+end;
+
+procedure TTocRulesFormTest.PresetAndLoadPreviewAtOnce;
+begin
+  F.LoadFrom(FDoc, '^Part');
+  F.PatternEdit.Text := '^Nothing';
+  AssertTrue(F.PreviewTimer.Enabled);
+  F.PresetCombo.ItemIndex := 1;
+  AssertFalse('a preset ends the wait', F.PreviewTimer.Enabled);
+  AssertEquals('and previews at once', 3, F.PreviewList.Count);
+  F.PresetCombo.ItemIndex := 4;
+  F.PatternEdit.Text := '^Nothing';
+  AssertTrue(F.PreviewTimer.Enabled);
+  F.LoadFrom(FDoc, '^Part');
+  AssertFalse('loading ends the wait', F.PreviewTimer.Enabled);
+  AssertEquals(4, F.PreviewList.Count);
+end;
+
+{ Apply within the pause runs the waiting preview first: a bad pattern keeps the dialog open. }
+procedure TTocRulesFormTest.ApplyRunsAPendingPreview;
+begin
+  F.LoadFrom(FDoc, '^Part');
+  F.PatternEdit.Text := '(';
+  F.ModalResult := mrOk;
+  AssertFalse('a bad pattern is not applied', F.CloseQuery);
+  AssertFalse(F.PreviewTimer.Enabled);
+  AssertFalse(F.ApplyButton.Enabled);
+  AssertEquals(1, Pos('正则写错了', F.HintLabel.Caption));
+  F.PatternEdit.Text := '^Part 1';
+  F.ModalResult := mrOk;
+  AssertTrue('a good one is', F.CloseQuery);
+  AssertFalse(F.PreviewTimer.Enabled);
+  AssertEquals(1, F.PreviewList.Count);
+  F.PatternEdit.Text := '(';
+  F.ModalResult := mrCancel;
+  AssertTrue('cancel always closes', F.CloseQuery);
+  F.ModalResult := mrNone;
 end;
 
 initialization

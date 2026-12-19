@@ -10,6 +10,7 @@ object TocRulesForm: TTocRulesForm
   Position = poOwnerFormCenter
   StyleClass = 'dialog'
   TitleBar = WindowBar
+  OnCloseQuery = FormCloseQuery
   OnCreate = FormCreate
   LCLVersion = '4.4.0.0'
   object WindowBar: TTyTitleBar
@@ -96,5 +97,12 @@ object TocRulesForm: TTocRulesForm
     Caption = '取消'
     ModalResult = 2
     TabOrder = 5
+  end
+  object PreviewTimer: TTimer
+    Enabled = False
+    Interval = 300
+    OnTimer = PreviewTimerTimer
+    Left = 32
+    Top = 436
   end
 end
