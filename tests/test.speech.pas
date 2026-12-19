@@ -1,0 +1,365 @@
+unit test.speech;
+
+{$mode objfpc}{$H+}
+{$codepage utf8}
+
+interface
+
+uses
+  Classes, SysUtils, fpcunit, testregistry, tyreader.textdoc, tyreader.speech;
+
+type
+  { Records what it is told and never makes a sound; the test decides when the text is spoken. }
+  TFakeSpeech = class(TSpeechEngine)
+  public
+    Spoken: array of UnicodeString;
+    StopCount: Integer;
+    IsSpeaking: Boolean;
+    function Available: Boolean; override;
+    function Voices: TStringArray; override;
+    procedure SetVoice(const AName: string); override;
+    procedure SetRate(ARate: Integer); override;
+    procedure SetVolume(AVolume: Integer); override;
+    procedure Speak(const AText: UnicodeString); override;
+    procedure Stop; override;
+    function Speaking: Boolean; override;
+  end;
+
+  TSpeechTest = class(TTestCase)
+  private
+    FEngine: TFakeSpeech;
+    FReader: TSpeechReader;
+    FDoc: TTextDoc;
+    FProgress: array of Integer;
+    FFinished: Integer;
+    FActiveWhenFinished: Boolean;
+    procedure Progress(Sender: TObject; APos: Integer);
+    procedure Finished(Sender: TObject);
+    procedure Open(const AText: UnicodeString);
+    // the engine has spoken the text; the owner's timer ticks
+    procedure FinishSpeaking;
+    function LastProgress: Integer;
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure StartsMidParagraphWithTheRestOfIt;
+    procedure SkipsBlankParagraphs;
+    procedure BlankRestOfAParagraphIsSkipped;
+    procedure LongParagraphIsCutAfterTheLastStop;
+    procedure LongParagraphWithoutStopsIsCutAt300;
+    procedure CutNeverSplitsASurrogatePair;
+    procedure TickWaitsWhileTheEngineSpeaks;
+    procedure TickSpeaksTheNextChunkWhenDone;
+    procedure LastChunkDoneFinishes;
+    procedure TrailingBlankParagraphsFinish;
+    procedure StopStopsTheEngine;
+    procedure StartAtTheEndFinishesAtOnce;
+    procedure StartWhileReadingStartsOver;
+  end;
+
+implementation
+
+function Repeated(C: WideChar; N: Integer): UnicodeString;
+var
+  I: Integer;
+begin
+  Result := '';
+  SetLength(Result, N);
+  for I := 1 to N do
+    Result[I] := C;
+end;
+
+{ TFakeSpeech }
+
+function TFakeSpeech.Available: Boolean;
+begin
+  Result := True;
+end;
+
+function TFakeSpeech.Voices: TStringArray;
+begin
+  Result := nil;
+end;
+
+procedure TFakeSpeech.SetVoice(const AName: string);
+begin
+end;
+
+procedure TFakeSpeech.SetRate(ARate: Integer);
+begin
+end;
+
+procedure TFakeSpeech.SetVolume(AVolume: Integer);
+begin
+end;
+
+procedure TFakeSpeech.Speak(const AText: UnicodeString);
+begin
+  SetLength(Spoken, Length(Spoken) + 1);
+  Spoken[High(Spoken)] := AText;
+  IsSpeaking := True;
+end;
+
+procedure TFakeSpeech.Stop;
+begin
+  Inc(StopCount);
+  IsSpeaking := False;
+end;
+
+function TFakeSpeech.Speaking: Boolean;
+begin
+  Result := IsSpeaking;
+end;
+
+{ TSpeechTest }
+
+procedure TSpeechTest.SetUp;
+begin
+  FEngine := TFakeSpeech.Create;
+  FReader := TSpeechReader.Create(FEngine);
+  FReader.OnProgress := @Progress;
+  FReader.OnFinished := @Finished;
+  FDoc := nil;
+  FProgress := nil;
+  FFinished := 0;
+  FActiveWhenFinished := True;
+end;
+
+procedure TSpeechTest.TearDown;
+begin
+  FReader.Free;
+  FEngine.Free;
+  FDoc.Free;
+end;
+
+procedure TSpeechTest.Progress(Sender: TObject; APos: Integer);
+begin
+  AssertSame('sender', FReader, Sender);
+  SetLength(FProgress, Length(FProgress) + 1);
+  FProgress[High(FProgress)] := APos;
+end;
+
+procedure TSpeechTest.Finished(Sender: TObject);
+begin
+  AssertSame('sender', FReader, Sender);
+  Inc(FFinished);
+  FActiveWhenFinished := FReader.Active;
+end;
+
+procedure TSpeechTest.Open(const AText: UnicodeString);
+begin
+  FreeAndNil(FDoc);
+  FDoc := TTextDoc.Create(AText);
+end;
+
+procedure TSpeechTest.FinishSpeaking;
+begin
+  FEngine.IsSpeaking := False;
+  FReader.Tick;
+end;
+
+function TSpeechTest.LastProgress: Integer;
+begin
+  AssertTrue('a chunk has started', Length(FProgress) > 0);
+  Result := FProgress[High(FProgress)];
+end;
+
+procedure TSpeechTest.StartsMidParagraphWithTheRestOfIt;
+begin
+  Open('一二三四五'#10'六七');
+  FReader.Start(FDoc, 2);
+  AssertTrue('active', FReader.Active);
+  AssertEquals('spoken at once', 1, Length(FEngine.Spoken));
+  AssertTrue('the rest of the paragraph: ' + UTF8Encode(FEngine.Spoken[0]),
+    FEngine.Spoken[0] = '三四五');
+  AssertEquals(2, FReader.ChunkStart);
+  AssertEquals('ends at the paragraph end', 5, FReader.ChunkEnd);
+  AssertEquals('the first chunk reports its start', 1, Length(FProgress));
+  AssertEquals(2, FProgress[0]);
+end;
+
+procedure TSpeechTest.SkipsBlankParagraphs;
+begin
+  // 甲 LF | (empty) LF | U+3000 U+3000 LF | 乙丙
+  Open('甲'#10#10'　　'#10'乙丙');
+  FReader.Start(FDoc, 0);
+  AssertTrue(FEngine.Spoken[0] = '甲');
+  FinishSpeaking;
+  AssertEquals(2, Length(FEngine.Spoken));
+  AssertTrue('blank paragraphs skipped: ' + UTF8Encode(FEngine.Spoken[1]),
+    FEngine.Spoken[1] = '乙丙');
+  AssertEquals(6, FReader.ChunkStart);
+  AssertEquals(6, LastProgress);
+  // starting on a blank paragraph, or on a paragraph's line break, goes to the next text
+  FReader.Start(FDoc, 3);
+  AssertTrue(FEngine.Spoken[2] = '乙丙');
+  FReader.Start(FDoc, 1);
+  AssertTrue(FEngine.Spoken[3] = '乙丙');
+  AssertEquals(6, FReader.ChunkStart);
+end;
+
+procedure TSpeechTest.BlankRestOfAParagraphIsSkipped;
+begin
+  // 甲乙 U+3000 U+3000 LF 丙
+  Open('甲乙　　'#10'丙');
+  FReader.Start(FDoc, 2);
+  AssertEquals(1, Length(FEngine.Spoken));
+  AssertTrue(UTF8Encode(FEngine.Spoken[0]), FEngine.Spoken[0] = '丙');
+  AssertEquals(5, FReader.ChunkStart);
+end;
+
+procedure TSpeechTest.LongParagraphIsCutAfterTheLastStop;
+var
+  Para, First: UnicodeString;
+begin
+  // 。 at 99, 。” at 249..250, a 。 beyond the limit at 350: 351 units
+  First := Repeated('甲', 99) + '。' + Repeated('乙', 149) + '。”';
+  Para := First + Repeated('丙', 99) + '。';
+  AssertEquals('fixture', 351, Length(Para));
+  Open(Para + #10'丁');
+  FReader.Start(FDoc, 0);
+  AssertEquals('cut after the last 。 within 300, with the ” after it', 251, FReader.ChunkEnd);
+  AssertTrue(FEngine.Spoken[0] = First);
+  FinishSpeaking;
+  AssertEquals('the next chunk goes on from the cut', 251, FReader.ChunkStart);
+  AssertEquals(351, FReader.ChunkEnd);
+  AssertTrue(FEngine.Spoken[1] = Repeated('丙', 99) + '。');
+  AssertEquals(251, LastProgress);
+  FinishSpeaking;
+  AssertTrue(FEngine.Spoken[2] = '丁');
+end;
+
+procedure TSpeechTest.LongParagraphWithoutStopsIsCutAt300;
+begin
+  AssertEquals('the limit', 300, SpeechChunkChars);
+  Open(Repeated('字', 450));
+  FReader.Start(FDoc, 0);
+  AssertEquals(300, FReader.ChunkEnd);
+  AssertTrue(FEngine.Spoken[0] = Repeated('字', 300));
+  FinishSpeaking;
+  AssertEquals(300, FReader.ChunkStart);
+  AssertEquals(450, FReader.ChunkEnd);
+  AssertTrue(FEngine.Spoken[1] = Repeated('字', 150));
+  // exactly 300 is one chunk
+  Open(Repeated('字', 300));
+  FReader.Start(FDoc, 0);
+  AssertEquals(300, FReader.ChunkEnd);
+end;
+
+procedure TSpeechTest.CutNeverSplitsASurrogatePair;
+const
+  Pair: UnicodeString = #$D840#$DC00;   // U+20000
+begin
+  // the pair takes units 299 and 300: a cut at 300 would split it
+  Open(Repeated('字', 299) + Pair + Repeated('字', 50));
+  FReader.Start(FDoc, 0);
+  AssertEquals('cut before the pair', 299, FReader.ChunkEnd);
+  AssertTrue(FEngine.Spoken[0] = Repeated('字', 299));
+  FinishSpeaking;
+  AssertEquals(299, FReader.ChunkStart);
+  AssertTrue('the pair starts the next chunk whole', Copy(FEngine.Spoken[1], 1, 2) = Pair);
+end;
+
+procedure TSpeechTest.TickWaitsWhileTheEngineSpeaks;
+begin
+  Open('甲乙'#10'丙丁');
+  FReader.Start(FDoc, 0);
+  AssertTrue(FEngine.IsSpeaking);
+  FReader.Tick;
+  FReader.Tick;
+  AssertEquals('nothing new spoken', 1, Length(FEngine.Spoken));
+  AssertEquals(0, FReader.ChunkStart);
+  AssertEquals(2, FReader.ChunkEnd);
+  AssertEquals('no progress', 1, Length(FProgress));
+  AssertEquals(0, FEngine.StopCount);
+end;
+
+procedure TSpeechTest.TickSpeaksTheNextChunkWhenDone;
+begin
+  Open('甲乙'#10'丙丁');
+  FReader.Start(FDoc, 0);
+  FinishSpeaking;
+  AssertEquals(2, Length(FEngine.Spoken));
+  AssertTrue(FEngine.Spoken[1] = '丙丁');
+  AssertEquals(3, FReader.ChunkStart);
+  AssertEquals(5, FReader.ChunkEnd);
+  AssertEquals('progress at the next chunk''s start', 2, Length(FProgress));
+  AssertEquals(3, FProgress[1]);
+  AssertTrue(FReader.Active);
+  AssertEquals('not finished yet', 0, FFinished);
+end;
+
+procedure TSpeechTest.LastChunkDoneFinishes;
+begin
+  Open('甲乙'#10'丙丁');
+  FReader.Start(FDoc, 0);
+  FinishSpeaking;
+  FReader.Tick;   // still speaking the last chunk
+  AssertEquals(0, FFinished);
+  FinishSpeaking;
+  AssertEquals('finished once', 1, FFinished);
+  AssertFalse('not active inside OnFinished', FActiveWhenFinished);
+  AssertFalse(FReader.Active);
+  AssertEquals('nothing more spoken', 2, Length(FEngine.Spoken));
+  FReader.Tick;
+  AssertEquals('a later tick does nothing', 1, FFinished);
+  AssertEquals(2, Length(FEngine.Spoken));
+end;
+
+procedure TSpeechTest.TrailingBlankParagraphsFinish;
+begin
+  Open('甲'#10#10'　'#10);
+  FReader.Start(FDoc, 0);
+  FinishSpeaking;
+  AssertEquals(1, FFinished);
+  AssertEquals(1, Length(FEngine.Spoken));
+end;
+
+procedure TSpeechTest.StopStopsTheEngine;
+begin
+  Open('甲乙'#10'丙丁');
+  FReader.Start(FDoc, 0);
+  FReader.Stop;
+  AssertEquals('the engine is stopped', 1, FEngine.StopCount);
+  AssertFalse(FReader.Active);
+  FinishSpeaking;
+  AssertEquals('a tick after Stop speaks nothing', 1, Length(FEngine.Spoken));
+  AssertEquals('no progress after Stop', 1, Length(FProgress));
+  AssertEquals('stopping is not the end of the book', 0, FFinished);
+end;
+
+procedure TSpeechTest.StartAtTheEndFinishesAtOnce;
+begin
+  Open('甲乙');
+  FReader.Start(FDoc, 2);
+  AssertFalse(FReader.Active);
+  AssertEquals('nothing spoken', 0, Length(FEngine.Spoken));
+  AssertEquals('finished', 1, FFinished);
+  AssertFalse(FActiveWhenFinished);
+  AssertEquals('no progress', 0, Length(FProgress));
+  // past the end is the end
+  FReader.Start(FDoc, 99);
+  AssertEquals(2, FFinished);
+  // an empty book
+  Open('');
+  FReader.Start(FDoc, 0);
+  AssertEquals(3, FFinished);
+  AssertEquals(0, Length(FEngine.Spoken));
+end;
+
+procedure TSpeechTest.StartWhileReadingStartsOver;
+begin
+  Open('甲乙'#10'丙丁');
+  FReader.Start(FDoc, 0);
+  FReader.Start(FDoc, 3);
+  AssertEquals(2, Length(FEngine.Spoken));
+  AssertTrue(FEngine.Spoken[1] = '丙丁');
+  AssertEquals(3, FReader.ChunkStart);
+  AssertTrue(FReader.Active);
+  AssertEquals(0, FFinished);
+end;
+
+initialization
+  RegisterTest(TSpeechTest);
+end.

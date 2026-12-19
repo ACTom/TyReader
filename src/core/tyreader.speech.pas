@@ -1,0 +1,218 @@
+unit tyreader.speech;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, tyreader.textdoc;
+
+const
+  // the longest chunk handed to the engine, in UTF-16 units (a cut may take closing quotes past it)
+  SpeechChunkChars = 300;
+
+type
+  { A speech back end. Implementations never make a sound except through Speak. }
+  TSpeechEngine = class
+  public
+    function Available: Boolean; virtual; abstract;
+    function Voices: TStringArray; virtual; abstract;            // [] when the voice cannot be chosen
+    procedure SetVoice(const AName: string); virtual; abstract;  // '' or unknown = the default voice
+    procedure SetRate(ARate: Integer); virtual; abstract;        // -10..10, 0 = normal
+    procedure SetVolume(AVolume: Integer); virtual; abstract;    // 0..100
+    procedure Speak(const AText: UnicodeString); virtual; abstract;  // returns at once; replaces what is being spoken
+    procedure Stop; virtual; abstract;
+    function Speaking: Boolean; virtual; abstract;               // False once the text has been spoken or stopped
+  end;
+
+  TSpeechProgressEvent = procedure(Sender: TObject; APos: Integer) of object;
+
+  { Reads a book aloud paragraph by paragraph. A chunk is the rest of a paragraph, or, when that
+    is longer than SpeechChunkChars, the part up to the last sentence mark within the limit.
+    The owner calls Tick about every 200 ms; it must Stop before freeing or replacing the
+    document it passed to Start. }
+  TSpeechReader = class
+  private
+    FEngine: TSpeechEngine;
+    FDoc: TTextDoc;
+    FActive: Boolean;
+    FChunkStart, FChunkEnd: Integer;
+    FOnProgress: TSpeechProgressEvent;
+    FOnFinished: TNotifyEvent;
+    function BlankRange(AStart, AEnd: Integer): Boolean;
+    function NextChunk(APos: Integer; out AStart, AEnd: Integer): Boolean;
+    function ChunkText: UnicodeString;
+    // speaks the chunk from APos on, or finishes when the book has no more text
+    procedure SpeakFrom(APos: Integer);
+  public
+    constructor Create(AEngine: TSpeechEngine);   // does not own the engine
+    procedure Start(ADoc: TTextDoc; APos: Integer);
+    procedure Stop;
+    procedure Tick;
+    property Active: Boolean read FActive;
+    property ChunkStart: Integer read FChunkStart;
+    property ChunkEnd: Integer read FChunkEnd;
+    property OnProgress: TSpeechProgressEvent read FOnProgress write FOnProgress;  // a chunk starts; APos = its start
+    property OnFinished: TNotifyEvent read FOnFinished write FOnFinished;  // the end of the book; Active is already False
+  end;
+
+implementation
+
+function IsBlankChar(C: WideChar): Boolean; inline;
+begin
+  // the blanks TTextDoc.IsBlankPara knows
+  Result := (C = ' ') or (C = WideChar($3000)) or (C = WideChar($00A0));
+end;
+
+function IsSentenceMark(C: WideChar): Boolean; inline;
+begin
+  case C of
+    WideChar($3002),  // 。
+    WideChar($FF01),  // ！
+    WideChar($FF1F),  // ？
+    WideChar($FF1B),  // ；
+    WideChar($2026),  // …
+    '!', '?', ';':
+      Result := True;
+  else
+    Result := False;
+  end;
+end;
+
+function IsClosingMark(C: WideChar): Boolean; inline;
+begin
+  case C of
+    WideChar($201D),  // ”
+    WideChar($2019),  // ’
+    WideChar($300D),  // 」
+    WideChar($300F),  // 』
+    WideChar($FF09):  // ）
+      Result := True;
+  else
+    Result := False;
+  end;
+end;
+
+constructor TSpeechReader.Create(AEngine: TSpeechEngine);
+begin
+  inherited Create;
+  FEngine := AEngine;
+end;
+
+function TSpeechReader.BlankRange(AStart, AEnd: Integer): Boolean;
+var
+  I: Integer;
+begin
+  for I := AStart to AEnd - 1 do
+    if not IsBlankChar(FDoc.Text[I + 1]) then
+      Exit(False);
+  Result := True;
+end;
+
+function TSpeechReader.NextChunk(APos: Integer; out AStart, AEnd: Integer): Boolean;
+var
+  Para, ParaEnd, Limit, Cut, I: Integer;
+  Text: UnicodeString;
+begin
+  AStart := 0;
+  AEnd := 0;
+  if APos < 0 then
+    APos := 0;
+  if APos >= FDoc.Length then
+    Exit(False);
+  Para := FDoc.ParaAt(APos);
+  // the first paragraph from APos with something to say
+  while (APos >= FDoc.ParaEnd(Para)) or BlankRange(APos, FDoc.ParaEnd(Para)) do
+  begin
+    Inc(Para);
+    if Para >= FDoc.ParaCount then
+      Exit(False);
+    APos := FDoc.ParaStart(Para);
+  end;
+  ParaEnd := FDoc.ParaEnd(Para);
+  AStart := APos;
+  AEnd := ParaEnd;
+  if ParaEnd - APos <= SpeechChunkChars then
+    Exit(True);
+  Text := FDoc.Text;
+  Limit := APos + SpeechChunkChars;   // the chunk is [APos, Limit) at most
+  Cut := -1;
+  for I := Limit - 1 downto APos do
+    if IsSentenceMark(Text[I + 1]) then
+    begin
+      Cut := I + 1;
+      Break;
+    end;
+  if Cut >= 0 then
+  begin
+    // closing quotes and brackets go with the sentence they close
+    while (Cut < ParaEnd) and IsClosingMark(Text[Cut + 1]) do
+      Inc(Cut);
+  end
+  else
+  begin
+    Cut := Limit;
+    // a high surrogate before the cut and its low half after it: cut before the pair
+    if (Text[Cut] >= WideChar($D800)) and (Text[Cut] <= WideChar($DBFF))
+      and (Text[Cut + 1] >= WideChar($DC00)) and (Text[Cut + 1] <= WideChar($DFFF)) then
+      Dec(Cut);
+  end;
+  AEnd := Cut;
+  Result := True;
+end;
+
+function TSpeechReader.ChunkText: UnicodeString;
+var
+  I: Integer;
+begin
+  Result := Copy(FDoc.Text, FChunkStart + 1, FChunkEnd - FChunkStart);
+  for I := 1 to System.Length(Result) do
+    if Result[I] = #10 then
+      Result[I] := ' ';
+end;
+
+procedure TSpeechReader.SpeakFrom(APos: Integer);
+var
+  S, E: Integer;
+begin
+  if NextChunk(APos, S, E) then
+  begin
+    FActive := True;
+    FChunkStart := S;
+    FChunkEnd := E;
+    FEngine.Speak(ChunkText);
+    if Assigned(FOnProgress) then
+      FOnProgress(Self, S);
+  end
+  else
+  begin
+    FActive := False;
+    FDoc := nil;
+    if Assigned(FOnFinished) then
+      FOnFinished(Self);
+  end;
+end;
+
+procedure TSpeechReader.Start(ADoc: TTextDoc; APos: Integer);
+begin
+  if FActive then
+    Stop;
+  FDoc := ADoc;
+  SpeakFrom(APos);
+end;
+
+procedure TSpeechReader.Stop;
+begin
+  FActive := False;
+  FDoc := nil;
+  FEngine.Stop;
+end;
+
+procedure TSpeechReader.Tick;
+begin
+  if not FActive or FEngine.Speaking then
+    Exit;
+  SpeakFrom(FChunkEnd);
+end;
+
+end.

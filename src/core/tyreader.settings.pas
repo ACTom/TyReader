@@ -44,6 +44,9 @@ type
     SidebarWidth: Integer;    // logical px, SidebarMinWidth..SidebarMaxWidth
     SidebarTab: Integer;      // 0..SidebarTabCount - 1
     HanConversion: string;    // 'none' | 'simplified' | 'traditional' (HanConversionKey)
+    SpeechVoice: string;      // a name from TSpeechEngine.Voices; '' = the default voice
+    SpeechRate: Integer;      // -10..10, 0 = normal
+    SpeechVolume: Integer;    // 0..100
   end;
 
 function DefaultSettings: TReaderSettings;
@@ -179,6 +182,9 @@ begin
   Result.SidebarWidth := 260;
   Result.SidebarTab := 0;
   Result.HanConversion := HanConversionKey(hcNone);
+  Result.SpeechVoice := '';
+  Result.SpeechRate := 0;
+  Result.SpeechVolume := 100;
 end;
 
 function LoadSettings(const AFileName: string; out ASettings: TReaderSettings): TJsonLoadResult;
@@ -248,6 +254,10 @@ begin
     // anything but a known key is no conversion
     ASettings.HanConversion := HanConversionKey(HanConversionFromKey(
       JsonStr(O, 'hanConversion', D.HanConversion)));
+    // a voice this machine does not have is the engine's business: it falls back to the default
+    ASettings.SpeechVoice := JsonStr(O, 'speechVoice', D.SpeechVoice);
+    ASettings.SpeechRate := JsonInt(O, 'speechRate', D.SpeechRate, -10, 10);
+    ASettings.SpeechVolume := JsonInt(O, 'speechVolume', D.SpeechVolume, 0, 100);
   finally
     O.Free;
   end;
@@ -296,6 +306,9 @@ begin
     O.Add('sidebarWidth', ASettings.SidebarWidth);
     O.Add('sidebarTab', ASettings.SidebarTab);
     O.Add('hanConversion', ASettings.HanConversion);
+    O.Add('speechVoice', ASettings.SpeechVoice);
+    O.Add('speechRate', ASettings.SpeechRate);
+    O.Add('speechVolume', ASettings.SpeechVolume);
     Sc := nil;
     for C := Low(TCommand) to High(TCommand) do
       if not SameShortcuts(ASettings.Shortcuts[C], DefaultShortcuts(C)) then

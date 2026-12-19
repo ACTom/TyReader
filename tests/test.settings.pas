@@ -45,6 +45,7 @@ type
     procedure UnknownShortcutEntriesAreDropped;
     procedure SchemeColorsArePinned;
     procedure HanConversionRoundTripsAndFallsBack;
+    procedure SpeechFieldsRoundTripAndClamp;
     procedure RecoversFromBakWhenTargetMissing;
     procedure RecoversFromCompleteTmpWhenTargetMissing;
     procedure IgnoresBrokenTmpWhenTargetMissing;
@@ -712,6 +713,35 @@ begin
   WriteFixture('{}');
   AssertTrue(LoadSettings(FFile, T) = jlOk);
   AssertEquals('missing: none', 'none', T.HanConversion);
+end;
+
+procedure TSettingsTest.SpeechFieldsRoundTripAndClamp;
+begin
+  S := DefaultSettings;
+  AssertEquals('default voice', '', S.SpeechVoice);
+  AssertEquals(0, S.SpeechRate);
+  AssertEquals(100, S.SpeechVolume);
+  S.SpeechVoice := 'Microsoft Huihui Desktop - Chinese (Simplified)';
+  S.SpeechRate := -7;
+  S.SpeechVolume := 35;
+  SaveSettings(FFile, S);
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('Microsoft Huihui Desktop - Chinese (Simplified)', T.SpeechVoice);
+  AssertEquals(-7, T.SpeechRate);
+  AssertEquals(35, T.SpeechVolume);
+  WriteFixture('{"speechRate": 50, "speechVolume": 150}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals(10, T.SpeechRate);
+  AssertEquals(100, T.SpeechVolume);
+  WriteFixture('{"speechRate": -50, "speechVolume": -5}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals(-10, T.SpeechRate);
+  AssertEquals(0, T.SpeechVolume);
+  WriteFixture('{"speechVoice": 3, "speechRate": "fast", "speechVolume": true}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('wrong type: default voice', '', T.SpeechVoice);
+  AssertEquals('wrong type: normal rate', 0, T.SpeechRate);
+  AssertEquals('wrong type: full volume', 100, T.SpeechVolume);
 end;
 
 initialization
