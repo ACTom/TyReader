@@ -10,9 +10,10 @@ uses
   tyreader.textdoc, tyreader.layout, tyreader.pager, tyreader.settings;
 
 type
-  { The reading surface: paints the visible lines of a book in the theme's colours with the
-    reader's own font, and turns keys and the wheel into pager moves. Geometry (size, PPI,
-    settings) is checked lazily at the start of every public method and every paint. }
+  { The reading surface: paints the visible lines of a book in the theme's colours, or the
+    reading scheme's (and its picture), with the reader's own font, and turns keys and the
+    wheel into pager moves. Geometry (size, PPI, settings) is checked lazily at the start of
+    every public method and every paint. }
   TTyReaderView = class(TTyCustomControl)
   private type
     TPagerMove = (pmGotoPos, pmGotoStart, pmGotoEnd, pmNextLine, pmPrevLine, pmNextPage,
@@ -38,6 +39,14 @@ type
     FLineHeight, FParaGap, FLetterSpacing: Integer;
     FWheelRest: Integer;
     FHighlightPos, FHighlightLength: Integer;   // length 0 = no highlight
+    FLayoutGeneration: Integer;
+    // the picture of a 'custom' scheme (TrackPicture, LoadPicture, BackLayer)
+    FPicPath: string;              // the file the fields below are about; '' = no picture
+    FPicAge: LongInt;              // its file time when the settings named it; -1 = missing
+    FPicture: TBGRABitmap;         // read, at most MaxPictureSide a side; nil = not read yet
+    FPicFailed: Boolean;           // FPicPath could not be read; not tried again for it
+    FBackLayer: TBGRABitmap;       // the scheme colour with the picture on it, frame-sized
+    FBackKey: string;              // the mode, size and colour FBackLayer was made for
     function GetHasDoc: Boolean;
     function GetPosition: Integer;
     function GetProgress: Double;
@@ -55,9 +64,18 @@ type
       the widths the layout used. False when none does. }
     function CellsExtent(const ALine: TVisibleLine; const AText: UnicodeString;
       AFrom, ATo: Integer; out ALeft, ARight: Integer): Boolean;
+    { The colours of the reading scheme; False under 'theme' (the theme's own colours). }
+    function ActiveScheme(out ABack, AText: TTyColor): Boolean;
+    procedure TextColors(const AStyle: TTyStyleSet; out AText, AMarked: TTyColor);
+    procedure TrackPicture(const ASettings: TReaderSettings);
+    function LoadPicture: Boolean;
+    function BackLayer(AWidth, AHeight, AScale: Integer; ABack: TTyColor): TBGRABitmap;
+    procedure PaintBackground(APainter: TTyPainter; const AFrame: TRect; const AStyle: TTyStyleSet);
     procedure PaintHighlight(APainter: TTyPainter; const ALines: TVisibleLines;
       const AText: UnicodeString);
-    procedure PaintLines(APainter: TTyPainter; AColor: TTyColor);
+    procedure PaintLine(APainter: TTyPainter; const ALine: TVisibleLine;
+      const AText: UnicodeString; AColor: TTyColor);
+    procedure PaintLines(APainter: TTyPainter; AColor, AMarked: TTyColor);
     procedure PaintEndMarker(APainter: TTyPainter; const ALast: TVisibleLine; AColor: TTyColor);
     procedure CMWantSpecialKey(var Message: TLMKey); message CM_WANTSPECIALKEY;
   protected
@@ -82,8 +100,9 @@ type
     procedure GotoStart;
     procedure GotoEnd;
     procedure RenderTo(ACanvas: TCanvas; const ARect: TRect; APPI: Integer);
-    { Marks ALength UTF-16 units from APos with the theme's text-selection colour; ALength <= 0
-      clears the mark. SetDoc clears it too. }
+    { Marks ALength UTF-16 units from APos with the theme's text-selection colours (its
+      background behind them, its text colour, if it has one, for them); ALength <= 0 clears
+      the mark. SetDoc clears it too. }
     procedure SetHighlight(APos, ALength: Integer);
     { The cell of the character at APos in client px: left and right from the layout widths,
       top and bottom its line's box. An empty rect when that character is not on a visible
@@ -103,6 +122,9 @@ type
     property HasDoc: Boolean read GetHasDoc;
     property HighlightPos: Integer read FHighlightPos;
     property HighlightLength: Integer read FHighlightLength;
+    { Counts the times the pager was laid out: a new book, size or PPI, or a change of a
+      setting the layout depends on. A change of colours or picture only repaints. }
+    property LayoutGeneration: Integer read FLayoutGeneration;
     property Position: Integer read GetPosition;
     property Progress: Double read GetProgress;
     property TextLength: Integer read GetTextLength;
@@ -165,7 +187,7 @@ type
 implementation
 
 uses
-  Math, LazUTF8,
+  Math, LazUTF8, LazFileUtils, BGRABitmapTypes, BGRAResample,
   tyControls.Controller, tyControls.StyleModel, tyControls.Css.AddOns,
   tyreader.platform, tyreader.strings;
 
@@ -174,6 +196,7 @@ const
   CjkFirst = $4E00;
   CjkLast = $9FFF;
   CjkSample = $4E2D;   // the reference CJK glyph
+  MaxPictureSide = 4096;   // a bigger picture is made smaller once, when it is read
   ReaderViewCss =
     'TyReaderView { border-width: 0; border-radius: 0; } ' +
     'TyReaderView:focus { border-color: transparent; outline: 0px transparent; }';
@@ -181,6 +204,37 @@ const
 function ScaledPx(AValue, APPI: Integer): Integer; inline;
 begin
   Result := MulDiv(AValue, APPI, DefaultPPI);
+end;
+
+{ '#RRGGBB' as an opaque $AARRGGBB; False for anything else. }
+function HexColor(const AValue: string; out AColor: TTyColor): Boolean;
+var
+  V, Code: Integer;
+begin
+  AColor := 0;
+  Result := (Length(AValue) = 7) and (AValue[1] = '#');
+  if not Result then
+    Exit;
+  Val('$' + Copy(AValue, 2, 6), V, Code);
+  Result := Code = 0;
+  if Result then
+    AColor := TTyColor($FF000000 or Cardinal(V));
+end;
+
+function ColorToPixel(AColor: TTyColor): TBGRAPixel;
+begin
+  Result := BGRA((AColor shr 16) and $FF, (AColor shr 8) and $FF, AColor and $FF, AColor shr 24);
+end;
+
+{ Whether the two settings lay a book out alike: the font, its size and every spacing and
+  margin (the font name is compared by the caller, after the default is put in). }
+function SameLayout(const A, B: TReaderSettings): Boolean;
+begin
+  Result := (A.FontSize = B.FontSize) and (A.LineSpacingPct = B.LineSpacingPct)
+    and (A.ParaSpacing = B.ParaSpacing) and (A.IndentChars = B.IndentChars)
+    and (A.LetterSpacing = B.LetterSpacing)
+    and (A.MarginLeft = B.MarginLeft) and (A.MarginRight = B.MarginRight)
+    and (A.MarginTop = B.MarginTop) and (A.MarginBottom = B.MarginBottom);
 end;
 
 { The code point at 0-based offset P, read as the layout reads it: a surrogate pair whose two
@@ -212,6 +266,7 @@ begin
   FWideWidths := TWideWidths.Create;
   FWideWidths.Sorted := True;
   FMeasurePPI := -1;
+  FPicAge := -1;
   ApplySettings(DefaultSettings);
 end;
 
@@ -220,6 +275,8 @@ begin
   FreeAndNil(FPager);
   FreeAndNil(FMeasureBmp);
   FreeAndNil(FWideWidths);
+  FreeAndNil(FPicture);
+  FreeAndNil(FBackLayer);
   inherited Destroy;
 end;
 
@@ -343,6 +400,7 @@ begin
   Metrics.LineHeight := FLineHeight;
   Metrics.ParaGap := FParaGap;
   FPager.Configure(Params, Metrics, @CharWidth);
+  Inc(FLayoutGeneration);
   FConfigured := True;
   FCfgWidth := AWidth;
   FCfgHeight := AHeight;
@@ -409,14 +467,25 @@ begin
     FOnPositionChanged(Self);
 end;
 
+{ Lays the book out again only when a setting the layout depends on changed; colours and the
+  picture only repaint, so the page stays where it is, to the pixel. }
 procedure TTyReaderView.ApplySettings(const ASettings: TReaderSettings);
+var
+  NewFont: string;
+  Relayout: Boolean;
 begin
+  NewFont := ASettings.FontName;
+  if NewFont = '' then
+    NewFont := PlatformReadingFont;
+  Relayout := (NewFont <> FFontName) or not SameLayout(FSettings, ASettings);
+  TrackPicture(ASettings);
   FSettings := ASettings;
-  FFontName := FSettings.FontName;
-  if FFontName = '' then
-    FFontName := PlatformReadingFont;
-  FConfigured := False;
-  CheckGeometry;
+  FFontName := NewFont;
+  if Relayout then
+  begin
+    FConfigured := False;
+    CheckGeometry;
+  end;
   RequestRepaint;
 end;
 
@@ -468,6 +537,223 @@ end;
 procedure TTyReaderView.GotoEnd;
 begin
   Move(pmGotoEnd);
+end;
+
+function TTyReaderView.ActiveScheme(out ABack, AText: TTyColor): Boolean;
+var
+  BackRGB, InkRGB: Cardinal;
+begin
+  if FSettings.ReadingScheme = 'custom' then
+    Exit(HexColor(FSettings.SchemeBackColor, ABack) and HexColor(FSettings.SchemeTextColor, AText));
+  Result := tyreader.settings.SchemeColors(FSettings.ReadingScheme, BackRGB, InkRGB);
+  ABack := TTyColor(BackRGB);
+  AText := TTyColor(InkRGB);
+end;
+
+{ The one place the text colours are decided. AText, for the body and the end marker: the
+  scheme's text colour, the theme's under 'theme'. AMarked, for highlighted text: the colour
+  the theme gives TyTextSelection, AText when it gives none. }
+procedure TTyReaderView.TextColors(const AStyle: TTyStyleSet; out AText, AMarked: TTyColor);
+var
+  Back: TTyColor;
+  Sel: TTyStyleSet;
+begin
+  if not ActiveScheme(Back, AText) then
+    AText := AStyle.TextColor;
+  AMarked := AText;
+  if FHighlightLength > 0 then
+  begin
+    Sel := ActiveController.Model.ResolveStyle('TyTextSelection', '', []);
+    if tpTextColor in Sel.Present then
+      AMarked := Sel.TextColor;
+  end;
+end;
+
+{ Called with the settings about to apply. While they name the same picture file, unchanged
+  since, the picture read stays, and so does the knowledge that it cannot be read: a broken
+  file is tried once per change of the settings or of the file, never once a frame. }
+procedure TTyReaderView.TrackPicture(const ASettings: TReaderSettings);
+var
+  Path: string;
+  Age: LongInt;
+begin
+  Path := '';
+  if ASettings.ReadingScheme = 'custom' then
+    Path := ASettings.BackgroundImage;
+  Age := -1;
+  if Path <> '' then
+    Age := FileAgeUTF8(Path);
+  if (Path = FPicPath) and (Age = FPicAge) then
+    Exit;
+  FreeAndNil(FPicture);
+  FreeAndNil(FBackLayer);
+  FBackKey := '';
+  FPicFailed := False;
+  FPicPath := Path;
+  FPicAge := Age;
+end;
+
+{ A picture over MaxPictureSide on a side made no bigger than that: every K x K pixels averaged
+  into one, K the smallest whole number that is enough (a few dozen ms for a 6000 x 4000 photo,
+  where a filtered resample takes seconds). Up to K - 1 columns and rows at the right and the
+  bottom are left out. }
+function CappedPicture(ABmp: TBGRABitmap): TBGRABitmap;
+var
+  K, W, H: Integer;
+  Part: TBGRABitmap;
+begin
+  K := (Max(ABmp.Width, ABmp.Height) + MaxPictureSide - 1) div MaxPictureSide;
+  W := ABmp.Width - ABmp.Width mod K;
+  H := ABmp.Height - ABmp.Height mod K;
+  if (W = 0) or (H = 0) then   // a sliver narrower than K pixels
+    Exit(ABmp.Resample(Max(1, ABmp.Width div K), Max(1, ABmp.Height div K),
+      rmSimpleStretch) as TBGRABitmap);
+  if (W = ABmp.Width) and (H = ABmp.Height) then
+    Exit(DownSample(ABmp, K, K) as TBGRABitmap);
+  Part := ABmp.GetPart(Rect(0, 0, W, H)) as TBGRABitmap;
+  try
+    Result := DownSample(Part, K, K) as TBGRABitmap;
+  finally
+    Part.Free;
+  end;
+end;
+
+{ Reads FPicPath unless it is read or known not to read; a picture over MaxPictureSide on a side
+  is made smaller now, once. A file that is missing, unreadable or not a picture is no error:
+  False, and the page has the scheme's colour alone. }
+function TTyReaderView.LoadPicture: Boolean;
+var
+  Bmp, Small: TBGRABitmap;
+begin
+  Result := FPicture <> nil;
+  if Result or FPicFailed or (FPicPath = '') then
+    Exit;
+  FPicFailed := True;   // until it has been read
+  Bmp := nil;
+  try
+    try
+      Bmp := TBGRABitmap.Create(FPicPath, True);
+      if (Bmp.Width > 0) and (Bmp.Height > 0) then
+      begin
+        if (Bmp.Width > MaxPictureSide) or (Bmp.Height > MaxPictureSide) then
+        begin
+          Small := CappedPicture(Bmp);
+          Bmp.Free;
+          Bmp := Small;
+        end;
+        FPicture := Bmp;
+        Bmp := nil;
+        FPicFailed := False;
+        Result := True;
+      end;
+    except
+      on Exception do ;   // the colour alone
+    end;
+  finally
+    Bmp.Free;
+  end;
+end;
+
+{ The scheme colour ABack with the picture on it, AWidth x AHeight raster px at AScale raster px
+  per layout px: stretched over it, or at its own size centred or tiled from the top left. Made
+  when the picture, mode, size or colour is new, then only copied; nil without a picture. }
+function TTyReaderView.BackLayer(AWidth, AHeight, AScale: Integer; ABack: TTyColor): TBGRABitmap;
+var
+  Key: string;
+  Layer, Pic, Strip: TBGRABitmap;
+  W, H, X, Y: Integer;
+begin
+  Result := nil;
+  if (AWidth <= 0) or (AHeight <= 0) or not LoadPicture then
+    Exit;
+  Key := Format('%s %d %d %d %x', [FSettings.BackgroundMode, AWidth, AHeight, AScale,
+    Cardinal(ABack)]);
+  if (FBackLayer <> nil) and (FBackKey = Key) then
+    Exit(FBackLayer);
+  FreeAndNil(FBackLayer);
+  FBackKey := '';
+  Layer := nil;
+  Pic := nil;
+  Strip := nil;
+  try
+    try
+      Layer := TBGRABitmap.Create(AWidth, AHeight, ColorToPixel(ABack));
+      if FSettings.BackgroundMode = 'stretch' then
+      begin
+        Pic := FPicture.Resample(AWidth, AHeight, rmFineResample) as TBGRABitmap;
+        Layer.PutImage(0, 0, Pic, dmDrawWithTransparency);
+      end
+      else
+      begin
+        // one picture pixel to one layout pixel
+        W := FPicture.Width * AScale;
+        H := FPicture.Height * AScale;
+        if AScale = 1 then
+          Pic := FPicture
+        else
+          Pic := FPicture.Resample(W, H, rmSimpleStretch) as TBGRABitmap;
+        if FSettings.BackgroundMode = 'tile' then
+        begin
+          // a row of tiles, then the row down the page
+          Strip := TBGRABitmap.Create(AWidth, H);
+          X := 0;
+          while X < AWidth do
+          begin
+            Strip.PutImage(X, 0, Pic, dmSet);
+            Inc(X, W);
+          end;
+          Y := 0;
+          while Y < AHeight do
+          begin
+            Layer.PutImage(0, Y, Strip, dmDrawWithTransparency);
+            Inc(Y, H);
+          end;
+        end
+        else
+          Layer.PutImage((AWidth - W) div 2, (AHeight - H) div 2, Pic, dmDrawWithTransparency);
+      end;
+      FBackLayer := Layer;
+      FBackKey := Key;
+      Layer := nil;
+      Result := FBackLayer;
+    except
+      on Exception do
+        FPicFailed := True;   // out of memory: the colour alone, until the settings change
+    end;
+  finally
+    if Pic <> FPicture then
+      Pic.Free;
+    Strip.Free;
+    Layer.Free;
+  end;
+end;
+
+{ Everything under the text, in this one routine: the theme's frame; over all of it a scheme's
+  colour; for 'custom', its picture on that colour. }
+procedure TTyReaderView.PaintBackground(APainter: TTyPainter; const AFrame: TRect;
+  const AStyle: TTyStyleSet);
+var
+  Back, Ink: TTyColor;
+  Fill: TTyFill;
+  R: TRect;
+  Layer: TBGRABitmap;
+begin
+  DrawFrame(APainter, AFrame, AStyle);
+  if not ActiveScheme(Back, Ink) then
+    Exit;
+  R := APainter.Dev(AFrame);
+  Layer := nil;
+  if FPicPath <> '' then
+    Layer := BackLayer(R.Right - R.Left, R.Bottom - R.Top, APainter.DeviceScale, Back);
+  if Layer <> nil then
+    APainter.Bitmap.PutImage(R.Left, R.Top, Layer, dmSet)
+  else
+  begin
+    Fill := Default(TTyFill);
+    Fill.Kind := tfkSolid;
+    Fill.Color := Back;
+    APainter.FillBackground(AFrame, Fill, 0);
+  end;
 end;
 
 procedure TTyReaderView.PaintEndMarker(APainter: TTyPainter; const ALast: TVisibleLine;
@@ -535,47 +821,78 @@ begin
     end;
 end;
 
-procedure TTyReaderView.PaintLines(APainter: TTyPainter; AColor: TTyColor);
+{ One visible line in AColor: in one run, or with letter spacing a glyph at a time, each at the
+  cell the layout gave it. }
+procedure TTyReaderView.PaintLine(APainter: TTyPainter; const ALine: TVisibleLine;
+  const AText: UnicodeString; AColor: TTyColor);
+var
+  P, N, X, LineTop, Right, LineEnd: Integer;
+  Cp: Cardinal;
+begin
+  LineTop := FTextArea.Top + ALine.Y;
+  X := FTextArea.Left + ALine.Span.Indent;
+  Right := FCfgWidth;   // a line may overhang its measured width by a pixel or two
+  if FLetterSpacing = 0 then
+  begin
+    APainter.DrawText(Rect(X, LineTop, Right, LineTop + FLineHeight),
+      UTF8Encode(Copy(AText, ALine.Span.Start + 1, ALine.Span.Len)), FFontName,
+      FSettings.FontSize, 400, AColor, taLeftJustify, tlTop, False);
+    Exit;
+  end;
+  P := ALine.Span.Start;
+  LineEnd := ALine.Span.Start + ALine.Span.Len;
+  while P < LineEnd do
+  begin
+    Cp := CodePointAt(AText, P, LineEnd, N);   // the glyphs the layout measured
+    APainter.DrawText(Rect(X, LineTop, Right, LineTop + FLineHeight),
+      UTF8Encode(Copy(AText, P + 1, N)), FFontName, FSettings.FontSize, 400, AColor,
+      taLeftJustify, tlTop, False);
+    Inc(X, CharWidth(Cp) + FLetterSpacing);
+    Inc(P, N);
+  end;
+end;
+
+{ The visible lines in AColor, the highlighted characters in AMarked. }
+procedure TTyReaderView.PaintLines(APainter: TTyPainter; AColor, AMarked: TTyColor);
 var
   Lines: TVisibleLines;
-  I, P, N, X, LineTop, Right, LineEnd: Integer;
-  Cp: Cardinal;
+  I, X1, X2: Integer;
   DocText: UnicodeString;
-  Glyph: string;
-  OldClip: TRect;
+  OldClip, TextClip: TRect;
+  Marked: Boolean;
+
+  // ALine drawn whole in AInk, but only its pixels between ALeft and ARight show
+  procedure PaintPart(const ALine: TVisibleLine; ALeft, ARight: Integer; AInk: TTyColor);
+  begin
+    if ALeft >= ARight then
+      Exit;
+    APainter.Bitmap.ClipRect := APainter.Dev(Rect(ALeft, FTextArea.Top, ARight, FTextArea.Bottom));
+    PaintLine(APainter, ALine, DocText, AInk);
+  end;
+
 begin
   Lines := FPager.VisibleLines;
   DocText := FDoc.Text;
-  Right := FCfgWidth;   // a line may overhang its measured width by a pixel or two
   OldClip := APainter.Bitmap.ClipRect;
   // keep the top and bottom margins clean when the first or last line is cut by a pixel scroll
-  APainter.Bitmap.ClipRect := APainter.Dev(Rect(0, FTextArea.Top, FCfgWidth, FTextArea.Bottom));
+  TextClip := APainter.Dev(Rect(0, FTextArea.Top, FCfgWidth, FTextArea.Bottom));
+  APainter.Bitmap.ClipRect := TextClip;
+  Marked := (FHighlightLength > 0) and (AMarked <> AColor);
   try
     // behind all the text, so no fill covers a glyph that reaches into the next line's box
     PaintHighlight(APainter, Lines, DocText);
     for I := 0 to High(Lines) do
-    begin
-      LineTop := FTextArea.Top + Lines[I].Y;
-      X := FTextArea.Left + Lines[I].Span.Indent;
-      if FLetterSpacing = 0 then
-        APainter.DrawText(Rect(X, LineTop, Right, LineTop + FLineHeight),
-          UTF8Encode(Copy(DocText, Lines[I].Span.Start + 1, Lines[I].Span.Len)), FFontName,
-          FSettings.FontSize, 400, AColor, taLeftJustify, tlTop, False)
-      else
+      if Marked and CellsExtent(Lines[I], DocText, FHighlightPos,
+        FHighlightPos + FHighlightLength, X1, X2) then
       begin
-        P := Lines[I].Span.Start;
-        LineEnd := Lines[I].Span.Start + Lines[I].Span.Len;
-        while P < LineEnd do
-        begin
-          Cp := CodePointAt(DocText, P, LineEnd, N);   // the glyphs the layout measured
-          Glyph := UTF8Encode(Copy(DocText, P + 1, N));
-          APainter.DrawText(Rect(X, LineTop, Right, LineTop + FLineHeight), Glyph, FFontName,
-            FSettings.FontSize, 400, AColor, taLeftJustify, tlTop, False);
-          Inc(X, CharWidth(Cp) + FLetterSpacing);
-          Inc(P, N);
-        end;
-      end;
-    end;
+        // the same glyphs at the same places, the colour changing at the highlight's edges
+        PaintPart(Lines[I], 0, X1, AColor);
+        PaintPart(Lines[I], X1, X2, AMarked);
+        PaintPart(Lines[I], X2, FCfgWidth, AColor);
+        APainter.Bitmap.ClipRect := TextClip;
+      end
+      else
+        PaintLine(APainter, Lines[I], DocText, AColor);
     if (Length(Lines) > 0) and (FPager.TopOffset = 0) and FPager.AtEnd then
       PaintEndMarker(APainter, Lines[High(Lines)], AColor);
   finally
@@ -589,6 +906,7 @@ var
   S: TTyStyleSet;
   FrameRect: TRect;
   HasLines: Boolean;
+  Ink, MarkedInk: TTyColor;
 begin
   if APPI <= 0 then
     APPI := DefaultPPI;
@@ -598,9 +916,12 @@ begin
   try
     P.BeginPaint(ACanvas, ARect, APPI);
     S := CurrentStyle;
-    DrawFrame(P, FrameRect, S);
+    PaintBackground(P, FrameRect, S);
     if HasLines then
-      PaintLines(P, S.TextColor);
+    begin
+      TextColors(S, Ink, MarkedInk);
+      PaintLines(P, Ink, MarkedInk);
+    end;
     P.EndPaint;
   finally
     P.Free;
