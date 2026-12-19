@@ -5,20 +5,40 @@ unit tyreader.view;
 interface
 
 uses
-  Classes, SysUtils, Types, Controls, Graphics, LCLType, LMessages, fgl, BGRABitmap,
-  tyControls.Types, tyControls.Base, tyControls.Painter,
+  Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, LCLType, LMessages, fgl, BGRABitmap,
+  BGRABitmapTypes, tyControls.Types, tyControls.Base, tyControls.Painter,
   tyreader.textdoc, tyreader.layout, tyreader.pager, tyreader.settings;
 
 type
+  { Why auto turning waits: a mouse button held on the page, the window minimized. }
+  TAutoTurnPause = (apMouse, apMinimized);
+  { The picture a frame drew: none, the quick stretch drawn while the size is still changing,
+    or the picture at its final quality. }
+  TPictureQuality = (pqNone, pqFast, pqFine);
+
   { The reading surface: paints the visible lines of a book in the theme's colours, or the
     reading scheme's (and its picture), with the reader's own font, and turns keys and the
-    wheel into pager moves. Geometry (size, PPI, settings) is checked lazily at the start of
-    every public method and every paint. }
+    wheel into pager moves; turns the pages itself when asked (auto turning). Geometry (size,
+    PPI, settings) is checked lazily at the start of every public method and every paint.
+
+    A frame is laid together from kept layers: the background (everything under the text) and,
+    where that is one colour under the text, the lines on the page and the next line or two
+    painted on that colour. A frame whose lines are all on the text layer only copies it to
+    where the page has moved it; the words are drawn again when the lines, the size, the
+    colours, the highlight or the layout change. On a picture the words are drawn on the kept
+    background every frame: laying kept words on a picture costs more than drawing them. }
   TTyReaderView = class(TTyCustomControl)
   private type
     TPagerMove = (pmGotoPos, pmGotoStart, pmGotoEnd, pmNextLine, pmPrevLine, pmNextPage,
       pmPrevPage, pmNextParagraph, pmScrollPixels);
     TWideWidths = specialize TFPGMap<Cardinal, Integer>;
+    { A picture made to a size and kept: the filtered stretch over a frame, or the picture at
+      the device scale for 'center' and 'tile'. }
+    TSizedPicture = record
+      Key: string;
+      Bmp: TBGRABitmap;
+      Opaque: Boolean;
+    end;
   private
     FDoc: TTextDoc;
     FPager: TReaderPager;
@@ -35,18 +55,57 @@ type
     // what the pager was last configured for
     FConfigured: Boolean;
     FCfgWidth, FCfgHeight, FCfgPPI: Integer;
+    FLayoutParams: TLayoutParams;
     FTextArea: TRect;
     FLineHeight, FParaGap, FLetterSpacing: Integer;
     FWheelRest: Integer;
     FHighlightPos, FHighlightLength: Integer;   // length 0 = no highlight
     FLayoutGeneration: Integer;
-    // the picture of a 'custom' scheme (TrackPicture, LoadPicture, BackLayer)
+    // one paragraph laid out by the view itself (NextLineAfter), for FParaSpansGen
+    FParaSpansIndex, FParaSpansGen: Integer;
+    FParaSpans: TLineSpans;
+    // auto turning
+    FAutoTimer: TTimer;
+    FAutoTurning: Boolean;
+    FAutoPauses: set of TAutoTurnPause;
+    FAutoMode: string;             // the mode FAutoRest counts for
+    FAutoRest: Int64;              // line, page: ms gathered; scroll: device px x 96000 gathered
+    FAutoTick: QWord;              // GetTickCount64 at the timer's last tick
+    FAutoMoving: Boolean;          // AutoTurnStep's move is under way
+    FLastMoveWasAuto: Boolean;
+    FMouseButtons: set of TMouseButton;
+    FOnAutoTurnStopped: TNotifyEvent;
+    // the picture of a 'custom' scheme (TrackPicture, LoadPicture, PaintPicture)
     FPicPath: string;              // the file the fields below are about; '' = no picture
     FPicAge: LongInt;              // its file time when the settings named it; -1 = missing
     FPicture: TBGRABitmap;         // read, at most MaxPictureSide a side; nil = not read yet
-    FPicFailed: Boolean;           // FPicPath could not be read; not tried again for it
-    FBackLayer: TBGRABitmap;       // the scheme colour with the picture on it, frame-sized
-    FBackKey: string;              // the mode, size and colour FBackLayer was made for
+    FPicOpaque: Boolean;           // FPicture has no pixel that shows the colour through
+    FPicFailed: Boolean;           // FPicPath could not be read or drawn; not tried again for it
+    FSized: array[0..1] of TSizedPicture;   // the latest first; the one before for a size back
+    FReduced: TBGRABitmap;         // FPicture averaged FReducedK x FReducedK, for QuickStretch
+    FReducedK: Integer;
+    FSettleTimer: TTimer;
+    FSettleW, FSettleH: Integer;   // the raster size a quick stretch was last drawn at
+    FDrawnPictureQuality: TPictureQuality;
+    // the layers
+    FPaintCache: Boolean;
+    FFrame: TBGRABitmap;           // the surface a frame is laid together on
+    FFrameOpaque: Boolean;         // the frame being painted has no pixel that is not opaque
+    FLiveW, FLiveH, FLiveGen: Integer;   // the raster size and layout of the last live frame
+    FBackLayer: TBGRABitmap;       // everything under the text, frame-sized; nil = none kept
+    FBackKey: string;              // what FBackLayer was painted for (BackgroundKey)
+    FBackQuality: TPictureQuality;
+    FBackOpaque: Boolean;
+    FBackCurrent: Boolean;         // FBackLayer is the background of the frame being painted
+    FGroundTop, FGroundBottom: Integer;   // the raster rows FGroundUniform is about
+    FGroundUniform: Boolean;       // FBackLayer is one colour in those rows,
+    FGround: TBGRAPixel;           // this one
+    FThemeOpaqueKey: string;       // the theme frame FThemeOpaque was found for
+    FThemeOpaque: Boolean;         // that frame left no pixel that is not opaque
+    FTextKey: string;              // what the text layer was made for (TextLayerKey)
+    FTextLines: TVisibleLines;     // the lines on it, Y from its top
+    FTextSheet: TBGRABitmap;       // the lines painted on FGround; nil = no text layer
+    FTextLayerBuilds: Integer;
     function GetHasDoc: Boolean;
     function GetPosition: Integer;
     function GetProgress: Double;
@@ -60,6 +119,11 @@ type
     procedure RequestRepaint;
     { Runs a pager move; when the page moved, repaints, fires OnPositionChanged and is True. }
     function Move(AMove: TPagerMove; AArg: Integer = 1): Boolean;
+    function ParaSpans(APara: Integer): TLineSpans;
+    function NextLineAfter(const ALine: TVisibleLine; out ANext: TVisibleLine): Boolean;
+    procedure UpdateAutoTimer;
+    procedure AutoTimerTick(Sender: TObject);
+    procedure ReachedEnd;
     { The x extent, in client px, of the characters of ALine that overlap [AFrom, ATo), from
       the widths the layout used. False when none does. }
     function CellsExtent(const ALine: TVisibleLine; const AText: UnicodeString;
@@ -67,28 +131,60 @@ type
     { The colours of the reading scheme; False under 'theme' (the theme's own colours). }
     function ActiveScheme(out ABack, AText: TTyColor): Boolean;
     procedure TextColors(const AStyle: TTyStyleSet; out AText, AMarked: TTyColor);
+    function SelectionFill: TTyFill;
     procedure TrackPicture(const ASettings: TReaderSettings);
     function LoadPicture: Boolean;
-    function BackLayer(AWidth, AHeight, AScale: Integer; ABack: TTyColor): TBGRABitmap;
-    procedure PaintBackground(APainter: TTyPainter; const AFrame: TRect; const AStyle: TTyStyleSet);
+    function FindSized(const AKey: string; out AOpaque: Boolean): TBGRABitmap;
+    procedure KeepSized(const AKey: string; ABmp: TBGRABitmap);
+    function FineStretch(AWidth, AHeight: Integer; out AOpaque: Boolean): TBGRABitmap;
+    function ScaledPicture(AScale: Integer; out AOpaque: Boolean): TBGRABitmap;
+    procedure QuickStretch(ADest: TBGRABitmap; const ARect: TRect);
+    procedure DropPictures;
+    procedure SettleTimerTick(Sender: TObject);
+    function PaintPicture(APainter: TTyPainter; const ARect: TRect; ABack: TTyColor;
+      ALive: Boolean): Boolean;
+    function ThemeKey(const AStyle: TTyStyleSet): string;
+    procedure PaintBackground(APainter: TTyPainter; const AFrame: TRect;
+      const AStyle: TTyStyleSet; ALive: Boolean);
+    function BackgroundKey(APainter: TTyPainter; const AStyle: TTyStyleSet;
+      ALive: Boolean): string;
+    procedure PaintBackgroundLayer(APainter: TTyPainter; const AFrame: TRect;
+      const AStyle: TTyStyleSet; ALive, AKeep: Boolean);
+    function GroundUnderText(APainter: TTyPainter): Boolean;
+    procedure DropBackLayer;
+    function TextClip: TRect;
     procedure PaintHighlight(APainter: TTyPainter; const ALines: TVisibleLines;
-      const AText: UnicodeString);
+      const AText: UnicodeString; ATop: Integer);
     procedure PaintLine(APainter: TTyPainter; const ALine: TVisibleLine;
-      const AText: UnicodeString; AColor: TTyColor);
+      const AText: UnicodeString; AColor: TTyColor; ATop: Integer);
+    procedure PaintLineSet(APainter: TTyPainter; const ALines: TVisibleLines; ATop: Integer;
+      const AClip: TRect; AColor, AMarked: TTyColor);
+    procedure PaintEndMarker(APainter: TTyPainter; const ALines: TVisibleLines; AColor: TTyColor);
     procedure PaintLines(APainter: TTyPainter; AColor, AMarked: TTyColor);
-    procedure PaintEndMarker(APainter: TTyPainter; const ALast: TVisibleLine; AColor: TTyColor);
+    function TextLayerKey(APainter: TTyPainter; AInk, AMarked: TTyColor): string;
+    function TextLayerIndex(const ALines: TVisibleLines): Integer;
+    procedure BuildTextLayer(APainter: TTyPainter; const ALines: TVisibleLines;
+      AInk, AMarked: TTyColor);
+    procedure PaintTextLayer(APainter: TTyPainter; AInk, AMarked: TTyColor);
+    procedure DropTextLayer;
+    procedure SetPaintCache(AValue: Boolean);
+    procedure PaintWhole(ACanvas: TCanvas; const ARect, AFrame: TRect; APPI: Integer;
+      AHasLines, ALive: Boolean);
+    procedure RenderFrame(ACanvas: TCanvas; const ARect: TRect; APPI: Integer; ALive: Boolean);
     procedure CMWantSpecialKey(var Message: TLMKey); message CM_WANTSPECIALKEY;
   protected
     function GetStyleTypeKey: string; override;
     procedure Paint; override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer;
       MousePos: TPoint): Boolean; override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
-    procedure SetDoc(ADoc: TTextDoc; AStartPos: Integer);   // nil clears; does not own ADoc
+    { nil clears; does not own ADoc. Stops auto turning, without OnAutoTurnStopped. }
+    procedure SetDoc(ADoc: TTextDoc; AStartPos: Integer);
     procedure ApplySettings(const ASettings: TReaderSettings);
     procedure GotoPos(APos: Integer);
     procedure GotoProgress(AFraction: Double);              // 0..1
@@ -99,7 +195,16 @@ type
     procedure NextParagraph;
     procedure GotoStart;
     procedure GotoEnd;
+    { A picture of the page: the layers kept, any picture at its final quality at once. }
     procedure RenderTo(ACanvas: TCanvas; const ARect: TRect; APPI: Integer);
+    { What Paint does: RenderTo, except that a stretched picture not yet made for this size is
+      drawn the quick way and made 200 ms after the last size change, and that a frame at a size
+      or layout the frame before did not have is painted whole, keeping no layer. Public for
+      the tests. }
+    procedure PaintFrame(ACanvas: TCanvas; const ARect: TRect; APPI: Integer);
+    { The settle timer's work: makes the stretched picture for the size the quick one was last
+      drawn at, and repaints. Public for the tests. }
+    procedure SettleBackground;
     { Marks ALength UTF-16 units from APos with the theme's text-selection colours (its
       background behind them, its text colour, if it has one, for them); ALength <= 0 clears
       the mark. SetDoc clears it too. }
@@ -119,6 +224,18 @@ type
       (with the spaces the layout drops at a break), paragraphs separated by one LF; '' without
       a book. }
     function PageText: UnicodeString;
+    { Turns the pages by itself, as the settings say: a line every AutoLineSeconds, a page every
+      AutoPageSeconds, or a smooth scroll of AutoScrollSpeed logical px a second. Does nothing
+      without a book or at the end. }
+    procedure StartAutoTurn;
+    procedure StopAutoTurn;
+    { Auto turning waits while any reason is given and goes on once none is left. A mouse
+      button held on the page is the view's own reason; minimizing is the form's. }
+    procedure PauseAutoTurn(AReason: TAutoTurnPause);
+    procedure ResumeAutoTurn(AReason: TAutoTurnPause);
+    { Moves the page by what auto turning does in AElapsedMs; the timer's work, public for the
+      tests. At the end of the book it stops, with OnAutoTurnStopped. }
+    procedure AutoTurnStep(AElapsedMs: Integer);
     property HasDoc: Boolean read GetHasDoc;
     property HighlightPos: Integer read FHighlightPos;
     property HighlightLength: Integer read FHighlightLength;
@@ -128,7 +245,20 @@ type
     property Position: Integer read GetPosition;
     property Progress: Double read GetProgress;
     property TextLength: Integer read GetTextLength;
+    { Started and not stopped; paused still counts. }
+    property AutoTurning: Boolean read FAutoTurning;
+    { The move that fired OnPositionChanged last came from auto turning. }
+    property LastMoveWasAuto: Boolean read FLastMoveWasAuto;
     property OnPositionChanged: TNotifyEvent read FOnPositionChanged write FOnPositionChanged;
+    { Auto turning stopped because it reached the end of the book. }
+    property OnAutoTurnStopped: TNotifyEvent read FOnAutoTurnStopped write FOnAutoTurnStopped;
+    { True (the default): frames are laid together from kept layers. False: every frame is
+      painted whole and nothing is kept, as before there were layers; for the tests. }
+    property PaintCache: Boolean read FPaintCache write SetPaintCache;
+    { Counts the times the text layer was made; for the tests. }
+    property TextLayerBuilds: Integer read FTextLayerBuilds;
+    { The picture the last frame drew; for the tests. }
+    property DrawnPictureQuality: TPictureQuality read FDrawnPictureQuality;
   published
     property Version;
     property Enabled;
@@ -187,8 +317,8 @@ type
 implementation
 
 uses
-  Math, LazUTF8, LazFileUtils, BGRABitmapTypes, BGRAResample,
-  tyControls.Controller, tyControls.StyleModel, tyControls.Css.AddOns,
+  Math, LazUTF8, LazFileUtils, BGRAResample,
+  tyControls.Controller, tyControls.StyleModel, tyControls.Css.AddOns, tyControls.PlatformWS,
   tyreader.platform, tyreader.strings;
 
 const
@@ -197,6 +327,11 @@ const
   CjkLast = $9FFF;
   CjkSample = $4E2D;   // the reference CJK glyph
   MaxPictureSide = 4096;   // a bigger picture is made smaller once, when it is read
+  SettleMs = 200;          // a stretched picture is filtered this long after the last resize
+  ScrollTickMs = 30;       // the auto-turn timer in 'scroll' mode
+  StepTickMs = 100;        // in 'line' and 'page' mode
+  MaxTickGapMs = 1000;     // a longer gap between ticks (a stalled interface) counts as this
+  MaxBlankParas = 64;      // NextLineAfter looks this far past blank paragraphs
   ReaderViewCss =
     'TyReaderView { border-width: 0; border-radius: 0; } ' +
     'TyReaderView:focus { border-color: transparent; outline: 0px transparent; }';
@@ -257,6 +392,70 @@ begin
   end;
 end;
 
+{ No pixel of ABmp lets what is under it show through. }
+function AllOpaque(ABmp: TBGRABitmap): Boolean;
+var
+  X, Y: Integer;
+  P: PBGRAPixel;
+  Acc: Byte;
+begin
+  for Y := 0 to ABmp.Height - 1 do
+  begin
+    P := ABmp.ScanLine[Y];
+    Acc := $FF;
+    for X := 0 to ABmp.Width - 1 do
+    begin
+      Acc := Acc and P^.alpha;
+      Inc(P);
+    end;
+    if Acc <> $FF then
+      Exit(False);
+  end;
+  Result := True;
+end;
+
+{ Every pixel of ABmp in the rows ATop..ABottom - 1 is the same opaque colour, AColor. }
+function RowsOfOneColour(ABmp: TBGRABitmap; ATop, ABottom: Integer; out AColor: TBGRAPixel): Boolean;
+var
+  X, Y: Integer;
+  P: PLongWord;
+  First: LongWord;
+begin
+  AColor := BGRAPixelTransparent;
+  ATop := Max(ATop, 0);
+  ABottom := Min(ABottom, ABmp.Height);
+  if (ATop >= ABottom) or (ABmp.Width = 0) then
+    Exit(False);
+  First := PLongWord(ABmp.ScanLine[ATop])^;
+  for Y := ATop to ABottom - 1 do
+  begin
+    P := PLongWord(ABmp.ScanLine[Y]);
+    for X := 0 to ABmp.Width - 1 do
+    begin
+      if P^ <> First then
+        Exit(False);
+      Inc(P);
+    end;
+  end;
+  AColor := PBGRAPixel(ABmp.ScanLine[ATop])^;
+  Result := AColor.alpha = 255;
+end;
+
+function StatesKey(const AStates: TTyStateSet): string;
+var
+  S: TTyState;
+begin
+  Result := '';
+  for S in AStates do
+    Result := Result + IntToStr(Ord(S)) + ',';
+end;
+
+function CanvasScale(AScale: Integer): TTyCanvasScale;
+begin
+  Result.Scale := AScale;
+  Result.DeviceUnits := False;
+end;
+
 { TTyReaderView }
 
 constructor TTyReaderView.Create(AOwner: TComponent);
@@ -267,16 +466,29 @@ begin
   FWideWidths.Sorted := True;
   FMeasurePPI := -1;
   FPicAge := -1;
+  FParaSpansIndex := -1;
+  FPaintCache := True;
+  FAutoTimer := TTimer.Create(nil);
+  FAutoTimer.Enabled := False;
+  FAutoTimer.OnTimer := @AutoTimerTick;
+  FSettleTimer := TTimer.Create(nil);
+  FSettleTimer.Enabled := False;
+  FSettleTimer.Interval := SettleMs;
+  FSettleTimer.OnTimer := @SettleTimerTick;
   ApplySettings(DefaultSettings);
 end;
 
 destructor TTyReaderView.Destroy;
 begin
+  FreeAndNil(FAutoTimer);   // first: no tick reaches a view half gone
+  FreeAndNil(FSettleTimer);
   FreeAndNil(FPager);
   FreeAndNil(FMeasureBmp);
   FreeAndNil(FWideWidths);
+  DropPictures;
   FreeAndNil(FPicture);
-  FreeAndNil(FBackLayer);
+  DropTextLayer;
+  FreeAndNil(FFrame);
   inherited Destroy;
 end;
 
@@ -378,7 +590,6 @@ end;
   False when there is no document. }
 function TTyReaderView.EnsureGeometry(AWidth, AHeight, APPI: Integer): Boolean;
 var
-  Params: TLayoutParams;
   Metrics: TPagerMetrics;
 begin
   Result := FPager <> nil;
@@ -393,13 +604,13 @@ begin
     * FSettings.LineSpacingPct / 100));
   FParaGap := ScaledPx(FSettings.ParaSpacing, APPI);
   FLetterSpacing := ScaledPx(FSettings.LetterSpacing, APPI);
-  Params.Width := Max(0, FTextArea.Right - FTextArea.Left);
-  Params.IndentChars := FSettings.IndentChars;
-  Params.LetterSpacing := FLetterSpacing;
+  FLayoutParams.Width := Max(0, FTextArea.Right - FTextArea.Left);
+  FLayoutParams.IndentChars := FSettings.IndentChars;
+  FLayoutParams.LetterSpacing := FLetterSpacing;
   Metrics.ViewHeight := Max(0, FTextArea.Bottom - FTextArea.Top);
   Metrics.LineHeight := FLineHeight;
   Metrics.ParaGap := FParaGap;
-  FPager.Configure(Params, Metrics, @CharWidth);
+  FPager.Configure(FLayoutParams, Metrics, @CharWidth);
   Inc(FLayoutGeneration);
   FConfigured := True;
   FCfgWidth := AWidth;
@@ -443,19 +654,82 @@ begin
     and (FPager.AnchorPos = OldAnchor) then
     Exit;
   Result := True;
+  FLastMoveWasAuto := FAutoMoving;
   RequestRepaint;
   if Assigned(FOnPositionChanged) then
     FOnPositionChanged(Self);
 end;
 
+{ The lines of paragraph APara as the pager lays them out, kept while the layout stands. }
+function TTyReaderView.ParaSpans(APara: Integer): TLineSpans;
+begin
+  if (APara <> FParaSpansIndex) or (FParaSpansGen <> FLayoutGeneration) then
+  begin
+    FParaSpans := BreakParagraph(FDoc.Text, FDoc.ParaStart(APara), FDoc.ParaEnd(APara),
+      FLayoutParams, @CharWidth);
+    FParaSpansIndex := APara;
+    FParaSpansGen := FLayoutGeneration;
+  end;
+  Result := FParaSpans;
+end;
+
+{ The line after ALine, with its Y counted as the pager counts it (the paragraph gap after a
+  paragraph's last line, nothing for a blank paragraph); False after the last line of the book,
+  or past MaxBlankParas blank paragraphs. }
+function TTyReaderView.NextLineAfter(const ALine: TVisibleLine; out ANext: TVisibleLine): Boolean;
+var
+  Spans: TLineSpans;
+  Para, Lo, Hi, Mid, Blank: Integer;
+begin
+  Result := False;
+  ANext := ALine;
+  Para := FDoc.ParaAt(ALine.Span.Start);
+  Spans := ParaSpans(Para);
+  // the line itself: the spans start in order
+  Lo := 0;
+  Hi := High(Spans);
+  while Lo < Hi do
+  begin
+    Mid := (Lo + Hi + 1) div 2;
+    if Spans[Mid].Start <= ALine.Span.Start then
+      Lo := Mid
+    else
+      Hi := Mid - 1;
+  end;
+  if (Hi < 0) or (Spans[Lo].Start <> ALine.Span.Start) then
+    Exit;
+  if Lo < High(Spans) then
+  begin
+    ANext.Span := Spans[Lo + 1];
+    ANext.Y := ALine.Y + FLineHeight;
+    Exit(True);
+  end;
+  ANext.Y := ALine.Y + FLineHeight + Max(0, FParaGap);
+  Blank := 0;
+  repeat
+    Inc(Para);
+    if (Para >= FDoc.ParaCount) or (Blank > MaxBlankParas) then
+      Exit;
+    Spans := ParaSpans(Para);
+    Inc(Blank);
+  until Length(Spans) > 0;
+  ANext.Span := Spans[0];
+  Result := True;
+end;
+
 procedure TTyReaderView.SetDoc(ADoc: TTextDoc; AStartPos: Integer);
 begin
+  StopAutoTurn;
   FreeAndNil(FPager);
   FDoc := ADoc;
   FConfigured := False;
   FWheelRest := 0;
   FHighlightPos := 0;
   FHighlightLength := 0;
+  FParaSpansIndex := -1;
+  FParaSpans := nil;
+  FLastMoveWasAuto := False;
+  DropTextLayer;
   if FDoc <> nil then
   begin
     FPager := TReaderPager.Create(FDoc);
@@ -468,7 +742,8 @@ begin
 end;
 
 { Lays the book out again only when a setting the layout depends on changed; colours and the
-  picture only repaint, so the page stays where it is, to the pixel. }
+  picture only repaint, so the page stays where it is, to the pixel. Auto turning goes on at
+  the new speed at once. }
 procedure TTyReaderView.ApplySettings(const ASettings: TReaderSettings);
 var
   NewFont: string;
@@ -481,6 +756,12 @@ begin
   TrackPicture(ASettings);
   FSettings := ASettings;
   FFontName := NewFont;
+  if FAutoMode <> FSettings.AutoTurnMode then
+  begin
+    FAutoMode := FSettings.AutoTurnMode;
+    FAutoRest := 0;   // ms and px do not carry over
+  end;
+  UpdateAutoTimer;
   if Relayout then
   begin
     FConfigured := False;
@@ -539,6 +820,137 @@ begin
   Move(pmGotoEnd);
 end;
 
+{ --- auto turning --- }
+
+{ The timer runs while auto turning is on and nothing pauses it, at the pace of the mode; the
+  time it was off for is not counted. }
+procedure TTyReaderView.UpdateAutoTimer;
+var
+  Interval: Integer;
+  Run: Boolean;
+begin
+  if FAutoTimer = nil then
+    Exit;
+  if FSettings.AutoTurnMode = 'scroll' then
+    Interval := ScrollTickMs
+  else
+    Interval := StepTickMs;
+  if FAutoTimer.Interval <> Cardinal(Interval) then
+    FAutoTimer.Interval := Interval;
+  Run := FAutoTurning and (FAutoPauses = []);
+  if Run and not FAutoTimer.Enabled then
+    FAutoTick := GetTickCount64;
+  FAutoTimer.Enabled := Run;
+end;
+
+procedure TTyReaderView.AutoTimerTick(Sender: TObject);
+var
+  Now, Elapsed: QWord;
+begin
+  Now := GetTickCount64;
+  Elapsed := Now - FAutoTick;
+  FAutoTick := Now;
+  AutoTurnStep(Integer(Min(Elapsed, QWord(MaxTickGapMs))));
+end;
+
+procedure TTyReaderView.StartAutoTurn;
+begin
+  if FAutoTurning or not CheckGeometry or FPager.AtEnd then
+    Exit;
+  FAutoTurning := True;
+  FAutoMode := FSettings.AutoTurnMode;
+  FAutoRest := 0;
+  UpdateAutoTimer;
+end;
+
+procedure TTyReaderView.StopAutoTurn;
+begin
+  FAutoTurning := False;
+  FAutoRest := 0;
+  UpdateAutoTimer;
+end;
+
+procedure TTyReaderView.PauseAutoTurn(AReason: TAutoTurnPause);
+begin
+  Include(FAutoPauses, AReason);
+  UpdateAutoTimer;
+end;
+
+procedure TTyReaderView.ResumeAutoTurn(AReason: TAutoTurnPause);
+begin
+  Exclude(FAutoPauses, AReason);
+  UpdateAutoTimer;
+end;
+
+procedure TTyReaderView.ReachedEnd;
+begin
+  StopAutoTurn;
+  if Assigned(FOnAutoTurnStopped) then
+    FOnAutoTurnStopped(Self);
+end;
+
+{ A line or a page each time its interval has gathered; in 'scroll' mode the device pixels the
+  speed gives, the fraction of a pixel kept for the next step. A move that cannot be made at the
+  end of the book stops it. }
+procedure TTyReaderView.AutoTurnStep(AElapsedMs: Integer);
+const
+  RestPerPx = DefaultPPI * 1000;   // logical px a second x PPI x ms, per device px
+var
+  Interval: Int64;
+  Px: Int64;
+  Moved: Boolean;
+begin
+  if not FAutoTurning or (FAutoPauses <> []) or (AElapsedMs <= 0) then
+    Exit;
+  if not CheckGeometry then
+  begin
+    StopAutoTurn;
+    Exit;
+  end;
+  FAutoMoving := True;
+  try
+    if FSettings.AutoTurnMode = 'scroll' then
+    begin
+      Inc(FAutoRest, Int64(AElapsedMs) * FSettings.AutoScrollSpeed * FCfgPPI);
+      Px := FAutoRest div RestPerPx;
+      if Px <= 0 then
+        Exit;
+      Dec(FAutoRest, Px * RestPerPx);
+      Moved := Move(pmScrollPixels, Integer(Min(Px, MaxInt)));
+      // a handler may have stopped it, or opened another book
+      if FAutoTurning and not Moved and FPager.AtEnd then
+        ReachedEnd;
+      Exit;
+    end;
+    if FSettings.AutoTurnMode = 'page' then
+      Interval := Int64(FSettings.AutoPageSeconds) * 1000
+    else
+      Interval := Int64(FSettings.AutoLineSeconds) * 1000;
+    Interval := Max(Interval, 1);
+    Inc(FAutoRest, AElapsedMs);
+    while FAutoTurning and (FAutoRest >= Interval) do
+    begin
+      Dec(FAutoRest, Interval);
+      if FSettings.AutoTurnMode = 'page' then
+        Moved := Move(pmNextPage)
+      else
+        Moved := Move(pmNextLine);
+      if not FAutoTurning then
+        Break;
+      if not Moved then
+      begin
+        if FPager.AtEnd then
+          ReachedEnd;
+        Break;
+      end;
+    end;
+  finally
+    FAutoMoving := False;
+  end;
+end;
+
+{ --- colours --- }
+
 function TTyReaderView.ActiveScheme(out ABack, AText: TTyColor): Boolean;
 var
   BackRGB, InkRGB: Cardinal;
@@ -569,6 +981,17 @@ begin
   end;
 end;
 
+{ The fill behind highlighted text: the background of the theme's TyTextSelection, as TTyEdit
+  fills selected text. }
+function TTyReaderView.SelectionFill: TTyFill;
+begin
+  Result := Default(TTyFill);
+  Result.Kind := tfkSolid;
+  Result.Color := ActiveController.Model.ResolveStyle('TyTextSelection', '', []).Background.Color;
+end;
+
+{ --- the picture --- }
+
 { Called with the settings about to apply. While they name the same picture file, unchanged
   since, the picture read stays, and so does the knowledge that it cannot be read: a broken
   file is tried once per change of the settings or of the file, never once a frame. }
@@ -585,24 +1008,21 @@ begin
     Age := FileAgeUTF8(Path);
   if (Path = FPicPath) and (Age = FPicAge) then
     Exit;
+  DropPictures;
   FreeAndNil(FPicture);
-  FreeAndNil(FBackLayer);
-  FBackKey := '';
   FPicFailed := False;
   FPicPath := Path;
   FPicAge := Age;
 end;
 
-{ A picture over MaxPictureSide on a side made no bigger than that: every K x K pixels averaged
-  into one, K the smallest whole number that is enough (a few dozen ms for a 6000 x 4000 photo,
-  where a filtered resample takes seconds). Up to K - 1 columns and rows at the right and the
-  bottom are left out. }
-function CappedPicture(ABmp: TBGRABitmap): TBGRABitmap;
+{ ABmp made K times smaller: every K x K pixels averaged into one (a few dozen ms for a
+  6000 x 4000 photo, where a filtered resample takes seconds). Up to K - 1 columns and rows at
+  the right and the bottom are left out. }
+function ReducedPicture(ABmp: TBGRABitmap; K: Integer): TBGRABitmap;
 var
-  K, W, H: Integer;
+  W, H: Integer;
   Part: TBGRABitmap;
 begin
-  K := (Max(ABmp.Width, ABmp.Height) + MaxPictureSide - 1) div MaxPictureSide;
   W := ABmp.Width - ABmp.Width mod K;
   H := ABmp.Height - ABmp.Height mod K;
   if (W = 0) or (H = 0) then   // a sliver narrower than K pixels
@@ -616,6 +1036,14 @@ begin
   finally
     Part.Free;
   end;
+end;
+
+{ A picture over MaxPictureSide on a side made no bigger than that, by the smallest whole
+  factor that is enough. }
+function CappedPicture(ABmp: TBGRABitmap): TBGRABitmap;
+begin
+  Result := ReducedPicture(ABmp,
+    (Max(ABmp.Width, ABmp.Height) + MaxPictureSide - 1) div MaxPictureSide);
 end;
 
 { Reads FPicPath unless it is read or known not to read; a picture over MaxPictureSide on a side
@@ -643,6 +1071,7 @@ begin
         end;
         FPicture := Bmp;
         Bmp := nil;
+        FPicOpaque := AllOpaque(FPicture);
         FPicFailed := False;
         Result := True;
       end;
@@ -654,121 +1083,410 @@ begin
   end;
 end;
 
-{ The scheme colour ABack with the picture on it, AWidth x AHeight raster px at AScale raster px
-  per layout px: stretched over it, or at its own size centred or tiled from the top left. Made
-  when the picture, mode, size or colour is new, then only copied; nil without a picture. }
-function TTyReaderView.BackLayer(AWidth, AHeight, AScale: Integer; ABack: TTyColor): TBGRABitmap;
+{ The kept picture made for AKey, nil when there is none; one found second becomes the first. }
+function TTyReaderView.FindSized(const AKey: string; out AOpaque: Boolean): TBGRABitmap;
 var
-  Key: string;
-  Layer, Pic, Strip: TBGRABitmap;
-  W, H, X, Y: Integer;
+  T: TSizedPicture;
 begin
   Result := nil;
-  if (AWidth <= 0) or (AHeight <= 0) or not LoadPicture then
+  AOpaque := False;
+  if (FSized[1].Bmp <> nil) and (FSized[1].Key = AKey) then
+  begin
+    T := FSized[0];
+    FSized[0] := FSized[1];
+    FSized[1] := T;
+  end;
+  if (FSized[0].Bmp <> nil) and (FSized[0].Key = AKey) then
+  begin
+    Result := FSized[0].Bmp;
+    AOpaque := FSized[0].Opaque;
+  end;
+end;
+
+{ Keeps ABmp (owned from now on) first; the second goes. }
+procedure TTyReaderView.KeepSized(const AKey: string; ABmp: TBGRABitmap);
+begin
+  FSized[1].Bmp.Free;
+  FSized[1] := FSized[0];
+  FSized[0].Key := AKey;
+  FSized[0].Bmp := ABmp;
+  FSized[0].Opaque := AllOpaque(ABmp);
+end;
+
+function StretchKey(AWidth, AHeight: Integer): string;
+begin
+  Result := Format('stretch %d %d', [AWidth, AHeight]);
+end;
+
+{ The picture filtered to AWidth x AHeight raster px (rmFineResample: 0.3 to 0.5 s for a
+  frame-sized one), made once and kept. }
+function TTyReaderView.FineStretch(AWidth, AHeight: Integer; out AOpaque: Boolean): TBGRABitmap;
+begin
+  Result := FindSized(StretchKey(AWidth, AHeight), AOpaque);
+  if Result <> nil then
     Exit;
-  Key := Format('%s %d %d %d %x', [FSettings.BackgroundMode, AWidth, AHeight, AScale,
-    Cardinal(ABack)]);
-  if (FBackLayer <> nil) and (FBackKey = Key) then
-    Exit(FBackLayer);
-  FreeAndNil(FBackLayer);
-  FBackKey := '';
-  Layer := nil;
-  Pic := nil;
+  Result := FPicture.Resample(AWidth, AHeight, rmFineResample) as TBGRABitmap;
+  KeepSized(StretchKey(AWidth, AHeight), Result);
+  AOpaque := FSized[0].Opaque;
+end;
+
+{ The picture at the device scale, one picture pixel to one layout pixel: FPicture itself at 1,
+  else made once and kept. }
+function TTyReaderView.ScaledPicture(AScale: Integer; out AOpaque: Boolean): TBGRABitmap;
+var
+  Key: string;
+begin
+  AOpaque := FPicOpaque;
+  if AScale <= 1 then
+    Exit(FPicture);
+  Key := Format('scaled %d', [AScale]);
+  Result := FindSized(Key, AOpaque);
+  if Result <> nil then
+    Exit;
+  Result := FPicture.Resample(FPicture.Width * AScale, FPicture.Height * AScale,
+    rmSimpleStretch) as TBGRABitmap;
+  KeepSized(Key, Result);
+  AOpaque := FSized[0].Opaque;
+end;
+
+{ FPicture over ARect of ADest the quick way, replacing what is there: the nearest picture pixel
+  for every pixel, from a copy averaged K x K when the picture is at least twice the size (made
+  once per K). A few ms for a frame, where BGRABitmap's own stretch, which averages, takes 70. }
+procedure TTyReaderView.QuickStretch(ADest: TBGRABitmap; const ARect: TRect);
+var
+  Src: TBGRABitmap;
+  K, W, H, X, Y, SY: Integer;
+  XMap: array of Integer;
+  S, D: PBGRAPixel;
+begin
+  W := ARect.Right - ARect.Left;
+  H := ARect.Bottom - ARect.Top;
+  if (W <= 0) or (H <= 0) then
+    Exit;
+  K := Min(FPicture.Width div W, FPicture.Height div H);
+  Src := FPicture;
+  if K >= 2 then
+  begin
+    if (FReduced = nil) or (FReducedK <> K) then
+    begin
+      FreeAndNil(FReduced);
+      FReduced := ReducedPicture(FPicture, K);
+      FReducedK := K;
+    end;
+    Src := FReduced;
+  end;
+  XMap := nil;
+  SetLength(XMap, W);
+  for X := 0 to W - 1 do
+    XMap[X] := Min(Src.Width - 1, Int64(2 * X + 1) * Src.Width div (2 * W));
+  for Y := 0 to H - 1 do
+  begin
+    SY := Min(Src.Height - 1, Int64(2 * Y + 1) * Src.Height div (2 * H));
+    S := Src.ScanLine[SY];
+    D := PBGRAPixel(ADest.ScanLine[ARect.Top + Y]) + ARect.Left;
+    for X := 0 to W - 1 do
+    begin
+      D^ := S[XMap[X]];
+      Inc(D);
+    end;
+  end;
+  ADest.InvalidateBitmap;   // written through ScanLine
+end;
+
+{ Every picture made from FPicture, and the background made with one. }
+procedure TTyReaderView.DropPictures;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FSized) do
+  begin
+    FreeAndNil(FSized[I].Bmp);
+    FSized[I].Key := '';
+  end;
+  FreeAndNil(FReduced);
+  FReducedK := 0;
+  FSettleW := 0;
+  FSettleH := 0;
+  if FSettleTimer <> nil then
+    FSettleTimer.Enabled := False;
+  DropBackLayer;
+end;
+
+procedure TTyReaderView.SettleTimerTick(Sender: TObject);
+begin
+  SettleBackground;
+end;
+
+procedure TTyReaderView.SettleBackground;
+var
+  Opaque: Boolean;
+begin
+  if FSettleTimer <> nil then
+    FSettleTimer.Enabled := False;
+  if (FSettleW <= 0) or (FSettleH <= 0) or (FSettings.BackgroundMode <> 'stretch')
+    or FPicFailed or not LoadPicture then
+    Exit;
+  try
+    FineStretch(FSettleW, FSettleH, Opaque);
+  except
+    on Exception do
+      FPicFailed := True;   // out of memory: the colour alone, until the settings change
+  end;
+  FSettleW := 0;
+  FSettleH := 0;
+  RequestRepaint;
+end;
+
+{ The scheme colour ABack with the picture on it over ARect (raster px) of the frame APainter
+  paints: stretched over it, or at its own size centred or tiled from the top left. A stretch
+  not made for this size yet is made now, unless ALive: then it is drawn the quick way and made
+  SettleMs after the last size change. False without a picture, or when it cannot be drawn
+  (out of memory: the colour alone, until the settings change). }
+function TTyReaderView.PaintPicture(APainter: TTyPainter; const ARect: TRect; ABack: TTyColor;
+  ALive: Boolean): Boolean;
+var
+  Bmp, Pic, Strip, Loose: TBGRABitmap;
+  W, H, X, Y: Integer;
+  Opaque: Boolean;
+  Mode: TDrawMode;
+begin
+  Result := False;
+  if FPicFailed or not LoadPicture then
+    Exit;
+  Bmp := APainter.Bitmap;
+  W := ARect.Right - ARect.Left;
+  H := ARect.Bottom - ARect.Top;
+  if (W <= 0) or (H <= 0) then
+    Exit;
   Strip := nil;
+  Loose := nil;
   try
     try
-      Layer := TBGRABitmap.Create(AWidth, AHeight, ColorToPixel(ABack));
       if FSettings.BackgroundMode = 'stretch' then
       begin
-        Pic := FPicture.Resample(AWidth, AHeight, rmFineResample) as TBGRABitmap;
-        Layer.PutImage(0, 0, Pic, dmDrawWithTransparency);
+        Pic := FindSized(StretchKey(W, H), Opaque);
+        if (Pic = nil) and not ALive then
+          Pic := FineStretch(W, H, Opaque);
+        if Pic <> nil then
+        begin
+          if Opaque then
+            Bmp.PutImage(ARect.Left, ARect.Top, Pic, dmSet)
+          else
+          begin
+            Bmp.FillRect(ARect, ColorToPixel(ABack), dmSet);
+            Bmp.PutImage(ARect.Left, ARect.Top, Pic, dmDrawWithTransparency);
+          end;
+          FDrawnPictureQuality := pqFine;
+        end
+        else
+        begin
+          if FPicOpaque then
+            QuickStretch(Bmp, ARect)
+          else
+          begin
+            Bmp.FillRect(ARect, ColorToPixel(ABack), dmSet);
+            Loose := TBGRABitmap.Create(W, H);
+            QuickStretch(Loose, Rect(0, 0, W, H));
+            Bmp.PutImage(ARect.Left, ARect.Top, Loose, dmDrawWithTransparency);
+          end;
+          FDrawnPictureQuality := pqFast;
+          // the filtered one SettleMs after the last new size
+          if (W <> FSettleW) or (H <> FSettleH) or not FSettleTimer.Enabled then
+          begin
+            FSettleW := W;
+            FSettleH := H;
+            FSettleTimer.Enabled := False;
+            FSettleTimer.Enabled := True;
+          end;
+        end;
       end
       else
       begin
-        // one picture pixel to one layout pixel
-        W := FPicture.Width * AScale;
-        H := FPicture.Height * AScale;
-        if AScale = 1 then
-          Pic := FPicture
+        Bmp.FillRect(ARect, ColorToPixel(ABack), dmSet);
+        Pic := ScaledPicture(APainter.DeviceScale, Opaque);
+        if Opaque then
+          Mode := dmSet
         else
-          Pic := FPicture.Resample(W, H, rmSimpleStretch) as TBGRABitmap;
+          Mode := dmDrawWithTransparency;
         if FSettings.BackgroundMode = 'tile' then
         begin
           // a row of tiles, then the row down the page
-          Strip := TBGRABitmap.Create(AWidth, H);
+          Strip := TBGRABitmap.Create(W, Pic.Height);
           X := 0;
-          while X < AWidth do
+          while X < W do
           begin
             Strip.PutImage(X, 0, Pic, dmSet);
-            Inc(X, W);
+            Inc(X, Pic.Width);
           end;
           Y := 0;
-          while Y < AHeight do
+          while Y < H do
           begin
-            Layer.PutImage(0, Y, Strip, dmDrawWithTransparency);
-            Inc(Y, H);
+            Bmp.PutImage(ARect.Left, ARect.Top + Y, Strip, Mode);
+            Inc(Y, Pic.Height);
           end;
         end
         else
-          Layer.PutImage((AWidth - W) div 2, (AHeight - H) div 2, Pic, dmDrawWithTransparency);
+          Bmp.PutImage(ARect.Left + (W - Pic.Width) div 2, ARect.Top + (H - Pic.Height) div 2,
+            Pic, Mode);
+        FDrawnPictureQuality := pqFine;
       end;
-      FBackLayer := Layer;
-      FBackKey := Key;
-      Layer := nil;
-      Result := FBackLayer;
+      Result := True;
     except
       on Exception do
-        FPicFailed := True;   // out of memory: the colour alone, until the settings change
+        FPicFailed := True;
     end;
   finally
-    if Pic <> FPicture then
-      Pic.Free;
     Strip.Free;
-    Layer.Free;
+    Loose.Free;
   end;
 end;
 
-{ Everything under the text, in this one routine: the theme's frame; over all of it a scheme's
-  colour; for 'custom', its picture on that colour. }
+{ --- the background --- }
+
+{ What the theme's frame of the control depends on but its size: the theme, the control's
+  state and its own style. }
+function TTyReaderView.ThemeKey(const AStyle: TTyStyleSet): string;
+var
+  Model: TTyStyleModel;
+begin
+  Model := ActiveController.Model;
+  Result := Format('theme %p %u %s %x %s', [Pointer(Model), Model.ThemeVersion,
+    StatesKey(CurrentStates), Cardinal(AStyle.Background.Color), StyleOverride]);
+end;
+
+{ Everything under the text, painted on the frame, in this one routine: the theme's frame; for
+  a scheme its colour over all of it instead (only the theme's opacity is kept: the colour
+  would cover every pixel of the frame); for 'custom', its picture on that colour. Leaves
+  FFrameOpaque saying whether every pixel painted is opaque. }
 procedure TTyReaderView.PaintBackground(APainter: TTyPainter; const AFrame: TRect;
-  const AStyle: TTyStyleSet);
+  const AStyle: TTyStyleSet; ALive: Boolean);
 var
   Back, Ink: TTyColor;
   Fill: TTyFill;
-  R: TRect;
-  Layer: TBGRABitmap;
+  Key: string;
 begin
-  DrawFrame(APainter, AFrame, AStyle);
+  FDrawnPictureQuality := pqNone;
   if not ActiveScheme(Back, Ink) then
-    Exit;
-  R := APainter.Dev(AFrame);
-  Layer := nil;
-  if FPicPath <> '' then
-    Layer := BackLayer(R.Right - R.Left, R.Bottom - R.Top, APainter.DeviceScale, Back);
-  if Layer <> nil then
-    APainter.Bitmap.PutImage(R.Left, R.Top, Layer, dmSet)
-  else
   begin
-    Fill := Default(TTyFill);
-    Fill.Kind := tfkSolid;
-    Fill.Color := Back;
-    APainter.FillBackground(AFrame, Fill, 0);
+    DrawFrame(APainter, AFrame, AStyle);
+    // whether the theme's frame is opaque is found once per theme and state, not per frame
+    Key := ThemeKey(AStyle);
+    if Key <> FThemeOpaqueKey then
+    begin
+      FThemeOpaque := AllOpaque(APainter.Bitmap);
+      FThemeOpaqueKey := Key;
+    end;
+    FFrameOpaque := FThemeOpaque;
+    Exit;
   end;
+  TyApplyStyleOpacity(Self, APainter, AStyle);   // what DrawFrame would set on the painter
+  FFrameOpaque := True;   // the scheme colours are opaque, and cover the frame
+  if (FPicPath <> '') and PaintPicture(APainter, APainter.Dev(AFrame), Back, ALive) then
+    Exit;
+  Fill := Default(TTyFill);
+  Fill.Kind := tfkSolid;
+  Fill.Color := Back;
+  APainter.FillBackground(AFrame, Fill, 0);
 end;
 
-procedure TTyReaderView.PaintEndMarker(APainter: TTyPainter; const ALast: TVisibleLine;
-  AColor: TTyColor);
+{ What PaintBackground's pixels depend on for this frame: its size, scale and PPI; the theme's
+  frame; the scheme's colour; the picture's place and whether it would be drawn at its final
+  quality. The picture file itself is not in it: a new one drops the kept background
+  (TrackPicture). }
+function TTyReaderView.BackgroundKey(APainter: TTyPainter; const AStyle: TTyStyleSet;
+  ALive: Boolean): string;
 var
-  Y: Integer;
-  Faint: TTyColor;
+  Back, Ink: TTyColor;
+  Opaque: Boolean;
+  Bmp: TBGRABitmap;
 begin
-  Y := ALast.Y + FLineHeight + FParaGap;
-  if Y + FLineHeight > FTextArea.Bottom - FTextArea.Top then
+  Bmp := APainter.Bitmap;
+  Result := Format('%d %d %d %d ', [Bmp.Width, Bmp.Height, APainter.DeviceScale, APainter.PPI])
+    + ThemeKey(AStyle);
+  if not ActiveScheme(Back, Ink) then
     Exit;
-  Faint := (AColor and $00FFFFFF) or (((AColor shr 24) div 2) shl 24);
-  APainter.DrawText(Rect(FTextArea.Left, FTextArea.Top + Y, FTextArea.Right,
-    FTextArea.Top + Y + FLineHeight), rsEndOfBook, FFontName, FSettings.FontSize, 400,
-    Faint, taCenter, tlTop, False);
+  Result := Result + Format(' scheme %x', [Cardinal(Back)]);
+  if (FPicPath = '') or FPicFailed or not LoadPicture then
+    Exit;
+  Result := Result + ' picture ' + FSettings.BackgroundMode;
+  if (FSettings.BackgroundMode = 'stretch') and ALive
+    and (FindSized(StretchKey(Bmp.Width, Bmp.Height), Opaque) = nil) then
+    Result := Result + ' quick';
+end;
+
+{ The background from the kept layer when it was painted for this frame; else painted, and
+  kept when AKeep and the picture, if any, is at its final quality. Leaves FFrameOpaque,
+  FDrawnPictureQuality and FBackCurrent saying what the frame got. }
+procedure TTyReaderView.PaintBackgroundLayer(APainter: TTyPainter; const AFrame: TRect;
+  const AStyle: TTyStyleSet; ALive, AKeep: Boolean);
+var
+  Key: string;
+  Bmp: TBGRABitmap;
+begin
+  Bmp := APainter.Bitmap;
+  Key := BackgroundKey(APainter, AStyle, ALive);
+  FBackCurrent := (FBackLayer <> nil) and (FBackKey = Key);
+  if FBackCurrent then
+  begin
+    Bmp.PutImage(0, 0, FBackLayer, dmSet);
+    TyApplyStyleOpacity(Self, APainter, AStyle);   // what DrawFrame sets on the painter
+    FDrawnPictureQuality := FBackQuality;
+    FFrameOpaque := FBackOpaque;
+    Exit;
+  end;
+  PaintBackground(APainter, AFrame, AStyle, ALive);
+  if not AKeep or (FDrawnPictureQuality = pqFast) then
+    Exit;   // a quick stretch is never kept under the final key
+  if (FBackLayer = nil) or (FBackLayer.Width <> Bmp.Width) or (FBackLayer.Height <> Bmp.Height) then
+  begin
+    FreeAndNil(FBackLayer);
+    FBackLayer := TBGRABitmap.Create(Bmp.Width, Bmp.Height);
+  end;
+  FBackLayer.PutImage(0, 0, Bmp, dmSet);
+  FBackKey := BackgroundKey(APainter, AStyle, ALive);   // as it is now the picture is read
+  FBackQuality := FDrawnPictureQuality;
+  FBackOpaque := FFrameOpaque;
+  FBackCurrent := True;
+  FGroundTop := -1;
+  FGroundBottom := -1;
+end;
+
+{ Whether this frame's background is the kept one and is one opaque colour (FGround) in the
+  rows the text is drawn in, so the text can be kept painted on that colour; looked at once per
+  background and text area. }
+function TTyReaderView.GroundUnderText(APainter: TTyPainter): Boolean;
+var
+  R: TRect;
+begin
+  Result := False;
+  if not FBackCurrent then
+    Exit;
+  R := APainter.Dev(TextClip);
+  if (R.Top <> FGroundTop) or (R.Bottom <> FGroundBottom) then
+  begin
+    FGroundUniform := RowsOfOneColour(FBackLayer, R.Top, R.Bottom, FGround);
+    FGroundTop := R.Top;
+    FGroundBottom := R.Bottom;
+  end;
+  Result := FGroundUniform;
+end;
+
+procedure TTyReaderView.DropBackLayer;
+begin
+  FreeAndNil(FBackLayer);
+  FBackKey := '';
+  FBackCurrent := False;
+  FGroundTop := -1;
+  FGroundBottom := -1;
+end;
+
+{ --- the text --- }
+
+{ The rows the text is drawn in, the whole width (a line may overhang its measured width by a
+  pixel or two): the top and bottom margins stay clean when a line is cut by a pixel scroll. }
+function TTyReaderView.TextClip: TRect;
+begin
+  Result := Rect(0, FTextArea.Top, FCfgWidth, FTextArea.Bottom);
 end;
 
 function TTyReaderView.CellsExtent(const ALine: TVisibleLine; const AText: UnicodeString;
@@ -799,10 +1517,11 @@ begin
   end;
 end;
 
-{ Fills the highlighted part of every visible line, the line's full height, in the background
-  colour of the theme's TyTextSelection (as TTyEdit fills selected text). }
+{ Fills the highlighted part of every line of ALines, their Y counted from ATop, the line's full
+  height, in the background colour of the theme's TyTextSelection (as TTyEdit fills selected
+  text). }
 procedure TTyReaderView.PaintHighlight(APainter: TTyPainter; const ALines: TVisibleLines;
-  const AText: UnicodeString);
+  const AText: UnicodeString; ATop: Integer);
 var
   Fill: TTyFill;
   I, X1, X2, LineTop, HighlightEnd: Integer;
@@ -810,26 +1529,24 @@ begin
   if FHighlightLength <= 0 then
     Exit;
   HighlightEnd := FHighlightPos + FHighlightLength;
-  Fill := Default(TTyFill);
-  Fill.Kind := tfkSolid;
-  Fill.Color := ActiveController.Model.ResolveStyle('TyTextSelection', '', []).Background.Color;
+  Fill := SelectionFill;
   for I := 0 to High(ALines) do
     if CellsExtent(ALines[I], AText, FHighlightPos, HighlightEnd, X1, X2) then
     begin
-      LineTop := FTextArea.Top + ALines[I].Y;
+      LineTop := ATop + ALines[I].Y;
       APainter.FillBackground(Rect(X1, LineTop, X2, LineTop + FLineHeight), Fill, 0);
     end;
 end;
 
-{ One visible line in AColor: in one run, or with letter spacing a glyph at a time, each at the
-  cell the layout gave it. }
+{ One line in AColor, its Y counted from ATop: in one run, or with letter spacing a glyph at a
+  time, each at the cell the layout gave it. }
 procedure TTyReaderView.PaintLine(APainter: TTyPainter; const ALine: TVisibleLine;
-  const AText: UnicodeString; AColor: TTyColor);
+  const AText: UnicodeString; AColor: TTyColor; ATop: Integer);
 var
   P, N, X, LineTop, Right, LineEnd: Integer;
   Cp: Cardinal;
 begin
-  LineTop := FTextArea.Top + ALine.Y;
+  LineTop := ATop + ALine.Y;
   X := FTextArea.Left + ALine.Span.Indent;
   Right := FCfgWidth;   // a line may overhang its measured width by a pixel or two
   if FLetterSpacing = 0 then
@@ -852,13 +1569,14 @@ begin
   end;
 end;
 
-{ The visible lines in AColor, the highlighted characters in AMarked. }
-procedure TTyReaderView.PaintLines(APainter: TTyPainter; AColor, AMarked: TTyColor);
+{ ALines, their Y counted from ATop, clipped to AClip (layout px): AColor, the highlighted
+  characters in AMarked on the highlight's fill. }
+procedure TTyReaderView.PaintLineSet(APainter: TTyPainter; const ALines: TVisibleLines;
+  ATop: Integer; const AClip: TRect; AColor, AMarked: TTyColor);
 var
-  Lines: TVisibleLines;
   I, X1, X2: Integer;
   DocText: UnicodeString;
-  OldClip, TextClip: TRect;
+  OldClip, Clip: TRect;
   Marked: Boolean;
 
   // ALine drawn whole in AInk, but only its pixels between ALeft and ARight show
@@ -866,58 +1584,231 @@ var
   begin
     if ALeft >= ARight then
       Exit;
-    APainter.Bitmap.ClipRect := APainter.Dev(Rect(ALeft, FTextArea.Top, ARight, FTextArea.Bottom));
-    PaintLine(APainter, ALine, DocText, AInk);
+    APainter.Bitmap.ClipRect := APainter.Dev(Rect(ALeft, AClip.Top, ARight, AClip.Bottom));
+    PaintLine(APainter, ALine, DocText, AInk, ATop);
   end;
 
 begin
-  Lines := FPager.VisibleLines;
   DocText := FDoc.Text;
   OldClip := APainter.Bitmap.ClipRect;
-  // keep the top and bottom margins clean when the first or last line is cut by a pixel scroll
-  TextClip := APainter.Dev(Rect(0, FTextArea.Top, FCfgWidth, FTextArea.Bottom));
-  APainter.Bitmap.ClipRect := TextClip;
+  Clip := APainter.Dev(AClip);
+  APainter.Bitmap.ClipRect := Clip;
   Marked := (FHighlightLength > 0) and (AMarked <> AColor);
   try
     // behind all the text, so no fill covers a glyph that reaches into the next line's box
-    PaintHighlight(APainter, Lines, DocText);
-    for I := 0 to High(Lines) do
-      if Marked and CellsExtent(Lines[I], DocText, FHighlightPos,
+    PaintHighlight(APainter, ALines, DocText, ATop);
+    for I := 0 to High(ALines) do
+      if Marked and CellsExtent(ALines[I], DocText, FHighlightPos,
         FHighlightPos + FHighlightLength, X1, X2) then
       begin
         // the same glyphs at the same places, the colour changing at the highlight's edges
-        PaintPart(Lines[I], 0, X1, AColor);
-        PaintPart(Lines[I], X1, X2, AMarked);
-        PaintPart(Lines[I], X2, FCfgWidth, AColor);
-        APainter.Bitmap.ClipRect := TextClip;
+        PaintPart(ALines[I], 0, X1, AColor);
+        PaintPart(ALines[I], X1, X2, AMarked);
+        PaintPart(ALines[I], X2, FCfgWidth, AColor);
+        APainter.Bitmap.ClipRect := Clip;
       end
       else
-        PaintLine(APainter, Lines[I], DocText, AColor);
-    if (Length(Lines) > 0) and (FPager.TopOffset = 0) and FPager.AtEnd then
-      PaintEndMarker(APainter, Lines[High(Lines)], AColor);
+        PaintLine(APainter, ALines[I], DocText, AColor, ATop);
   finally
     APainter.Bitmap.ClipRect := OldClip;
   end;
 end;
 
-procedure TTyReaderView.RenderTo(ACanvas: TCanvas; const ARect: TRect; APPI: Integer);
+{ Under the last line, when the last page is shown line-aligned and there is room: the end of
+  the book, faint. }
+procedure TTyReaderView.PaintEndMarker(APainter: TTyPainter; const ALines: TVisibleLines;
+  AColor: TTyColor);
+var
+  Y: Integer;
+  Faint: TTyColor;
+  OldClip: TRect;
+begin
+  if (Length(ALines) = 0) or (FPager.TopOffset <> 0) or not FPager.AtEnd then
+    Exit;
+  Y := ALines[High(ALines)].Y + FLineHeight + FParaGap;
+  if Y + FLineHeight > FTextArea.Bottom - FTextArea.Top then
+    Exit;
+  Faint := (AColor and $00FFFFFF) or (((AColor shr 24) div 2) shl 24);
+  OldClip := APainter.Bitmap.ClipRect;
+  APainter.Bitmap.ClipRect := APainter.Dev(TextClip);
+  try
+    APainter.DrawText(Rect(FTextArea.Left, FTextArea.Top + Y, FTextArea.Right,
+      FTextArea.Top + Y + FLineHeight), rsEndOfBook, FFontName, FSettings.FontSize, 400,
+      Faint, taCenter, tlTop, False);
+  finally
+    APainter.Bitmap.ClipRect := OldClip;
+  end;
+end;
+
+{ The visible lines painted straight on the frame: AColor, the highlighted characters in
+  AMarked. }
+procedure TTyReaderView.PaintLines(APainter: TTyPainter; AColor, AMarked: TTyColor);
+var
+  Lines: TVisibleLines;
+begin
+  Lines := FPager.VisibleLines;
+  PaintLineSet(APainter, Lines, FTextArea.Top, TextClip, AColor, AMarked);
+  PaintEndMarker(APainter, Lines, AColor);
+end;
+
+{ Everything the text layer's pixels depend on but its lines: the layout (book, size, PPI,
+  font, spacing), the device scale, the inks, the highlight and its fill, the colour it is
+  painted on, and whether the desktop lays text down in subpixels. }
+function TTyReaderView.TextLayerKey(APainter: TTyPainter; AInk, AMarked: TTyColor): string;
+begin
+  Result := Format('%d %d %d %x %x %d %d %x %s', [FLayoutGeneration, APainter.DeviceScale,
+    APainter.PPI, Cardinal(AInk), Cardinal(AMarked), FHighlightPos, FHighlightLength,
+    PLongWord(@FGround)^, BoolToStr(TyKeptTextBySubpixels, True)]);
+  if FHighlightLength > 0 then
+    Result := Result + Format(' %x', [Cardinal(SelectionFill.Color)]);
+end;
+
+{ Where the first of ALines is on the text layer, -1 when the layer does not hold them all. }
+function TTyReaderView.TextLayerIndex(const ALines: TVisibleLines): Integer;
+var
+  I, Last: Integer;
+begin
+  Result := -1;
+  for I := 0 to High(FTextLines) do
+    if FTextLines[I].Span.Start = ALines[0].Span.Start then
+    begin
+      Last := I + High(ALines);
+      if (Last <= High(FTextLines))
+        and (FTextLines[Last].Span.Start = ALines[High(ALines)].Span.Start) then
+        Result := I;
+      Exit;
+    end;
+end;
+
+{ The text layer: ALines and the lines below them until the next one would only come in after
+  a scroll of a whole line, painted on FGround as the frame would have them, highlight and all.
+  The sheet of the layer before is painted on again when it has the size. }
+procedure TTyReaderView.BuildTextLayer(APainter: TTyPainter; const ALines: TVisibleLines;
+  AInk, AMarked: TTyColor);
+var
+  Lines: TVisibleLines;
+  Next: TVisibleLine;
+  I, N, FirstY, W, H, S: Integer;
+  LP: TTyPainter;
+  Sheet: TBGRABitmap;
+begin
+  Inc(FTextLayerBuilds);
+  Lines := Copy(ALines);
+  N := Length(Lines);
+  while NextLineAfter(Lines[N - 1], Next)
+    and (Next.Y < FTextArea.Bottom - FTextArea.Top + FLineHeight) do
+  begin
+    SetLength(Lines, N + 1);
+    Lines[N] := Next;
+    Inc(N);
+  end;
+  FirstY := Lines[0].Y;
+  for I := 0 to N - 1 do
+    Dec(Lines[I].Y, FirstY);
+  W := FCfgWidth;
+  H := Lines[N - 1].Y + FLineHeight;
+  S := APainter.DeviceScale;
+  Sheet := FTextSheet;
+  FTextSheet := nil;
+  DropTextLayer;
+  if (Sheet <> nil) and (Sheet.Width = W * S) and (Sheet.Height = H * S) then
+  begin
+    Sheet.NoClip;
+    Sheet.Fill(FGround);
+  end
+  else
+  begin
+    FreeAndNil(Sheet);
+    Sheet := TBGRABitmap.Create(W * S, H * S, FGround);
+  end;
+  FTextSheet := Sheet;
+  FTextLines := Lines;
+  LP := TTyPainter.Create;
+  try
+    LP.BeginPaintOnScaled(nil, Rect(0, 0, W, H), APainter.PPI, FTextSheet, CanvasScale(S));
+    PaintLineSet(LP, Lines, 0, Rect(0, 0, W, H), AInk, AMarked);
+    LP.EndPaint;
+  finally
+    LP.Free;
+  end;
+end;
+
+{ The visible lines: on a ground of one colour from the text layer, made again first unless it
+  holds them all for these inks, highlight and layout, copied to where the page has moved them
+  and cut to the text's rows; on any other ground painted straight on it. }
+procedure TTyReaderView.PaintTextLayer(APainter: TTyPainter; AInk, AMarked: TTyColor);
+var
+  Lines: TVisibleLines;
+  Key: string;
+  First, OriginY, SrcTop, SrcBottom, DstY: Integer;
+  Clip: TRect;
+begin
+  if not GroundUnderText(APainter) then
+  begin
+    DropTextLayer;
+    PaintLines(APainter, AInk, AMarked);
+    Exit;
+  end;
+  Lines := FPager.VisibleLines;
+  if Length(Lines) = 0 then
+    Exit;
+  Key := TextLayerKey(APainter, AInk, AMarked);
+  First := -1;
+  if Key = FTextKey then
+    First := TextLayerIndex(Lines);
+  if First < 0 then
+  begin
+    BuildTextLayer(APainter, Lines, AInk, AMarked);
+    FTextKey := Key;
+    First := 0;
+  end;
+  // where the layer's top is on the frame, layout px
+  OriginY := FTextArea.Top + Lines[0].Y - FTextLines[First].Y;
+  Clip := APainter.Dev(TextClip);
+  DstY := APainter.Dev(OriginY);
+  SrcTop := Max(0, Clip.Top - DstY);
+  SrcBottom := Min(FTextSheet.Height, Clip.Bottom - DstY);
+  if SrcTop < SrcBottom then
+    APainter.Bitmap.PutImagePart(0, DstY + SrcTop, FTextSheet,
+      Rect(0, SrcTop, FTextSheet.Width, SrcBottom), dmSet);
+  PaintEndMarker(APainter, Lines, AInk);
+end;
+
+procedure TTyReaderView.DropTextLayer;
+begin
+  FTextKey := '';
+  FTextLines := nil;
+  FreeAndNil(FTextSheet);
+end;
+
+procedure TTyReaderView.SetPaintCache(AValue: Boolean);
+begin
+  if AValue = FPaintCache then
+    Exit;
+  FPaintCache := AValue;
+  DropBackLayer;
+  DropTextLayer;
+  FreeAndNil(FFrame);
+  RequestRepaint;
+end;
+
+{ --- frames --- }
+
+{ The frame painted whole on a painter of its own, nothing kept: PaintCache off, no size, or a
+  theme frame that is not opaque. }
+procedure TTyReaderView.PaintWhole(ACanvas: TCanvas; const ARect, AFrame: TRect; APPI: Integer;
+  AHasLines, ALive: Boolean);
 var
   P: TTyPainter;
   S: TTyStyleSet;
-  FrameRect: TRect;
-  HasLines: Boolean;
   Ink, MarkedInk: TTyColor;
 begin
-  if APPI <= 0 then
-    APPI := DefaultPPI;
-  FrameRect := Rect(0, 0, ARect.Right - ARect.Left, ARect.Bottom - ARect.Top);
-  HasLines := EnsureGeometry(FrameRect.Right, FrameRect.Bottom, APPI);
   P := TTyPainter.Create;
   try
     P.BeginPaint(ACanvas, ARect, APPI);
     S := CurrentStyle;
-    PaintBackground(P, FrameRect, S);
-    if HasLines then
+    PaintBackground(P, AFrame, S, ALive);
+    if AHasLines then
     begin
       TextColors(S, Ink, MarkedInk);
       PaintLines(P, Ink, MarkedInk);
@@ -926,6 +1817,104 @@ begin
   finally
     P.Free;
   end;
+end;
+
+{ A frame laid together on FFrame from the kept layers, made where missing, and put on ACanvas
+  in one opaque copy when every pixel of it is opaque. ALive: the frame is for the screen (see
+  PaintFrame). }
+procedure TTyReaderView.RenderFrame(ACanvas: TCanvas; const ARect: TRect; APPI: Integer;
+  ALive: Boolean);
+var
+  P, Q: TTyPainter;
+  S: TTyStyleSet;
+  FrameRect: TRect;
+  HasLines, Keep: Boolean;
+  Ink, MarkedInk: TTyColor;
+  Scale: TTyCanvasScale;
+  W, H: Integer;
+begin
+  if APPI <= 0 then
+    APPI := DefaultPPI;
+  FrameRect := Rect(0, 0, ARect.Right - ARect.Left, ARect.Bottom - ARect.Top);
+  HasLines := EnsureGeometry(FrameRect.Right, FrameRect.Bottom, APPI);
+  S := CurrentStyle;
+  // a theme frame known to let the window show through is painted whole, on the painter
+  // that reads the window under it for the text
+  if not FPaintCache or (FrameRect.Right <= 0) or (FrameRect.Bottom <= 0)
+    or (not ActiveScheme(Ink, MarkedInk) and (ThemeKey(S) = FThemeOpaqueKey)
+    and not FThemeOpaque) then
+  begin
+    PaintWhole(ACanvas, ARect, FrameRect, APPI, HasLines, ALive);
+    Exit;
+  end;
+  Scale := TyCanvasDeviceScale(ACanvas);
+  if Scale.Scale < 1 then
+    Scale.Scale := 1;
+  W := FrameRect.Right * Scale.Scale;
+  H := FrameRect.Bottom * Scale.Scale;
+  // a live frame at a size or layout the frame before did not have keeps nothing: the window
+  // is being resized, and what is kept now would be thrown away at the next frame
+  Keep := not ALive or ((W = FLiveW) and (H = FLiveH) and (FLayoutGeneration = FLiveGen));
+  if ALive then
+  begin
+    FLiveW := W;
+    FLiveH := H;
+    FLiveGen := FLayoutGeneration;
+  end;
+  if FFrame = nil then
+    FFrame := TBGRABitmap.Create(W, H)
+  else if (FFrame.Width <> W) or (FFrame.Height <> H) then
+    FFrame.SetSize(W, H);
+  FFrame.NoClip;
+  P := TTyPainter.Create;
+  try
+    P.BeginPaintOnScaled(nil, FrameRect, APPI, FFrame, Scale);
+    PaintBackgroundLayer(P, FrameRect, S, ALive, Keep);
+    if HasLines then
+    begin
+      TextColors(S, Ink, MarkedInk);
+      // a text layer goes with a kept background: none for a quick stretch, nor while resizing
+      if Keep and FBackCurrent then
+        PaintTextLayer(P, Ink, MarkedInk)
+      else
+        PaintLines(P, Ink, MarkedInk);
+    end;
+    P.EndPaint;   // no canvas: nothing copied yet
+    if FFrameOpaque and (P.Opacity >= 1.0) then
+    begin
+      if Scale.Scale = 1 then
+        TyDrawBitmap(ACanvas, FFrame, ARect.Left, ARect.Top, True)
+      else if Scale.DeviceUnits then
+        TyDrawBitmap(ACanvas, FFrame, ARect.Left * Scale.Scale, ARect.Top * Scale.Scale, True)
+      else
+        TyDrawBitmap(ACanvas, FFrame, ARect, True);
+    end
+    else
+    begin
+      // not opaque everywhere, or the theme dims the control: the painter's own way on
+      Q := TTyPainter.Create;
+      try
+        Q.BeginPaintScaled(ACanvas, ARect, APPI, Scale);
+        Q.Bitmap.PutImage(0, 0, FFrame, dmSet);
+        TyApplyStyleOpacity(Self, Q, S);
+        Q.EndPaint;
+      finally
+        Q.Free;
+      end;
+    end;
+  finally
+    P.Free;
+  end;
+end;
+
+procedure TTyReaderView.RenderTo(ACanvas: TCanvas; const ARect: TRect; APPI: Integer);
+begin
+  RenderFrame(ACanvas, ARect, APPI, False);
+end;
+
+procedure TTyReaderView.PaintFrame(ACanvas: TCanvas; const ARect: TRect; APPI: Integer);
+begin
+  RenderFrame(ACanvas, ARect, APPI, True);
 end;
 
 procedure TTyReaderView.SetHighlight(APos, ALength: Integer);
@@ -1019,7 +2008,7 @@ end;
 
 procedure TTyReaderView.Paint;
 begin
-  RenderTo(Canvas, ClientRect, CurrentPPI);
+  PaintFrame(Canvas, ClientRect, CurrentPPI);
 end;
 
 procedure TTyReaderView.CMWantSpecialKey(var Message: TLMKey);
@@ -1060,11 +2049,22 @@ begin
     Key := 0;
 end;
 
+{ A button held on the page pauses auto turning until the last one held is let go. }
 procedure TTyReaderView.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
+  Include(FMouseButtons, Button);
+  PauseAutoTurn(apMouse);
   inherited MouseDown(Button, Shift, X, Y);
   if HandleAllocated and CanSetFocus and not Focused then
     SetFocus;
+end;
+
+procedure TTyReaderView.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  Exclude(FMouseButtons, Button);
+  if FMouseButtons = [] then
+    ResumeAutoTurn(apMouse);
+  inherited MouseUp(Button, Shift, X, Y);
 end;
 
 function TTyReaderView.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer;

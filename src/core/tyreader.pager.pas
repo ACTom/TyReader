@@ -51,6 +51,10 @@ type
     FTopPos: Integer;
     FTopOffset: Integer;
     FAnchorPos: Integer;
+    // where scrolling down stops (FindScrollEnd), once found; the layout alone decides it
+    FEndKnown: Boolean;
+    FEndRef: TLineRef;
+    FEndOffset: Integer;
     function Spans(APara: Integer): TLineSpans;
     function LineCount(APara: Integer): Integer;
     function StartOf(const R: TLineRef): Integer;
@@ -339,6 +343,7 @@ begin
   end;
   FNextLinks.Clear;
   FPrevLinks.Clear;
+  FEndKnown := False;
   GotoPos(FAnchorPos);   // the anchor, not the old layout's line start
 end;
 
@@ -478,7 +483,8 @@ begin
 end;
 
 { Moves at most ten view heights (a view height counted as at least one line) per call.
-  Down, it stops where the last line's bottom is on the view's bottom edge (FindScrollEnd).
+  Down, it stops where the last line's bottom is on the view's bottom edge (FindScrollEnd,
+  found once per Configure).
   A line-aligned move can leave the top past that point; from there, after scrolling up a
   little, it scrolls back down at most to the next line's top, and no further. }
 function TReaderPager.ScrollPixels(ADelta: Integer): Boolean;
@@ -512,7 +518,13 @@ begin
     Past := AtEnd;   // at or past the end point
     if Past and (FTopOffset = 0) then
       Exit(False);
-    FindScrollEnd(EndR, EndOff);
+    if not FEndKnown then
+    begin
+      FindScrollEnd(FEndRef, FEndOffset);   // once per layout: a smooth scroll asks every frame
+      FEndKnown := True;
+    end;
+    EndR := FEndRef;
+    EndOff := FEndOffset;
     if Past then
     begin
       if AtEndLine and (FTopOffset = EndOff) then

@@ -49,6 +49,7 @@ type
     procedure LongScrollIsLinear;
     procedure PrevPageWithAnOffset;
     procedure NextParagraphSkipsBlankLines;
+    procedure ScrollEndIsKeptUntilConfigure;
   end;
 
 implementation
@@ -504,6 +505,30 @@ begin
   AssertEquals('the blank paragraphs are skipped', 16, P.TopPos);
   AssertTrue(P.NextParagraph);
   AssertEquals(22, P.TopPos);
+end;
+
+{ 260 one-line paragraphs: the four whose lines lead up to the scroll end (256..259) share the
+  layout cache's slots with the four at the top of the book (0..3), so finding the end again on
+  every step down would lay both groups out again each time. The end is found once; a new
+  configuration (here a taller view) finds it again. }
+procedure TPagerTest.ScrollEndIsKeptUntilConfigure;
+var
+  I: Integer;
+  V: TVisibleLines;
+begin
+  Build(MakeDoc(260));
+  AssertTrue(P.ScrollPixels(1));   // finds the end, which pushes 1..3 out
+  AssertTrue(P.ScrollPixels(1));   // lays 1..3 out again
+  FCalls := 0;
+  for I := 1 to 7 do   // to offset 9; from 10 on the walk to the page's end reaches paragraph 4
+    AssertTrue(P.ScrollPixels(1));
+  AssertEquals('nothing laid out again on the way down', 0, FCalls);
+  Metrics.ViewHeight := 160;
+  P.Configure(Params, Metrics, @WidthOf);
+  while P.ScrollPixels(1000) do ;
+  V := P.VisibleLines;
+  AssertEquals('the last line is the last one shown', 259 * 6, V[High(V)].Span.Start);
+  AssertEquals('its bottom is on the new bottom edge', 160, V[High(V)].Y + Metrics.LineHeight);
 end;
 
 initialization

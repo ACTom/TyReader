@@ -6,18 +6,20 @@ interface
 
 uses
   BGRABitmap, BGRABitmapTypes,
-  Classes, SysUtils, Types, Math, Forms, Graphics, IntfGraphics, FPImage, LCLType, FileUtil,
+  Classes, SysUtils, Types, Math, Forms, Controls, Graphics, IntfGraphics, FPImage, LCLType, FileUtil,
   LazFileUtils, fpcunit, testregistry,
-  tyControls.Controller, tyControls.Types, tyControls.StyleModel,
+  tyControls.Controller, tyControls.Types, tyControls.StyleModel, tyControls.Painter,
   tyreader.formats, tyreader.encoding, tyreader.textdoc, tyreader.settings, tyreader.platform, tyreader.view;
 
 type
   TColorGrid = array of array of TFPColor;
 
-  { Exposes the protected key handler and the theme's text colour to the tests. }
+  { Exposes the protected key and mouse handlers and the theme's text colour to the tests. }
   TViewProbe = class(TTyReaderView)
   public
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     function ThemeTextColor: Cardinal;   // $RRGGBB
   end;
 
@@ -26,10 +28,13 @@ type
     Doc: TTextDoc;
     V: TViewProbe;
     FChanges: Integer;
+    FStops: Integer;
     FCtrl: TTyStyleController;
     FTempDir: string;
     procedure Changed(Sender: TObject);
+    procedure AutoStopped(Sender: TObject);
     function PixelSettings: TReaderSettings;
+    function AutoSettings(const AMode: string): TReaderSettings;
     procedure PrepareForPixels;
     function RenderPixels: TColorGrid;
     function FirstLineLength: Integer;
@@ -73,6 +78,18 @@ type
     procedure HighlightTextUsesTheSelectionColour;
     procedure ColourChangeDoesNotRelayout;
     procedure LetterSpacingPaintsWhereCharRectSays;
+    procedure LineModeStepsByLines;
+    procedure PageModeStepsByPages;
+    procedure ScrollModeKeepsItsSpeed;
+    procedure StopsAtTheEnd;
+    procedure MouseHoldPauses;
+    procedure PauseReasonsStack;
+    procedure SetDocStopsSilently;
+    procedure SpeedChangeAppliesAtOnce;
+    procedure UserMovesAreNotAuto;
+    procedure ScrollFrameIsCheap;
+    procedure CachedFrameEqualsFullRepaint;
+    procedure StretchedPictureFollowsResizesSmoothly;
   end;
 
 { Where the look-sample tests write their pictures: out/ next to the test program,
@@ -213,6 +230,16 @@ begin
   inherited KeyDown(Key, Shift);
 end;
 
+procedure TViewProbe.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited MouseDown(Button, Shift, X, Y);
+end;
+
+procedure TViewProbe.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited MouseUp(Button, Shift, X, Y);
+end;
+
 function TViewProbe.ThemeTextColor: Cardinal;
 begin
   Result := CurrentStyle.TextColor and $FFFFFF;
@@ -224,6 +251,76 @@ begin
   Inc(FChanges);
 end;
 
+procedure TViewTest.AutoStopped(Sender: TObject);
+begin
+  AssertSame('the view is the sender', V, Sender);
+  Inc(FStops);
+end;
+
+{ The settings of the auto-turning tests: a line every 2 s, a page every 5 s, 10 px a second. }
+function TViewTest.AutoSettings(const AMode: string): TReaderSettings;
+begin
+  Result := DefaultSettings;
+  Result.AutoTurnMode := AMode;
+  Result.AutoLineSeconds := 2;
+  Result.AutoPageSeconds := 5;
+  Result.AutoScrollSpeed := 10;
+end;
+
+{ Waits for the tick counter to move on, so that a time taken from here is counted in whole
+  ticks that fell inside it: below 30 ms means below two ticks of 15.6 ms. }
+procedure WaitForTick;
+var
+  T: QWord;
+begin
+  T := GetTickCount64;
+  while GetTickCount64 = T do ;
+end;
+
+{ The largest difference in one channel between two pictures of the same size. }
+function WorstGap(const A, B: TColorGrid; out AX, AY: Integer): Integer;
+var
+  X, Y, G: Integer;
+begin
+  Result := 0;
+  AX := -1;
+  AY := -1;
+  for Y := 0 to High(A[0]) do
+    for X := 0 to High(A) do
+    begin
+      G := Max(Abs(Integer(A[X, Y].Red shr 8) - Integer(B[X, Y].Red shr 8)),
+        Max(Abs(Integer(A[X, Y].Green shr 8) - Integer(B[X, Y].Green shr 8)),
+        Abs(Integer(A[X, Y].Blue shr 8) - Integer(B[X, Y].Blue shr 8))));
+      if G > Result then
+      begin
+        Result := G;
+        AX := X;
+        AY := Y;
+      end;
+    end;
+end;
+
+{ An AW x AH PNG at APath of diagonal stripes in two colours, so text over it lies on a ground
+  that changes from pixel to pixel. }
+procedure WriteStripes(const APath: string; AW, AH: Integer);
+var
+  B: TBGRABitmap;
+  X, Y: Integer;
+begin
+  B := TBGRABitmap.Create(AW, AH);
+  try
+    for Y := 0 to AH - 1 do
+      for X := 0 to AW - 1 do
+        if ((X + Y) div 3) mod 2 = 0 then
+          B.SetPixel(X, Y, RGBPixel($E8DCC0))
+        else
+          B.SetPixel(X, Y, RGBPixel($B8C8D8));
+    B.SaveToFileUTF8(APath);
+  finally
+    B.Free;
+  end;
+end;
+
 procedure TViewTest.SetUp;
 begin
   Doc := TTextDoc.Create(CjkDoc);
@@ -231,7 +328,9 @@ begin
   V.SetBounds(0, 0, 400, 300);
   V.SetDoc(Doc, 0);
   V.OnPositionChanged := @Changed;
+  V.OnAutoTurnStopped := @AutoStopped;
   FChanges := 0;
+  FStops := 0;
 end;
 
 procedure TViewTest.TearDown;
@@ -1262,6 +1361,493 @@ begin
   V.ApplySettings(S);
   Check('plain', UnicodeString('一二三四五'));
   Check('pair', UnicodeString('一') + WideChar($D840) + WideChar($DC00) + UnicodeString('三四'));
+end;
+
+procedure TViewTest.LineModeStepsByLines;
+var
+  Second: Integer;
+begin
+  V.ApplySettings(AutoSettings('line'));
+  Second := FirstLineLength;   // where the second line starts
+  V.StartAutoTurn;
+  AssertTrue('running', V.AutoTurning);
+  V.AutoTurnStep(1999);
+  AssertEquals('1999 ms: not yet', 0, V.Position);
+  AssertEquals('nothing reported', 0, FChanges);
+  V.AutoTurnStep(1);
+  AssertEquals('2000 ms: one line down', Second, V.Position);
+  AssertEquals('reported once', 1, FChanges);
+  AssertTrue('the move was the auto turn''s', V.LastMoveWasAuto);
+end;
+
+procedure TViewTest.PageModeStepsByPages;
+var
+  Next: Integer;
+begin
+  V.ApplySettings(AutoSettings('page'));
+  V.NextPage;
+  Next := V.Position;
+  V.GotoStart;
+  FChanges := 0;
+  V.StartAutoTurn;
+  V.AutoTurnStep(2500);
+  V.AutoTurnStep(2499);
+  AssertEquals('4999 ms: not yet', 0, V.Position);
+  V.AutoTurnStep(1);
+  AssertEquals('5000 ms: the next page', Next, V.Position);
+  AssertEquals('reported once', 1, FChanges);
+  AssertTrue('the move was the auto turn''s', V.LastMoveWasAuto);
+  V.AutoTurnStep(5000);
+  AssertTrue('and 5000 ms later the page after', V.Position > Next);
+end;
+
+{ 100 steps of 33 ms at 10 logical px a second: 33 device px at 96 PPI, 49.5 at 144. The second
+  line is on the page before and after, and its top moves up by what was scrolled. }
+procedure TViewTest.ScrollModeKeepsItsSpeed;
+
+  procedure Check(APPI, AExpected: Integer);
+  var
+    I, P, Before, Moved: Integer;
+  begin
+    V.StopAutoTurn;
+    V.Font.PixelsPerInch := APPI;
+    V.GotoStart;
+    P := FirstLineLength;
+    Before := V.CharRect(P).Top;
+    V.StartAutoTurn;
+    for I := 1 to 100 do
+      V.AutoTurnStep(33);
+    AssertFalse(Format('%d PPI: the second line is still on the page', [APPI]),
+      IsRectEmpty(V.CharRect(P)));
+    Moved := Before - V.CharRect(P).Top;
+    AssertTrue(Format('%d PPI: %d px in 3.3 s, %d expected', [APPI, Moved, AExpected]),
+      Abs(Moved - AExpected) <= 1);
+  end;
+
+begin
+  V.ApplySettings(AutoSettings('scroll'));
+  Check(96, 33);
+  Check(144, 49);
+end;
+
+{ From the last page but one every mode runs to the end of the book and stops there, saying so
+  once; at the end it does not start. }
+procedure TViewTest.StopsAtTheEnd;
+const
+  Modes: array[0..2] of string = ('line', 'page', 'scroll');
+var
+  Mode: string;
+  N: Integer;
+begin
+  for Mode in Modes do
+  begin
+    V.ApplySettings(AutoSettings(Mode));
+    V.GotoEnd;
+    V.StartAutoTurn;
+    AssertFalse(Mode + ': no start at the end', V.AutoTurning);
+    V.PrevPage;
+    AssertFalse(Mode + ': the last page but one', V.AtEnd);
+    FStops := 0;
+    V.StartAutoTurn;
+    AssertTrue(Mode + ': running', V.AutoTurning);
+    N := 0;
+    while V.AutoTurning do
+    begin
+      V.AutoTurnStep(500);
+      Inc(N);
+      AssertTrue(Mode + ': stops', N < 10000);
+    end;
+    AssertTrue(Mode + ': at the end', V.AtEnd);
+    AssertEquals(Mode + ': told once', 1, FStops);
+    V.AutoTurnStep(10000);
+    AssertEquals(Mode + ': not told again', 1, FStops);
+  end;
+end;
+
+procedure TViewTest.MouseHoldPauses;
+begin
+  V.ApplySettings(AutoSettings('line'));
+  V.StartAutoTurn;
+  V.MouseDown(mbLeft, [ssLeft], 10, 10);
+  V.AutoTurnStep(10000);
+  AssertEquals('held: it waits', 0, V.Position);
+  AssertTrue('held: still turning', V.AutoTurning);
+  V.MouseDown(mbRight, [ssLeft, ssRight], 10, 10);
+  V.MouseUp(mbLeft, [ssRight], 10, 10);
+  V.AutoTurnStep(10000);
+  AssertEquals('one button still held: it waits', 0, V.Position);
+  V.MouseUp(mbRight, [], 10, 10);
+  V.AutoTurnStep(2000);
+  AssertTrue('released: it turns again', V.Position > 0);
+end;
+
+procedure TViewTest.PauseReasonsStack;
+begin
+  V.ApplySettings(AutoSettings('line'));
+  V.StartAutoTurn;
+  V.PauseAutoTurn(apMouse);
+  V.PauseAutoTurn(apMinimized);
+  V.ResumeAutoTurn(apMouse);
+  V.AutoTurnStep(10000);
+  AssertEquals('still minimized: it waits', 0, V.Position);
+  AssertTrue('paused still counts as turning', V.AutoTurning);
+  V.ResumeAutoTurn(apMinimized);
+  V.AutoTurnStep(2000);
+  AssertTrue('no reason left: it turns', V.Position > 0);
+end;
+
+{ A new book stops the auto turn without the end-of-book notice, and the old book, freed, is
+  not touched again. }
+procedure TViewTest.SetDocStopsSilently;
+var
+  Old: TTextDoc;
+begin
+  V.ApplySettings(AutoSettings('line'));
+  V.StartAutoTurn;
+  V.AutoTurnStep(2000);
+  AssertTrue('turned a line', V.Position > 0);
+  Old := Doc;
+  Doc := TTextDoc.Create(CjkDoc);   // TearDown frees the book the view has
+  V.SetDoc(Doc, 0);
+  Old.Free;
+  AssertFalse('stopped', V.AutoTurning);
+  AssertEquals('not told: the end was not reached', 0, FStops);
+  AssertFalse('opening a book is no auto move', V.LastMoveWasAuto);
+  V.AutoTurnStep(10000);
+  AssertEquals('stays where the new book opened', 0, V.Position);
+  V.SetDoc(nil, 0);
+  V.StartAutoTurn;
+  AssertFalse('no book: no start', V.AutoTurning);
+end;
+
+procedure TViewTest.SpeedChangeAppliesAtOnce;
+var
+  S: TReaderSettings;
+  P, Before: Integer;
+begin
+  V.Font.PixelsPerInch := 96;
+  S := AutoSettings('scroll');
+  V.ApplySettings(S);
+  P := FirstLineLength;
+  Before := V.CharRect(P).Top;
+  V.StartAutoTurn;
+  V.AutoTurnStep(1000);
+  AssertEquals('10 px in the first second', 10, Before - V.CharRect(P).Top);
+  S.AutoScrollSpeed := 25;
+  V.ApplySettings(S);
+  AssertTrue('still turning', V.AutoTurning);
+  V.AutoTurnStep(1000);
+  AssertEquals('25 px in the next', 35, Before - V.CharRect(P).Top);
+end;
+
+procedure TViewTest.UserMovesAreNotAuto;
+begin
+  V.ApplySettings(AutoSettings('line'));
+  V.StartAutoTurn;
+  V.AutoTurnStep(2000);
+  AssertTrue('the auto turn''s line', V.LastMoveWasAuto);
+  V.NextPage;
+  AssertFalse('a page turned by the reader', V.LastMoveWasAuto);
+  AssertTrue('the auto turn goes on', V.AutoTurning);
+  V.AutoTurnStep(2000);
+  AssertTrue('the auto turn''s line again', V.LastMoveWasAuto);
+  V.ScrollPixels(3);
+  AssertFalse('a scroll by the reader', V.LastMoveWasAuto);
+end;
+
+{ A frame that only moves the text by a pixel lays the kept layers down again instead of
+  drawing the words: at most a third of a page's paint (a page turned and painted, as
+  PaintTimeIsMeasured measures it, here averaged over 20 pages). One bitmap is painted on for
+  every frame, so the times are the view's own. A stall of the system (single GDI calls of
+  100-200 ms were seen while other programs ran) can spoil an average of 20 frames, so a
+  measurement that misses is taken again, at most three times in all. Both times go to
+  paint-times.txt. }
+procedure TViewTest.ScrollFrameIsCheap;
+const
+  cFrames = 20;
+  cAttempts = 3;
+  cPrefix = 'smooth scroll ';
+var
+  Path, Error, Line: string;
+  Content: TBookContent;
+  Big: TTyReaderView;
+  Book: TTextDoc;
+  Ctrl: TTyStyleController;
+  Sizes: array[0..1, 0..2] of Integer;
+  Page, Scroll: array[0..1] of Double;
+  I, F, Builds, Attempt: Integer;
+  T0: QWord;
+  Bmp: TBitmap;
+  Report, Old: TStringList;
+begin
+  Path := ExtractFilePath(ParamStr(0)) + 'fixtures' + PathDelim + 'gbk-10mb.txt';
+  if not FileExists(Path) then
+  begin
+    WriteLn(#10'  [skipped] gbk-10mb.txt not found; run tools/make-fixtures.ps1');
+    Exit;
+  end;
+  Sizes[0, 0] := 1908;  Sizes[0, 1] := 1000;  Sizes[0, 2] := 96;
+  Sizes[1, 0] := 2548;  Sizes[1, 1] := 1360;  Sizes[1, 2] := 144;
+  AssertTrue(Error, LoadBook(Path, beAuto, Content, Error));
+  Book := TTextDoc.Create(Content.Text);
+  Big := TTyReaderView.Create(nil);
+  Ctrl := TTyStyleController.Create(nil);
+  Report := TStringList.Create;
+  Bmp := TBitmap.Create;
+  try
+    Ctrl.ThemeName := 'default';
+    Big.Controller := Ctrl;
+    Bmp.PixelFormat := pf24bit;
+    for I := 0 to 1 do
+    begin
+      Bmp.SetSize(Sizes[I, 0], Sizes[I, 1]);
+      Big.SetBounds(0, 0, Sizes[I, 0], Sizes[I, 1]);
+      Big.Font.PixelsPerInch := Sizes[I, 2];   // the view scrolls at the PPI it is painted at
+      Big.SetDoc(Book, 0);
+      Big.GotoPos(Book.Length div 3);
+      Big.RenderTo(Bmp.Canvas, Rect(0, 0, Sizes[I, 0], Sizes[I, 1]), Sizes[I, 2]);
+      Attempt := 0;
+      repeat
+        Inc(Attempt);
+        T0 := GetTickCount64;
+        for F := 1 to cFrames do
+        begin
+          Big.NextPage;
+          Big.RenderTo(Bmp.Canvas, Rect(0, 0, Sizes[I, 0], Sizes[I, 1]), Sizes[I, 2]);
+        end;
+        Page[I] := (GetTickCount64 - T0) / cFrames;
+        Builds := Big.TextLayerBuilds;
+        T0 := GetTickCount64;
+        for F := 1 to cFrames do
+        begin
+          AssertTrue('scrolled', Big.ScrollPixels(1));
+          Big.RenderTo(Bmp.Canvas, Rect(0, 0, Sizes[I, 0], Sizes[I, 1]), Sizes[I, 2]);
+        end;
+        Scroll[I] := (GetTickCount64 - T0) / cFrames;
+        AssertEquals('the scroll frames reused the layer', Builds, Big.TextLayerBuilds);
+      until (Scroll[I] <= Page[I] / 3) or (Attempt = cAttempts);
+      Report.Add(Format('%s%d x %d at %d PPI: %.1f ms a frame scrolled by a pixel, ' +
+        '%.1f ms a page turned and painted (%d frames each; measurement %d of at most %d)',
+        [cPrefix, Sizes[I, 0], Sizes[I, 1], Sizes[I, 2], Scroll[I], Page[I], cFrames, Attempt,
+        cAttempts]));
+    end;
+    // after what PaintTimeIsMeasured wrote, without the lines of an earlier run of this test
+    Old := TStringList.Create;
+    try
+      if FileExists(LookSampleDir + 'paint-times.txt') then
+        Old.LoadFromFile(LookSampleDir + 'paint-times.txt');
+      for F := Old.Count - 1 downto 0 do
+        if Pos(cPrefix, Old[F]) = 1 then
+          Old.Delete(F);
+      for Line in Report do
+        Old.Add(Line);
+      Old.SaveToFile(LookSampleDir + 'paint-times.txt');
+    finally
+      Old.Free;
+    end;
+    for I := 0 to 1 do
+      AssertTrue(Report[I], Scroll[I] <= Page[I] / 3);
+  finally
+    Big.Controller := nil;
+    Ctrl.Free;
+    Big.Free;
+    Bmp.Free;
+    Report.Free;
+    Book.Free;
+  end;
+end;
+
+{ A frame laid together from kept layers is the frame painted whole (PaintCache off), to one
+  unit in a channel: on the theme with a highlight whose ink differs from the body's and on a
+  dark scheme, the text from the kept text layer; on a striped picture with a highlight, the
+  words drawn on the kept background (no text layer there). With ClearType's subpixel text and
+  with grey text. }
+procedure TViewTest.CachedFrameEqualsFullRepaint;
+var
+  S: TReaderSettings;
+  Smoothing: Integer;
+  Kind: string;
+
+  procedure Compare(const ACase: string; ATextLayer: Boolean);
+  var
+    Cached, Full: TColorGrid;
+    Builds, Worst, X, Y: Integer;
+  begin
+    V.GotoPos(500);
+    V.SetHighlight(V.Position + 20, 30);
+    Builds := V.TextLayerBuilds;
+    RenderPixels;
+    AssertEquals(ACase + ': a text layer is made only on one colour', ATextLayer,
+      V.TextLayerBuilds > Builds);
+    AssertTrue(V.ScrollPixels(3));
+    Builds := V.TextLayerBuilds;
+    Cached := RenderPixels;
+    AssertEquals(ACase + ': laid together from the kept layers', Builds, V.TextLayerBuilds);
+    V.PaintCache := False;
+    Full := RenderPixels;
+    V.PaintCache := True;
+    Worst := WorstGap(Cached, Full, X, Y);
+    AssertTrue(Format('%s, %s: %d units apart at (%d, %d)', [ACase, Kind, Worst, X, Y]),
+      Worst <= 1);
+  end;
+
+begin
+  PrepareForPixels;
+  try
+    for Smoothing := 1 downto 0 do
+    begin
+      TyDesktopClearTypeForceForTest(Smoothing);
+      if Smoothing = 1 then Kind := 'subpixel text' else Kind := 'grey text';
+      FCtrl.StyleOverride := 'TyTextSelection { background: #2050C0; color: #FFFFFF; }';
+      V.ApplySettings(PixelSettings);
+      Compare('theme with a highlight', True);
+      FCtrl.StyleOverride := '';
+      S := PixelSettings;
+      S.ReadingScheme := 'night';
+      V.ApplySettings(S);
+      Compare('night scheme', True);
+      FCtrl.StyleOverride := 'TyTextSelection { background: #2050C0; color: #FFFFFF; }';
+      S.ReadingScheme := 'custom';
+      S.SchemeBackColor := '#203040';
+      S.SchemeTextColor := '#302010';
+      S.BackgroundImage := TempDir + 'stripes.png';
+      S.BackgroundMode := 'tile';
+      WriteStripes(S.BackgroundImage, 37, 23);
+      V.ApplySettings(S);
+      Compare('striped picture with a highlight', False);
+      FCtrl.StyleOverride := '';
+    end;
+  finally
+    TyDesktopClearTypeForceForTest(-1);
+  end;
+end;
+
+{ A window edge dragged over a 3000 x 2000 stretched picture, through the live path: every
+  frame takes the quick stretch and stays under two ticks (31 ms); 200 ms after the last size
+  the filtered picture is made; a size whose filtered picture is kept, and a new colour, take no
+  resample and stay under two ticks too. A frame over that is tried once or twice more with the
+  same work (the next size, the other kept size, another colour): stalls of the system of
+  100-200 ms in a single GDI call were seen while other programs ran, and do not repeat. }
+procedure TViewTest.StretchedPictureFollowsResizesSmoothly;
+const
+  Frames = 20;
+  Tries = 3;
+var
+  S: TReaderSettings;
+  Bmp: TBitmap;
+  I, Step, Try_, Retried, W, H, KeptW, KeptH: Integer;
+  T0, Ms, Total, Worst, Slowest: QWord;
+  Report: TStringList;
+
+  function Frame(AW, AH: Integer): QWord;
+  begin
+    V.SetBounds(0, 0, AW, AH);
+    WaitForTick;
+    Result := GetTickCount64;
+    V.PaintFrame(Bmp.Canvas, Rect(0, 0, AW, AH), 96);
+    Result := GetTickCount64 - Result;
+  end;
+
+begin
+  PrepareForPixels;
+  S := PixelSettings;
+  S.ReadingScheme := 'custom';
+  S.SchemeBackColor := '#203040';
+  S.BackgroundImage := TempDir + 'photo.png';
+  S.BackgroundMode := 'stretch';
+  WritePicture(S.BackgroundImage, 3000, 2000, PicColor, DotColor);
+  V.ApplySettings(S);
+  Bmp := TBitmap.Create;
+  Report := TStringList.Create;
+  try
+    Bmp.PixelFormat := pf24bit;
+    Bmp.SetSize(2100, 1100);
+    V.SetBounds(0, 0, 1900, 1000);
+    T0 := GetTickCount64;
+    V.RenderTo(Bmp.Canvas, Rect(0, 0, 1900, 1000), 96);
+    T0 := GetTickCount64 - T0;
+    AssertTrue('offscreen: filtered at once', V.DrawnPictureQuality = pqFine);
+    Report.Add(Format('3000 x 2000 picture stretched, with the book: first frame (read and ' +
+      'filtered) %d ms', [T0]));
+    Total := 0;
+    Worst := 0;
+    Slowest := 0;
+    Retried := 0;
+    Step := 0;
+    W := 0;
+    H := 0;
+    Ms := 0;
+    for I := 1 to Frames do
+    begin
+      Try_ := 0;
+      repeat
+        Inc(Try_);
+        Inc(Step);   // every try a size not seen before
+        W := 1900 + 7 * Step;
+        H := 1000 + 3 * (Step mod 4);
+        Ms := Frame(W, H);
+        Slowest := Max(Slowest, Ms);
+        AssertTrue(Format('frame %d (%d x %d): the quick stretch', [I, W, H]),
+          V.DrawnPictureQuality = pqFast);
+      until (Ms < 30) or (Try_ = Tries);
+      if Try_ > 1 then
+        Inc(Retried);
+      Inc(Total, Ms);
+      Worst := Max(Worst, Ms);
+      AssertTrue(Format('frame %d (%d x %d) took %d ms, %d times running', [I, W, H, Ms, Try_]),
+        Ms < 30);
+    end;
+    Report.Add(Format('resizing: %d frames at new sizes, each timed from a tick: the slowest ' +
+      '%d ms (%d ms all told, in whole ticks); %d tried again, the slowest try %d ms',
+      [Frames, Worst, Total, Retried, Slowest]));
+    // the same again timed as one block, for an average not rounded to ticks
+    T0 := GetTickCount64;
+    for I := 1 to Frames do
+    begin
+      W := 2090 - 5 * I;
+      H := 1000 + 2 * (I mod 3);
+      V.SetBounds(0, 0, W, H);
+      V.PaintFrame(Bmp.Canvas, Rect(0, 0, W, H), 96);
+      AssertTrue('the quick stretch again', V.DrawnPictureQuality = pqFast);
+    end;
+    T0 := GetTickCount64 - T0;
+    Report.Add(Format('resizing: %d more frames in %d ms, %.1f ms a frame (pager laid out ' +
+      'again and text drawn in every one)', [Frames, T0, T0 / Frames]));
+    T0 := GetTickCount64;
+    V.SettleBackground;   // the settle timer's work, 200 ms after the last size change
+    T0 := GetTickCount64 - T0;
+    Ms := Frame(W, H);
+    AssertTrue('settled: the filtered picture', V.DrawnPictureQuality = pqFine);
+    Report.Add(Format('settled: filtered in %d ms, then a frame in %d ms', [T0, Ms]));
+    // the size before and the settled one both have their filtered picture kept
+    KeptW := W;
+    KeptH := H;
+    Try_ := 0;
+    repeat
+      Inc(Try_);
+      if Odd(Try_) then
+        Ms := Frame(1900, 1000)
+      else
+        Ms := Frame(KeptW, KeptH);
+      AssertTrue('a kept size: its filtered picture', V.DrawnPictureQuality = pqFine);
+    until (Ms < 30) or (Try_ = Tries);
+    AssertTrue(Format('a kept size took %d ms, %d times running', [Ms, Try_]), Ms < 30);
+    Report.Add(Format('back to a size whose picture is kept: %d ms (try %d)', [Ms, Try_]));
+    Try_ := 0;
+    repeat
+      Inc(Try_);
+      S.SchemeBackColor := Format('#4050%.2X', [$60 + Try_]);
+      V.ApplySettings(S);
+      Ms := Frame(1900, 1000);
+      AssertTrue('a new colour: still filtered', V.DrawnPictureQuality = pqFine);
+    until (Ms < 30) or (Try_ = Tries);
+    AssertTrue(Format('a new colour took %d ms, %d times running', [Ms, Try_]), Ms < 30);
+    Report.Add(Format('a new colour on the kept picture: %d ms (try %d)', [Ms, Try_]));
+    Report.SaveToFile(LookSampleDir + 'resize-times.txt');
+  finally
+    Report.Free;
+    Bmp.Free;
+  end;
 end;
 
 initialization
