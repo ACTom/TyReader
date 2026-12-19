@@ -289,7 +289,6 @@ const
   SVSFlagsAsync = 1;
   SVSFPurgeBeforeSpeak = 2;
   SVSFIsNotXML = 16;
-  SRSEDone = 1;
 
 type
   { SAPI 5 through late binding (SAPI.SpVoice, no type library). }
@@ -488,7 +487,9 @@ begin
     Exit;
   try
     V := FVoice;
-    Result := Integer(V.Status.RunningState) <> SRSEDone;
+    { WaitUntilDone(0) answers at once and waits for everything queued, so a text Speak has
+      just queued counts as not done even before the engine starts on it. }
+    Result := not Boolean(V.WaitUntilDone(0));
   except
     on Exception do
       Result := False;

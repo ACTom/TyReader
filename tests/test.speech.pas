@@ -15,6 +15,8 @@ type
     Spoken: array of UnicodeString;
     StopCount: Integer;
     IsSpeaking: Boolean;
+    // called inside Speaking after the answer is taken, once: an engine that pumps messages
+    OnAsked: TNotifyEvent;
     function Available: Boolean; override;
     function Voices: TStringArray; override;
     procedure SetVoice(const AName: string); override;
@@ -31,13 +33,17 @@ type
     FReader: TSpeechReader;
     FDoc: TTextDoc;
     FProgress: array of Integer;
-    FFinished: Integer;
-    FActiveWhenFinished: Boolean;
+    FFinished, FFailed: Integer;
+    FActiveWhenFinished, FActiveWhenFailed: Boolean;
     procedure Progress(Sender: TObject; APos: Integer);
     procedure Finished(Sender: TObject);
+    procedure Failed(Sender: TObject);
+    procedure NestedTick(Sender: TObject);
     procedure Open(const AText: UnicodeString);
-    // the engine has spoken the text; the owner's timer ticks
+    // the owner's timer ticks while the engine speaks, then the text is spoken and it ticks again
     procedure FinishSpeaking;
+    // the text was spoken before the first tick after it was started
+    procedure FinishAtOnce;
     function LastProgress: Integer;
   protected
     procedure SetUp; override;
@@ -56,6 +62,10 @@ type
     procedure StopStopsTheEngine;
     procedure StartAtTheEndFinishesAtOnce;
     procedure StartWhileReadingStartsOver;
+    procedure ThreeInstantFinishesFail;
+    procedure TwoInstantFinishesThenANormalOneGoOn;
+    procedure StartCountsInstantFinishesAfresh;
+    procedure TickInsideTickDoesNothing;
   end;
 
 implementation
@@ -108,8 +118,16 @@ begin
 end;
 
 function TFakeSpeech.Speaking: Boolean;
+var
+  Hook: TNotifyEvent;
 begin
   Result := IsSpeaking;
+  if Assigned(OnAsked) then
+  begin
+    Hook := OnAsked;
+    OnAsked := nil;
+    Hook(Self);
+  end;
 end;
 
 { TSpeechTest }
@@ -120,10 +138,13 @@ begin
   FReader := TSpeechReader.Create(FEngine);
   FReader.OnProgress := @Progress;
   FReader.OnFinished := @Finished;
+  FReader.OnFailed := @Failed;
   FDoc := nil;
   FProgress := nil;
   FFinished := 0;
+  FFailed := 0;
   FActiveWhenFinished := True;
+  FActiveWhenFailed := True;
 end;
 
 procedure TSpeechTest.TearDown;
@@ -147,6 +168,18 @@ begin
   FActiveWhenFinished := FReader.Active;
 end;
 
+procedure TSpeechTest.Failed(Sender: TObject);
+begin
+  AssertSame('sender', FReader, Sender);
+  Inc(FFailed);
+  FActiveWhenFailed := FReader.Active;
+end;
+
+procedure TSpeechTest.NestedTick(Sender: TObject);
+begin
+  FReader.Tick;
+end;
+
 procedure TSpeechTest.Open(const AText: UnicodeString);
 begin
   FreeAndNil(FDoc);
@@ -154,6 +187,13 @@ begin
 end;
 
 procedure TSpeechTest.FinishSpeaking;
+begin
+  FReader.Tick;
+  FEngine.IsSpeaking := False;
+  FReader.Tick;
+end;
+
+procedure TSpeechTest.FinishAtOnce;
 begin
   FEngine.IsSpeaking := False;
   FReader.Tick;
@@ -358,6 +398,73 @@ begin
   AssertEquals(3, FReader.ChunkStart);
   AssertTrue(FReader.Active);
   AssertEquals(0, FFinished);
+end;
+
+{ An engine that fails without a word (SAPI error, spd-say with no server) is done at once every
+  time: the reader would turn a page every tick. }
+procedure TSpeechTest.ThreeInstantFinishesFail;
+begin
+  Open('甲'#10'乙'#10'丙'#10'丁'#10'戊');
+  FReader.Start(FDoc, 0);
+  FinishAtOnce;
+  FinishAtOnce;
+  AssertEquals('two are not enough', 0, FFailed);
+  AssertTrue(FReader.Active);
+  FinishAtOnce;
+  AssertEquals('failed', 1, FFailed);
+  AssertFalse('not active inside OnFailed', FActiveWhenFailed);
+  AssertFalse(FReader.Active);
+  AssertEquals('the engine is stopped', 1, FEngine.StopCount);
+  AssertEquals('no fourth chunk', 3, Length(FEngine.Spoken));
+  AssertEquals('no progress for it', 3, Length(FProgress));
+  AssertEquals('not the end of the book', 0, FFinished);
+  FReader.Tick;
+  AssertEquals('a later tick does nothing', 3, Length(FEngine.Spoken));
+  AssertEquals(1, FFailed);
+end;
+
+procedure TSpeechTest.TwoInstantFinishesThenANormalOneGoOn;
+begin
+  Open('甲'#10'乙'#10'丙'#10'丁'#10'戊'#10'己');
+  FReader.Start(FDoc, 0);
+  FinishAtOnce;     // 甲
+  FinishAtOnce;     // 乙
+  FinishSpeaking;   // 丙 took longer than a tick
+  AssertEquals(4, Length(FEngine.Spoken));
+  AssertTrue(FReader.Active);
+  // the count starts over
+  FinishAtOnce;     // 丁
+  FinishAtOnce;     // 戊
+  AssertEquals(0, FFailed);
+  AssertTrue(FReader.Active);
+  AssertTrue(FEngine.Spoken[5] = '己');
+end;
+
+procedure TSpeechTest.StartCountsInstantFinishesAfresh;
+begin
+  Open('甲'#10'乙'#10'丙'#10'丁'#10'戊'#10'己');
+  FReader.Start(FDoc, 0);
+  FinishAtOnce;
+  FinishAtOnce;
+  FReader.Start(FDoc, 0);
+  FinishAtOnce;
+  FinishAtOnce;
+  AssertEquals(0, FFailed);
+  AssertTrue(FReader.Active);
+end;
+
+procedure TSpeechTest.TickInsideTickDoesNothing;
+begin
+  Open('甲'#10'乙'#10'丙');
+  FReader.Start(FDoc, 0);
+  FReader.Tick;
+  FEngine.IsSpeaking := False;
+  // the engine dispatches the owner's timer while it is asked
+  FEngine.OnAsked := @NestedTick;
+  FReader.Tick;
+  AssertEquals('one chunk on, none skipped', 2, Length(FEngine.Spoken));
+  AssertTrue(FEngine.Spoken[1] = '乙');
+  AssertEquals(2, FReader.ChunkStart);
 end;
 
 initialization

@@ -30,7 +30,8 @@ type
   { Reads a book aloud paragraph by paragraph. A chunk is the rest of a paragraph, or, when that
     is longer than SpeechChunkChars, the part up to the last sentence mark within the limit.
     The owner calls Tick about every 200 ms; it must Stop before freeing or replacing the
-    document it passed to Start. }
+    document it passed to Start. Three chunks in a row already done at the first Tick after
+    they started mean the engine says nothing: the reader stops and fires OnFailed. }
   TSpeechReader = class
   private
     FEngine: TSpeechEngine;
@@ -39,6 +40,10 @@ type
     FChunkStart, FChunkEnd: Integer;
     FOnProgress: TSpeechProgressEvent;
     FOnFinished: TNotifyEvent;
+    FOnFailed: TNotifyEvent;
+    FTicks: Integer;         // Ticks since the chunk being spoken was started
+    FQuickChunks: Integer;   // chunks in a row done at their first Tick
+    FInTick: Boolean;
     function BlankRange(AStart, AEnd: Integer): Boolean;
     function NextChunk(APos: Integer; out AStart, AEnd: Integer): Boolean;
     function ChunkText: UnicodeString;
@@ -54,9 +59,13 @@ type
     property ChunkEnd: Integer read FChunkEnd;
     property OnProgress: TSpeechProgressEvent read FOnProgress write FOnProgress;  // a chunk starts; APos = its start
     property OnFinished: TNotifyEvent read FOnFinished write FOnFinished;  // the end of the book; Active is already False
+    property OnFailed: TNotifyEvent read FOnFailed write FOnFailed;  // the engine says nothing; Active is already False
   end;
 
 implementation
+
+const
+  QuickChunksToFail = 3;
 
 function IsBlankChar(C: WideChar): Boolean; inline;
 begin
@@ -180,6 +189,7 @@ begin
     FActive := True;
     FChunkStart := S;
     FChunkEnd := E;
+    FTicks := 0;
     FEngine.Speak(ChunkText);
     if Assigned(FOnProgress) then
       FOnProgress(Self, S);
@@ -198,6 +208,7 @@ begin
   if FActive then
     Stop;
   FDoc := ADoc;
+  FQuickChunks := 0;
   SpeakFrom(APos);
 end;
 
@@ -210,9 +221,29 @@ end;
 
 procedure TSpeechReader.Tick;
 begin
-  if not FActive or FEngine.Speaking then
+  // an engine that pumps messages while it is asked may let the owner's timer in again
+  if not FActive or FInTick then
     Exit;
-  SpeakFrom(FChunkEnd);
+  FInTick := True;
+  try
+    Inc(FTicks);
+    if FEngine.Speaking then
+      Exit;
+    if FTicks = 1 then
+      Inc(FQuickChunks)
+    else
+      FQuickChunks := 0;
+    if FQuickChunks >= QuickChunksToFail then
+    begin
+      Stop;
+      if Assigned(FOnFailed) then
+        FOnFailed(Self);
+      Exit;
+    end;
+    SpeakFrom(FChunkEnd);
+  finally
+    FInTick := False;
+  end;
 end;
 
 end.
