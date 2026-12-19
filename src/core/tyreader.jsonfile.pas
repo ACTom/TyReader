@@ -18,6 +18,12 @@ function LoadJsonObject(const AFileName: string; out AObject: TJSONObject): TJso
 { Writes <name>.tmp and then replaces the target. Raises if that fails. }
 procedure SaveJsonObjectAtomic(const AFileName: string; AObject: TJSONObject);
 
+{ A member of AObj, or ADefault when it is missing or of another type. JsonInt clamps the
+  number to AMin..AMax and keeps ADefault for one that does not fit an integer. }
+function JsonInt(AObj: TJSONObject; const AKey: string; ADefault, AMin, AMax: Integer): Integer;
+function JsonBool(AObj: TJSONObject; const AKey: string; ADefault: Boolean): Boolean;
+function JsonStr(AObj: TJSONObject; const AKey, ADefault: string): string;
+
 implementation
 
 uses
@@ -192,6 +198,49 @@ begin
   end;
   if MadeBak then
     DeleteFile(BakName);
+end;
+
+function JsonInt(AObj: TJSONObject; const AKey: string; ADefault, AMin, AMax: Integer): Integer;
+var
+  Item: TJSONData;
+  V: Int64;
+begin
+  Result := ADefault;
+  Item := AObj.Find(AKey);
+  if (Item <> nil) and (Item.JSONType = jtNumber) then
+  begin
+    try
+      V := Item.AsInt64;
+    except
+      on Exception do
+        Exit;  // does not fit an integer: keep the default
+    end;
+    if V < AMin then
+      V := AMin
+    else if V > AMax then
+      V := AMax;
+    Result := Integer(V);
+  end;
+end;
+
+function JsonBool(AObj: TJSONObject; const AKey: string; ADefault: Boolean): Boolean;
+var
+  Item: TJSONData;
+begin
+  Result := ADefault;
+  Item := AObj.Find(AKey);
+  if (Item <> nil) and (Item.JSONType = jtBoolean) then
+    Result := Item.AsBoolean;
+end;
+
+function JsonStr(AObj: TJSONObject; const AKey, ADefault: string): string;
+var
+  Item: TJSONData;
+begin
+  Result := ADefault;
+  Item := AObj.Find(AKey);
+  if (Item <> nil) and (Item.JSONType = jtString) then
+    Result := Item.AsString;
 end;
 
 end.

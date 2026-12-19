@@ -34,7 +34,7 @@ procedure SaveSettings(const AFileName: string; const ASettings: TReaderSettings
 implementation
 
 uses
-  SysUtils, fpjson;
+  fpjson;
 
 function DefaultSettings: TReaderSettings;
 begin
@@ -60,49 +60,6 @@ begin
   Result.WindowMaximized := False;
 end;
 
-function ReadInt(AObj: TJSONObject; const AKey: string; ADefault, AMin, AMax: Integer): Integer;
-var
-  Item: TJSONData;
-  V: Int64;
-begin
-  Result := ADefault;
-  Item := AObj.Find(AKey);
-  if (Item <> nil) and (Item.JSONType = jtNumber) then
-  begin
-    try
-      V := Item.AsInt64;
-    except
-      on Exception do
-        Exit;  // does not fit an integer: keep the default
-    end;
-    if V < AMin then
-      V := AMin
-    else if V > AMax then
-      V := AMax;
-    Result := Integer(V);
-  end;
-end;
-
-function ReadBool(AObj: TJSONObject; const AKey: string; ADefault: Boolean): Boolean;
-var
-  Item: TJSONData;
-begin
-  Result := ADefault;
-  Item := AObj.Find(AKey);
-  if (Item <> nil) and (Item.JSONType = jtBoolean) then
-    Result := Item.AsBoolean;
-end;
-
-function ReadStr(AObj: TJSONObject; const AKey, ADefault: string): string;
-var
-  Item: TJSONData;
-begin
-  Result := ADefault;
-  Item := AObj.Find(AKey);
-  if (Item <> nil) and (Item.JSONType = jtString) then
-    Result := Item.AsString;
-end;
-
 function LoadSettings(const AFileName: string; out ASettings: TReaderSettings): TJsonLoadResult;
 var
   O: TJSONObject;
@@ -114,29 +71,29 @@ begin
   if Result <> jlOk then
     Exit;
   try
-    ASettings.ThemeName := ReadStr(O, 'themeName', D.ThemeName);
-    if ReadStr(O, 'themeMode', D.ThemeMode) = 'dark' then
+    ASettings.ThemeName := JsonStr(O, 'themeName', D.ThemeName);
+    if JsonStr(O, 'themeMode', D.ThemeMode) = 'dark' then
       ASettings.ThemeMode := 'dark'
     else
       ASettings.ThemeMode := 'light';
-    ASettings.FontName := ReadStr(O, 'fontName', D.FontName);
-    ASettings.FontSize := ReadInt(O, 'fontSize', D.FontSize, 6, 72);
-    ASettings.LineSpacingPct := ReadInt(O, 'lineSpacingPct', D.LineSpacingPct, 100, 300);
-    ASettings.ParaSpacing := ReadInt(O, 'paraSpacing', D.ParaSpacing, 0, 60);
-    ASettings.IndentChars := ReadInt(O, 'indentChars', D.IndentChars, 0, 4);
-    ASettings.LetterSpacing := ReadInt(O, 'letterSpacing', D.LetterSpacing, 0, 10);
-    ASettings.MarginLeft := ReadInt(O, 'marginLeft', D.MarginLeft, 0, 300);
-    ASettings.MarginRight := ReadInt(O, 'marginRight', D.MarginRight, 0, 300);
-    ASettings.MarginTop := ReadInt(O, 'marginTop', D.MarginTop, 0, 300);
-    ASettings.MarginBottom := ReadInt(O, 'marginBottom', D.MarginBottom, 0, 300);
-    ASettings.WheelLines := ReadInt(O, 'wheelLines', D.WheelLines, 1, 10);
-    ASettings.ShowScrollBar := ReadBool(O, 'showScrollBar', D.ShowScrollBar);
-    ASettings.RestoreLastBook := ReadBool(O, 'restoreLastBook', D.RestoreLastBook);
-    ASettings.WindowLeft := ReadInt(O, 'windowLeft', D.WindowLeft, -32768, 32767);
-    ASettings.WindowTop := ReadInt(O, 'windowTop', D.WindowTop, -32768, 32767);
-    ASettings.WindowWidth := ReadInt(O, 'windowWidth', D.WindowWidth, 0, 32767);
-    ASettings.WindowHeight := ReadInt(O, 'windowHeight', D.WindowHeight, 0, 32767);
-    ASettings.WindowMaximized := ReadBool(O, 'windowMaximized', D.WindowMaximized);
+    ASettings.FontName := JsonStr(O, 'fontName', D.FontName);
+    ASettings.FontSize := JsonInt(O, 'fontSize', D.FontSize, 6, 72);
+    ASettings.LineSpacingPct := JsonInt(O, 'lineSpacingPct', D.LineSpacingPct, 100, 300);
+    ASettings.ParaSpacing := JsonInt(O, 'paraSpacing', D.ParaSpacing, 0, 60);
+    ASettings.IndentChars := JsonInt(O, 'indentChars', D.IndentChars, 0, 4);
+    ASettings.LetterSpacing := JsonInt(O, 'letterSpacing', D.LetterSpacing, 0, 10);
+    ASettings.MarginLeft := JsonInt(O, 'marginLeft', D.MarginLeft, 0, 300);
+    ASettings.MarginRight := JsonInt(O, 'marginRight', D.MarginRight, 0, 300);
+    ASettings.MarginTop := JsonInt(O, 'marginTop', D.MarginTop, 0, 300);
+    ASettings.MarginBottom := JsonInt(O, 'marginBottom', D.MarginBottom, 0, 300);
+    ASettings.WheelLines := JsonInt(O, 'wheelLines', D.WheelLines, 1, 10);
+    ASettings.ShowScrollBar := JsonBool(O, 'showScrollBar', D.ShowScrollBar);
+    ASettings.RestoreLastBook := JsonBool(O, 'restoreLastBook', D.RestoreLastBook);
+    ASettings.WindowLeft := JsonInt(O, 'windowLeft', D.WindowLeft, -32768, 32767);
+    ASettings.WindowTop := JsonInt(O, 'windowTop', D.WindowTop, -32768, 32767);
+    ASettings.WindowWidth := JsonInt(O, 'windowWidth', D.WindowWidth, 0, 32767);
+    ASettings.WindowHeight := JsonInt(O, 'windowHeight', D.WindowHeight, 0, 32767);
+    ASettings.WindowMaximized := JsonBool(O, 'windowMaximized', D.WindowMaximized);
   finally
     O.Free;
   end;

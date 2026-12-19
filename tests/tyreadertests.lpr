@@ -5,6 +5,7 @@ program tyreadertests;
 uses
   Interfaces, Forms, consoletestrunner,
   tyControls.BuiltinThemes, tyControls.Controller,
+  tyreader.paths, test.support,
   test.smoke, test.encoding, test.formats, test.textdoc, test.layout, test.pager, test.settings,
   test.bookshelf, test.session, test.view, test.mainform, test.cmdline, test.settingsform;
 
@@ -17,6 +18,8 @@ var
 
 begin
   Application.Initialize;
+  // no test may reach the user's real data directory
+  OverrideDataDir(TestDataRoot);
   TyRegisterBuiltinThemes;
   // the application's theme, fixed for the whole run; tests that change the mode put it back
   TyDefaultController.ThemeName := 'default';

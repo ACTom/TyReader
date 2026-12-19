@@ -10,7 +10,7 @@ uses
   tyControls.Button, tyControls.SpinEdit, tyControls.Edit, tyControls.ComboBox,
   tyControls.CheckBox, tyControls.TabStrip, tyControls.TabSheet, tyControls.PageControl,
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.strings, tyreader.mainform,
-  tyreader.settingsform, test.view;
+  tyreader.settingsform, test.view, test.support;
 
 type
   TSettingsFormTest = class(TTestCase)
@@ -246,7 +246,7 @@ begin
   finally
     Dlg.Free;
     Main.Free;
-    OverrideDataDir('');
+    OverrideDataDir(TestDataRoot);
     DeleteDirectory(Dir, False);
   end;
 end;

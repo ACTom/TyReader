@@ -6,7 +6,7 @@ unit test.bookshelf;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry,
+  Classes, SysUtils, fpcunit, testregistry, fpjson,
   tyreader.jsonfile, tyreader.bookshelf;
 
 type
@@ -16,6 +16,9 @@ type
     T1, T2, T3: TDateTime;
     L, L2: TLibrary;
     procedure WriteFile(const AFileName, AContent: string);
+    function FileText(const AFileName: string): RawByteString;
+    procedure WriteLibrary(AVersion: Integer; const AId: string; const ABooks: array of string);
+    function LibraryIdOnDisk: string;
     procedure RemoveAll;
     function Reload: TLibrary;
     function PositionIn(ALib: TLibrary; const ATitle: string): Integer;
@@ -49,9 +52,33 @@ type
     procedure BookRemovedElsewhereStaysRemoved;
     procedure SamePositionDoesNotTouch;
     procedure BookBeingReadSurvivesRemovalElsewhere;
+    procedure WritesFormatVersion2;
+    procedure ReadsVersion1Files;
+    procedure NewerFormatIsNeverOverwritten;
+    procedure RebuiltLibraryDoesNotDropBooks;
+    procedure RemovedElsewhereStillDropsWithTheSameId;
+    procedure CorruptMidRunCountsASetAside;
+    procedure ReloadPicksUpAnotherCopysPosition;
+    procedure FindPathPrefersTheNewest;
   end;
 
 implementation
+
+const
+  IdX = '0123456789abcdef0123456789abcdef';
+  IdY = 'fedcba9876543210fedcba9876543210';
+  Stamp1 = '2025-01-01T08:00:00';
+  Stamp2 = '2025-06-01T08:00:00';
+
+{ One record of a hand-written library file. }
+function BookJson(const AFingerprint, APath, ATitle: string; APosition: Integer;
+  const ALastRead: string): string;
+begin
+  Result := Format('{"fingerprint": "%s", "path": "%s", "title": "%s", "position": %d, ' +
+    '"textLength": 1000, "encoding": "auto", "lastRead": "%s"}',
+    [StringToJSONString(AFingerprint), StringToJSONString(APath),
+     StringToJSONString(ATitle), APosition, ALastRead]);
+end;
 
 procedure TLibraryTest.WriteFile(const AFileName, AContent: string);
 var
@@ -63,6 +90,54 @@ begin
       F.WriteBuffer(AContent[1], Length(AContent));
   finally
     F.Free;
+  end;
+end;
+
+function TLibraryTest.FileText(const AFileName: string): RawByteString;
+var
+  F: TFileStream;
+begin
+  Result := '';
+  F := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Result, F.Size);
+    if Length(Result) > 0 then
+      F.ReadBuffer(Result[1], Length(Result));
+  finally
+    F.Free;
+  end;
+end;
+
+{ The library file as another copy would leave it: format AVersion, ABooks (BookJson
+  texts), and no "libraryId" when AId is ''. }
+procedure TLibraryTest.WriteLibrary(AVersion: Integer; const AId: string;
+  const ABooks: array of string);
+var
+  Text: string;
+  I: Integer;
+begin
+  Text := '{"version": ' + IntToStr(AVersion);
+  if AId <> '' then
+    Text := Text + ', "libraryId": "' + AId + '"';
+  Text := Text + ', "books": [';
+  for I := 0 to High(ABooks) do
+  begin
+    if I > 0 then
+      Text := Text + ', ';
+    Text := Text + ABooks[I];
+  end;
+  WriteFile(FLibFile, Text + ']}');
+end;
+
+function TLibraryTest.LibraryIdOnDisk: string;
+var
+  Root: TJSONObject;
+begin
+  AssertTrue('the library file reads', LoadJsonObject(FLibFile, Root) = jlOk);
+  try
+    Result := Root.Strings['libraryId'];
+  finally
+    Root.Free;
   end;
 end;
 
@@ -568,6 +643,196 @@ begin
   finally
     L3.Free;
   end;
+end;
+
+procedure TLibraryTest.WritesFormatVersion2;
+var
+  Root: TJSONObject;
+  Id: string;
+  I: Integer;
+begin
+  L.OpenBook(FA, T1);
+  L.Save;
+  AssertTrue(LoadJsonObject(FLibFile, Root) = jlOk);
+  try
+    AssertEquals('version', 2, Root.Integers['version']);
+    Id := Root.Strings['libraryId'];
+  finally
+    Root.Free;
+  end;
+  AssertEquals('32 digits (' + Id + ')', 32, Length(Id));
+  for I := 1 to Length(Id) do
+    AssertTrue('lower-case hex (' + Id + ')', Id[I] in ['0'..'9', 'a'..'f']);
+end;
+
+procedure TLibraryTest.ReadsVersion1Files;
+var
+  One, Two: TBookRecord;
+  Root: TJSONObject;
+begin
+  WriteFile(FLibFile, '{"version": 1, "books": [' +
+    '{"fingerprint": "1-aa", "path": "p1", "title": "one", "position": 5, "textLength": 50,' +
+    ' "encoding": "gbk", "lastRead": "2025-03-04T05:06:07"},' +
+    '{"fingerprint": "2-bb", "path": "p2", "title": "two", "position": 7, "textLength": 70,' +
+    ' "encoding": "auto", "lastRead": "2025-03-05T06:07:08"}]}');
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  AssertTrue(L.LoadResult = jlOk);
+  AssertFalse(L.NewerFormat);
+  AssertEquals(2, L.Count);
+  One := Titled(L, 'one');
+  AssertNotNull(One);
+  AssertEquals('1-aa', One.Fingerprint);
+  AssertEquals('p1', One.Path);
+  AssertEquals(5, One.Position);
+  AssertEquals(50, One.TextLength);
+  AssertEquals('gbk', One.Encoding);
+  AssertTrue(Abs(One.LastRead - (EncodeDate(2025, 3, 4) + EncodeTime(5, 6, 7, 0))) < 1 / 86400 / 2);
+  Two := Titled(L, 'two');
+  AssertNotNull(Two);
+  AssertEquals('2-bb', Two.Fingerprint);
+  AssertEquals('p2', Two.Path);
+  AssertEquals(7, Two.Position);
+  AssertEquals(70, Two.TextLength);
+  AssertEquals('auto', Two.Encoding);
+  AssertTrue(Abs(Two.LastRead - (EncodeDate(2025, 3, 5) + EncodeTime(6, 7, 8, 0))) < 1 / 86400 / 2);
+  L.SetPosition(One, 6, 50);
+  L.Save;
+  AssertFalse('saved', L.Dirty);
+  AssertTrue(LoadJsonObject(FLibFile, Root) = jlOk);
+  try
+    AssertEquals('version', 2, Root.Integers['version']);
+  finally
+    Root.Free;
+  end;
+  L2 := Reload;
+  AssertEquals(2, L2.Count);
+  AssertEquals(6, PositionIn(L2, 'one'));
+  AssertEquals(7, PositionIn(L2, 'two'));
+end;
+
+{ A newer build wrote the file: this one reads what it understands and writes nothing,
+  whether it saw the new format at Create or only at a later read. }
+procedure TLibraryTest.NewerFormatIsNeverOverwritten;
+var
+  Before: RawByteString;
+begin
+  L2 := Reload;
+  L2.SetPosition(L2.OpenBook(FB, T1), 3, 1000);   // a change waiting for the next save
+  WriteLibrary(3, IdX, [BookJson(TLibrary.FingerprintOf(FA), FA, 'a', 5, Stamp1)]);
+  Before := FileText(FLibFile);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  AssertTrue('newer', L.NewerFormat);
+  AssertEquals('its records are read', 1, L.Count);
+  L.SetPosition(Titled(L, 'a'), 9, 1000);
+  L.Save;
+  AssertTrue('the file is untouched', Before = FileText(FLibFile));
+  AssertTrue('the change is kept', L.Dirty);
+  L2.Save;
+  AssertTrue('seen by the read in Save', L2.NewerFormat);
+  AssertTrue('still untouched', Before = FileText(FLibFile));
+  AssertTrue(L2.Dirty);
+end;
+
+{ Another copy found the file damaged and wrote a new library from its own records: what
+  this copy has and the new file lacks was not removed by anyone. }
+procedure TLibraryTest.RebuiltLibraryDoesNotDropBooks;
+begin
+  WriteLibrary(2, IdX, [BookJson('1-aa', 'pa', 'a', 1, Stamp1),
+    BookJson('2-bb', 'pb', 'b', 2, Stamp1)]);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  AssertEquals(2, L.Count);
+  WriteLibrary(2, IdY, [BookJson('3-cc', 'pc', 'c', 3, Stamp2)]);
+  L.Reload;
+  AssertEquals('a, b and c', 3, L.Count);
+  AssertNotNull('a kept', Titled(L, 'a'));
+  AssertNotNull('b kept', Titled(L, 'b'));
+  AssertNotNull('c added', Titled(L, 'c'));
+  L.SetPosition(Titled(L, 'c'), 30, 1000);
+  L.Save;
+  L2 := Reload;
+  AssertEquals('all three written', 3, L2.Count);
+  AssertEquals(1, PositionIn(L2, 'a'));
+  AssertEquals(2, PositionIn(L2, 'b'));
+  AssertEquals(30, PositionIn(L2, 'c'));
+  AssertEquals('under the rebuilt library''s id', IdY, LibraryIdOnDisk);
+end;
+
+procedure TLibraryTest.RemovedElsewhereStillDropsWithTheSameId;
+begin
+  WriteLibrary(2, IdX, [BookJson('1-aa', 'pa', 'a', 1, Stamp1),
+    BookJson('2-bb', 'pb', 'b', 2, Stamp1)]);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  WriteLibrary(2, IdX, [BookJson('1-aa', 'pa', 'a', 1, Stamp1)]);   // another copy removed b
+  L.Reload;
+  AssertEquals(1, L.Count);
+  AssertNull('b goes', Titled(L, 'b'));
+  AssertNotNull(Titled(L, 'a'));
+end;
+
+procedure TLibraryTest.CorruptMidRunCountsASetAside;
+begin
+  WriteLibrary(2, IdX, [BookJson('1-aa', 'pa', 'a', 1, Stamp1),
+    BookJson('2-bb', 'pb', 'b', 2, Stamp1)]);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  AssertEquals('none yet', 0, L.SetAsideCount);
+  WriteFile(FLibFile, '{{{');
+  L.SetPosition(Titled(L, 'a'), 9, 1000);
+  L.Save;
+  AssertEquals('one set aside', 1, L.SetAsideCount);
+  AssertFalse('saved', L.Dirty);
+  L2 := Reload;
+  AssertTrue('valid again', L2.LoadResult = jlOk);
+  AssertEquals('all of this copy''s books', 2, L2.Count);
+  AssertEquals(9, PositionIn(L2, 'a'));
+  AssertEquals(2, PositionIn(L2, 'b'));
+  AssertTrue('a new library: other copies keep what it lacks', LibraryIdOnDisk <> IdX);
+  // the read at Create is LoadResult's to report
+  FreeAndNil(L2);
+  WriteFile(FLibFile, '{{{');
+  L2 := Reload;
+  AssertTrue(L2.LoadResult = jlCorrupt);
+  AssertEquals('not counted', 0, L2.SetAsideCount);
+end;
+
+procedure TLibraryTest.ReloadPicksUpAnotherCopysPosition;
+var
+  Before: RawByteString;
+begin
+  L.SetPosition(L.OpenBook(FA, T1), 100, 1000);
+  L.OpenBook(FB, T2);
+  L.Save;
+  L2 := Reload;
+  L2.SetPosition(Titled(L2, 'a'), 700, 1000);
+  L2.Save;
+  L.SetPosition(Titled(L, 'b'), 50, 1000);   // a change of this copy's, not yet saved
+  AssertEquals('before the reload', 100, Titled(L, 'a').Position);
+  Before := FileText(FLibFile);
+  L.Reload;
+  AssertEquals('the other copy''s place', 700, Titled(L, 'a').Position);
+  AssertEquals('this copy''s change stays', 50, Titled(L, 'b').Position);
+  AssertTrue('nothing written', Before = FileText(FLibFile));
+  AssertTrue(L.Dirty);
+end;
+
+{ Two records of one path (an edited file adopted twice by different copies): opening the
+  edited file again adopts the one read last. }
+procedure TLibraryTest.FindPathPrefersTheNewest;
+var
+  B: TBookRecord;
+begin
+  WriteLibrary(2, IdX, [BookJson('1-old', FA, 'a', 5, Stamp1),
+    BookJson('2-new', FA, 'a', 9, Stamp2)]);
+  L.Free;
+  L := TLibrary.Create(FLibFile);
+  B := L.OpenBook(FA, T1);
+  AssertEquals('the newer record', 9, B.Position);
+  AssertEquals(TLibrary.FingerprintOf(FA), B.Fingerprint);
+  AssertEquals('the older one stays', 2, L.Count);
 end;
 
 initialization

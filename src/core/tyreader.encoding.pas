@@ -202,7 +202,7 @@ begin
     Exit(beUTF8);
   if (Valid > 0) and (Int64(Invalid) * 1000 <= Valid) then
     Exit(beUTF8);
-  // a sample without any byte >=  cannot be scored: start the window at the first
+  // a sample without any byte >= $80 cannot be scored: start the window at the first
   // one, moved back to its line start (at most 64 bytes) so no lead byte is split
   From := 1;
   if FirstHigh > Len then

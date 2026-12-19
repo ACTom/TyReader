@@ -8,7 +8,8 @@ uses
   Classes, SysUtils, Types, Controls, StdCtrls, Graphics, LCLType, FileUtil, fpcunit, testregistry,
   tyControls.Controller, tyControls.Panel, tyControls.TyLabel, tyControls.TrackBar,
   tyControls.ScrollBar, tyControls.ListBox, tyControls.Button, tyControls.Form,
-  tyreader.paths, tyreader.settings, tyreader.strings, tyreader.mainform, test.view;
+  tyreader.paths, tyreader.settings, tyreader.strings, tyreader.mainform, test.view,
+  test.support;
 
 type
   TMainFormTest = class(TTestCase)
@@ -151,7 +152,7 @@ procedure TMainFormTest.TearDown;
 begin
   FreeAndNil(F);
   StartupBookPath := '';
-  OverrideDataDir('');
+  OverrideDataDir(TestDataRoot);
   RemoveTree(FDir);
   // the form drives the global controller; leave it as the runner set it
   RestoreGlobalTheme;

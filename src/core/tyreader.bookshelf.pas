@@ -7,6 +7,9 @@ interface
 uses
   tyreader.jsonfile;
 
+const
+  LibraryFormat = 2;   // the file format this build writes, as "version"
+
 { Maps a position in a text of AOldLength to the same relative place in a text of
   ANewLength. The result is always within 0..ANewLength. }
 function ScalePosition(APosition, AOldLength, ANewLength: Integer): Integer;
@@ -33,7 +36,11 @@ type
     changed up to date, and a save writes the file as it is now with this run's changes
     and removals laid over it; after a read the records in memory are the file's plus
     this run's unsaved changes. A record dropped by a read stays allocated until Destroy
-    (callers may still hold it); only Remove frees one at once. }
+    (callers may still hold it); only Remove frees one at once.
+    The file carries a library id: a copy whose last read found the file missing, corrupt
+    or without an id saves under a new one. A read that finds an id other than the one
+    this run last saw or created takes the file for another copy's rebuild, not a record
+    of removals, and keeps everything of this run's that the file lacks. }
   TLibrary = class
   private
     FFileName: string;
@@ -43,6 +50,9 @@ type
     FLoadResult: TJsonLoadResult;
     FReading: TBookRecord;
     FRetired: array of TBookRecord;   // dropped because another copy removed them; freed at Destroy
+    FLibraryId: string;   // seen at the last read, or created by this run for its save; '' = none
+    FNewerFormat: Boolean;
+    FSetAsideCount: Integer;
     procedure Retire(AIndex: Integer);
     function GetCount: Integer;
     function Find(const AFingerprint: string): TBookRecord;
@@ -65,10 +75,12 @@ type
     function RestoredPosition(ABook: TBookRecord; ANewLength: Integer): Integer;
     function Recent(AMax: Integer): TBookRecords;
     procedure Remove(ABook: TBookRecord);
+    { Reads the file again as a save does, without writing. }
+    procedure Reload;
     { Reads the file again and writes it merged with this run's changes. No-op when
-      nothing changed, and when the file cannot be read now (it may be intact on disk;
-      Dirty stays True and the next save tries again). Raises when writing fails; Dirty
-      then stays True. }
+      nothing changed, when the file cannot be read now (it may be intact on disk; Dirty
+      stays True and the next save tries again), and once NewerFormat is set (Dirty stays
+      True). Raises when writing fails; Dirty then stays True. }
     procedure Save;
     property Count: Integer read GetCount;
     property Dirty: Boolean read FDirty;
@@ -76,6 +88,11 @@ type
     { The record of the book being read now, set by the session: a read of the file never
       drops it, even when another copy removed it; it is then written back. }
     property Reading: TBookRecord read FReading write FReading;
+    { A read saw a "version" above LibraryFormat (a newer build wrote the file): Save
+      writes nothing for the rest of the run. }
+    property NewerFormat: Boolean read FNewerFormat;
+    { Reads after the one at Create that found the file corrupt and set it aside. }
+    property SetAsideCount: Integer read FSetAsideCount;
   end;
 
 implementation
@@ -117,37 +134,24 @@ begin
     Result := Dt + Tm;
 end;
 
-function ReadInt(AObj: TJSONObject; const AKey: string): Integer;
 var
-  Item: TJSONData;
-  V: Int64;
-begin
-  Result := 0;
-  Item := AObj.Find(AKey);
-  if (Item <> nil) and (Item.JSONType = jtNumber) then
-  begin
-    try
-      V := Item.AsInt64;
-    except
-      on Exception do
-        Exit;  // does not fit an integer
-    end;
-    if V < 0 then
-      V := 0
-    else if V > High(Integer) then
-      V := High(Integer);
-    Result := Integer(V);
-  end;
-end;
+  GRandomized: Boolean = False;
 
-function ReadStr(AObj: TJSONObject; const AKey, ADefault: string): string;
+{ 32 lower-case hex digits. }
+function NewLibraryId: string;
+const
+  Digits = '0123456789abcdef';
 var
-  Item: TJSONData;
+  I: Integer;
 begin
-  Result := ADefault;
-  Item := AObj.Find(AKey);
-  if (Item <> nil) and (Item.JSONType = jtString) then
-    Result := Item.AsString;
+  if not GRandomized then
+  begin
+    Randomize;
+    GRandomized := True;
+  end;
+  Result := StringOfChar('0', 32);
+  for I := 1 to Length(Result) do
+    Result[I] := Digits[Random(16) + 1];
 end;
 
 function TitleOf(const APath: string): string;
@@ -179,6 +183,7 @@ begin
   inherited Create;
   FFileName := AFileName;
   FLoadResult := ReadFile;
+  FSetAsideCount := 0;   // a corrupt file at Create is LoadResult's to report
 end;
 
 destructor TLibrary.Destroy;
@@ -218,14 +223,16 @@ begin
   Result := nil;
 end;
 
+{ Of the records with APath, the one read last (the first of equals); nil when none. }
 function TLibrary.FindPath(const APath: string): TBookRecord;
 var
   I: Integer;
 begin
-  for I := 0 to High(FBooks) do
-    if SameFileName(FBooks[I].Path, APath) then
-      Exit(FBooks[I]);
   Result := nil;
+  for I := 0 to High(FBooks) do
+    if SameFileName(FBooks[I].Path, APath) and
+      ((Result = nil) or (FBooks[I].LastRead > Result.LastRead)) then
+      Result := FBooks[I];
 end;
 
 function TLibrary.IsRemoved(const AFingerprint: string): Boolean;
@@ -267,9 +274,9 @@ end;
 { Reads the file and merges it into memory: a record this run has not changed takes the
   file's values, a record only the file has is added (unless this run removed it), and a
   record this run has not changed that the file no longer has (another copy removed it)
-  is dropped, unless it is the book being read: that one is marked changed, so the next
-  save writes it back. The first of two records with the same fingerprint wins. Memory
-  is left alone unless the result is jlOk. }
+  is dropped, unless it is the book being read or the file is a rebuild: such a record
+  is marked changed, so the next save writes it back. The first of two records with the
+  same fingerprint wins. Memory is left alone unless the result is jlOk. }
 function TLibrary.ReadFile: TJsonLoadResult;
 var
   Root, Item: TJSONObject;
@@ -277,12 +284,23 @@ var
   Data: TJSONData;
   Rec: TBookRecord;
   I, N: Integer;
-  Fp: string;
+  Fp, FileId: string;
+  Rebuilt: Boolean;
 begin
   Result := LoadJsonObject(FFileName, Root);
+  if Result = jlCorrupt then
+    Inc(FSetAsideCount);
+  if Result in [jlMissing, jlCorrupt] then
+    FLibraryId := '';   // no id seen: the next save starts a new library
   if Root = nil then
     Exit;
   try
+    if JsonInt(Root, 'version', 1, 0, High(Integer)) > LibraryFormat then
+      FNewerFormat := True;
+    // an id of '' (an older build wrote the file) is never a rebuild
+    FileId := JsonStr(Root, 'libraryId', '');
+    Rebuilt := (FileId <> '') and (FLibraryId <> '') and (FileId <> FLibraryId);
+    FLibraryId := FileId;
     for I := 0 to High(FBooks) do
       FBooks[I].OnDisk := False;
     Data := Root.Find('books');
@@ -298,7 +316,7 @@ begin
       if not (Books[I] is TJSONObject) then
         Continue;
       Item := TJSONObject(Books[I]);
-      Fp := ReadStr(Item, 'fingerprint', '');
+      Fp := JsonStr(Item, 'fingerprint', '');
       if (Fp = '') or IsRemoved(Fp) then
         Continue;
       Rec := Find(Fp);
@@ -313,25 +331,31 @@ begin
       Rec.OnDisk := True;
       if Rec.Touched then
         Continue;
-      Rec.Path := ReadStr(Item, 'path', '');
-      Rec.Title := ReadStr(Item, 'title', '');
-      Rec.Position := ReadInt(Item, 'position');
-      Rec.TextLength := ReadInt(Item, 'textLength');
-      Rec.Encoding := ReadStr(Item, 'encoding', 'auto');
-      Rec.LastRead := ParseStamp(ReadStr(Item, 'lastRead', ''));
+      Rec.Path := JsonStr(Item, 'path', '');
+      Rec.Title := JsonStr(Item, 'title', '');
+      Rec.Position := JsonInt(Item, 'position', 0, 0, High(Integer));
+      Rec.TextLength := JsonInt(Item, 'textLength', 0, 0, High(Integer));
+      Rec.Encoding := JsonStr(Item, 'encoding', 'auto');
+      Rec.LastRead := ParseStamp(JsonStr(Item, 'lastRead', ''));
     end;
   finally
     Root.Free;
   end;
   for I := High(FBooks) downto 0 do
     if not FBooks[I].OnDisk and not FBooks[I].Touched then
-      if FBooks[I] = FReading then
+      if Rebuilt or (FBooks[I] = FReading) then
       begin
-        FReading.Touched := True;   // open in this copy: kept and written back
+        // not removed elsewhere (a rebuild), or open in this copy: kept and written back
+        FBooks[I].Touched := True;
         FDirty := True;
       end
       else
         Retire(I);
+end;
+
+procedure TLibrary.Reload;
+begin
+  ReadFile;
 end;
 
 class function TLibrary.FingerprintOf(const APath: string): string;
@@ -507,9 +531,14 @@ begin
   FileState := ReadFile;
   if FileState = jlUnreadable then
     Exit;   // never write over what cannot be read; a later save tries again
+  if FNewerFormat then
+    Exit;   // never write over what a newer build wrote: this one would drop what it adds
+  if FLibraryId = '' then
+    FLibraryId := NewLibraryId;
   Root := TJSONObject.Create;
   try
-    Root.Add('version', 1);
+    Root.Add('version', LibraryFormat);
+    Root.Add('libraryId', FLibraryId);
     Books := TJSONArray.Create;
     Root.Add('books', Books);
     for I := 0 to High(FBooks) do

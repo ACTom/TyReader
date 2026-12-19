@@ -7,7 +7,7 @@ interface
 uses
   Classes, SysUtils, fpcunit, testregistry,
   tyControls.Controller,
-  tyreader.paths, tyreader.mainform;
+  tyreader.paths, tyreader.mainform, test.support;
 
 type
   TSmokeTest = class(TTestCase)
@@ -17,6 +17,7 @@ type
     procedure SetUp; override;
     procedure TearDown; override;
   published
+    procedure DataDirIsTheRunsTempDir;
     procedure MainFormStreams;
   end;
 
@@ -27,7 +28,8 @@ begin
   FDir := IncludeTrailingPathDelimiter(GetTempDir(False)) +
     Format('tyreader-smoke-%d-%d', [GetProcessID, GetTickCount64]);
   ForceDirectories(FDir);
-  OverrideDataDir(FDir);
+  if TestName <> 'DataDirIsTheRunsTempDir' then   // that one checks what the runner set
+    OverrideDataDir(FDir);
 end;
 
 procedure TSmokeTest.TearDown;
@@ -35,7 +37,7 @@ var
   Info: TSearchRec;
   Dir: string;
 begin
-  OverrideDataDir('');
+  OverrideDataDir(TestDataRoot);
   TyDefaultController.Mode := 'light';   // the form drives the global controller
   Dir := IncludeTrailingPathDelimiter(FDir);
   if FindFirst(Dir + '*', faAnyFile and not faDirectory, Info) = 0 then
@@ -47,6 +49,13 @@ begin
     FindClose(Info);
   end;
   RemoveDir(FDir);
+end;
+
+{ The runner points the data directory at the run's temporary directory before any test
+  runs; a test that points it elsewhere puts it back. }
+procedure TSmokeTest.DataDirIsTheRunsTempDir;
+begin
+  AssertEquals(TestDataRoot, DataDir);
 end;
 
 procedure TSmokeTest.MainFormStreams;

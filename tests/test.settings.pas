@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry,
-  tyreader.paths, tyreader.jsonfile, tyreader.settings;
+  tyreader.paths, tyreader.jsonfile, tyreader.settings, test.support;
 
 type
   TSettingsTest = class(TTestCase)
@@ -83,7 +83,7 @@ end;
 
 procedure TSettingsTest.TearDown;
 begin
-  OverrideDataDir('');
+  OverrideDataDir(TestDataRoot);
   RemoveTree(FDir);
 end;
 
@@ -230,25 +230,32 @@ end;
 procedure TSettingsTest.DataDirOverride;
 begin
   OverrideDataDir(ExcludeTrailingPathDelimiter(FDir));
-  AssertEquals(FDir + 'settings.json', SettingsFileName);
-  AssertEquals(FDir + 'library.json', LibraryFileName);
-  OverrideDataDir('');
+  try
+    AssertEquals(FDir + 'settings.json', SettingsFileName);
+    AssertEquals(FDir + 'library.json', LibraryFileName);
+  finally
+    OverrideDataDir(TestDataRoot);
+  end;
 end;
 
-{ Checked without creating the real per-user directory. }
+{ Checked without creating the real per-user directory: only ResolveDataDir runs while the
+  override is empty, never DataDir. }
 procedure TSettingsTest.UserDataDirIsNamedTyReader;
 var
   Dir: string;
 begin
   OverrideDataDir('');
-  AssertFalse('no portable folder next to the test program',
-    DirectoryExists(ExtractFilePath(ParamStr(0)) + 'data'));
-  Dir := ResolveDataDir;
-  AssertEquals('named after the program, not its file (' + Dir + ')',
-    PathDelim + 'TyReader' + PathDelim, Copy(Dir, Length(Dir) - 9, 10));
-  OverrideDataDir(ExcludeTrailingPathDelimiter(FDir));
-  AssertEquals('the override wins', FDir, ResolveDataDir);
-  OverrideDataDir('');
+  try
+    AssertFalse('no portable folder next to the test program',
+      DirectoryExists(ExtractFilePath(ParamStr(0)) + 'data'));
+    Dir := ResolveDataDir;
+    AssertEquals('named after the program, not its file (' + Dir + ')',
+      PathDelim + 'TyReader' + PathDelim, Copy(Dir, Length(Dir) - 9, 10));
+    OverrideDataDir(ExcludeTrailingPathDelimiter(FDir));
+    AssertEquals('the override wins', FDir, ResolveDataDir);
+  finally
+    OverrideDataDir(TestDataRoot);
+  end;
 end;
 
 procedure TSettingsTest.FileIsIndentedRawUtf8;
