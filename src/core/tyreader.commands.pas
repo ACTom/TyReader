@@ -1,0 +1,282 @@
+unit tyreader.commands;
+
+{$mode objfpc}{$H+}
+
+{ The command table: JSON keys, default shortcuts, and a locale-independent text form of
+  shortcuts. No LCL here: the modifier bits and virtual-key numbers below are the values LCL
+  uses, so a TShortCut from LCL and a Word from this unit are the same number. }
+
+interface
+
+const
+  scMeta = $1000;
+  scShift = $2000;
+  scCtrl = $4000;
+  scAlt = $8000;
+
+  VK_BACK = 8;
+  VK_TAB = 9;
+  VK_RETURN = 13;
+  VK_ESCAPE = 27;
+  VK_SPACE = 32;
+  VK_PRIOR = 33;   // Page Up
+  VK_NEXT = 34;    // Page Down
+  VK_END = 35;
+  VK_HOME = 36;
+  VK_LEFT = 37;
+  VK_UP = 38;
+  VK_RIGHT = 39;
+  VK_DOWN = 40;
+  VK_INSERT = 45;
+  VK_DELETE = 46;
+  VK_0 = $30;
+  VK_A = $41;
+  VK_F1 = 112;
+
+type
+  TCommand = (cmOpen, cmCloseBook, cmToggleSidebar, cmToggleMode, cmSettings, cmAddBookmark,
+    cmJump, cmFind, cmFindNext, cmFindPrev, cmTocRules, cmFullScreen, cmAutoTurn, cmSaveAs,
+    cmExit, cmCopyPage, cmNextLine, cmPrevLine, cmNextPage, cmPrevPage, cmNextParagraph,
+    cmGotoStart, cmGotoEnd);
+  TShortcuts = array of Word;           // TShortCut values
+
+const
+  ReadingCommands = [cmCopyPage .. cmGotoEnd];   // act only while the page has the focus
+
+{ JSON key: 'open', 'closeBook', 'nextPage', ... }
+function CommandKey(ACommand: TCommand): string;
+function CommandFromKey(const AKey: string; out ACommand: TCommand): Boolean;
+function DefaultShortcuts(ACommand: TCommand): TShortcuts;
+{ 'Ctrl+Shift+F3', 'PgDn', 'Space', 'Right', 'Alt+Enter', 'F11'; '' for a key without a name }
+function ShortcutToText(AShortcut: Word): string;
+{ The form ShortcutToText writes, case-insensitive, modifiers in any order; nothing else. }
+function TextToShortcut(const AText: string; out AShortcut: Word): Boolean;
+function FindShortcutOwner(const AMap: array of TShortcuts; AShortcut: Word;
+  out ACommand: TCommand): Boolean;
+
+implementation
+
+uses
+  SysUtils;
+
+const
+  CommandKeys: array[TCommand] of string = (
+    'open', 'closeBook', 'toggleSidebar', 'toggleMode', 'settings', 'addBookmark',
+    'jump', 'find', 'findNext', 'findPrev', 'tocRules', 'fullScreen', 'autoTurn', 'saveAs',
+    'exit', 'copyPage', 'nextLine', 'prevLine', 'nextPage', 'prevPage', 'nextParagraph',
+    'gotoStart', 'gotoEnd');
+
+type
+  TKeyName = record
+    Key: Word;
+    Name: string;
+  end;
+
+const
+  NamedKeys: array[0..14] of TKeyName = (
+    (Key: VK_BACK; Name: 'Backspace'), (Key: VK_TAB; Name: 'Tab'),
+    (Key: VK_RETURN; Name: 'Enter'), (Key: VK_ESCAPE; Name: 'Esc'),
+    (Key: VK_SPACE; Name: 'Space'), (Key: VK_PRIOR; Name: 'PgUp'),
+    (Key: VK_NEXT; Name: 'PgDn'), (Key: VK_END; Name: 'End'),
+    (Key: VK_HOME; Name: 'Home'), (Key: VK_LEFT; Name: 'Left'),
+    (Key: VK_UP; Name: 'Up'), (Key: VK_RIGHT; Name: 'Right'),
+    (Key: VK_DOWN; Name: 'Down'), (Key: VK_INSERT; Name: 'Ins'),
+    (Key: VK_DELETE; Name: 'Del'));
+
+function CommandKey(ACommand: TCommand): string;
+begin
+  Result := CommandKeys[ACommand];
+end;
+
+function CommandFromKey(const AKey: string; out ACommand: TCommand): Boolean;
+var
+  C: TCommand;
+begin
+  Result := False;
+  ACommand := Low(TCommand);
+  for C := Low(TCommand) to High(TCommand) do
+    if CommandKeys[C] = AKey then
+    begin
+      ACommand := C;
+      Exit(True);
+    end;
+end;
+
+function Shortcuts1(A: Word): TShortcuts;
+begin
+  SetLength(Result, 1);
+  Result[0] := A;
+end;
+
+function Shortcuts2(A, B: Word): TShortcuts;
+begin
+  SetLength(Result, 2);
+  Result[0] := A;
+  Result[1] := B;
+end;
+
+function DefaultShortcuts(ACommand: TCommand): TShortcuts;
+begin
+  Result := nil;
+  case ACommand of
+    cmOpen: Result := Shortcuts1(scCtrl or (VK_A + 14));           // O
+    cmCloseBook: Result := Shortcuts1(scCtrl or (VK_A + 22));      // W
+    cmToggleSidebar: Result := Shortcuts1(scCtrl or (VK_A + 19));  // T
+    cmAddBookmark: Result := Shortcuts1(scCtrl or (VK_A + 1));     // B
+    cmJump: Result := Shortcuts1(scCtrl or (VK_A + 6));            // G
+    cmFind: Result := Shortcuts1(scCtrl or (VK_A + 5));            // F
+    cmFindNext: Result := Shortcuts1(VK_F1 + 2);
+    cmFindPrev: Result := Shortcuts1(scShift or (VK_F1 + 2));
+    cmFullScreen: Result := Shortcuts2(VK_F1 + 10, scAlt or VK_RETURN);
+    cmAutoTurn: Result := Shortcuts1(VK_F1 + 4);
+    cmSaveAs: Result := Shortcuts1(scCtrl or (VK_A + 18));         // S
+    cmCopyPage: Result := Shortcuts1(scCtrl or (VK_A + 2));        // C
+    cmNextLine: Result := Shortcuts1(VK_DOWN);
+    cmPrevLine: Result := Shortcuts1(VK_UP);
+    cmNextPage:
+      begin
+        SetLength(Result, 3);
+        Result[0] := VK_NEXT;
+        Result[1] := VK_RIGHT;
+        Result[2] := VK_SPACE;
+      end;
+    cmPrevPage: Result := Shortcuts2(VK_PRIOR, VK_LEFT);
+    cmNextParagraph: Result := Shortcuts1(scCtrl or VK_DOWN);
+    cmGotoStart: Result := Shortcuts1(scCtrl or VK_HOME);
+    cmGotoEnd: Result := Shortcuts1(scCtrl or VK_END);
+  else
+    SetLength(Result, 0);   // toggleMode, settings, tocRules, exit: none by default
+  end;
+end;
+
+function KeyName(AKey: Word): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := Low(NamedKeys) to High(NamedKeys) do
+    if NamedKeys[I].Key = AKey then
+      Exit(NamedKeys[I].Name);
+  if (AKey >= VK_A) and (AKey <= VK_A + 25) then
+    Result := Chr(Ord('A') + AKey - VK_A)
+  else if (AKey >= VK_0) and (AKey <= VK_0 + 9) then
+    Result := Chr(Ord('0') + AKey - VK_0)
+  else if (AKey >= VK_F1) and (AKey <= VK_F1 + 23) then
+    Result := 'F' + IntToStr(AKey - VK_F1 + 1);
+end;
+
+function KeyFromName(const AName: string; out AKey: Word): Boolean;
+var
+  I, N: Integer;
+  U: string;
+begin
+  Result := False;
+  AKey := 0;
+  U := UpperCase(AName);
+  if U = '' then
+    Exit;
+  for I := Low(NamedKeys) to High(NamedKeys) do
+    if UpperCase(NamedKeys[I].Name) = U then
+    begin
+      AKey := NamedKeys[I].Key;
+      Exit(True);
+    end;
+  if Length(U) = 1 then
+  begin
+    if U[1] in ['A'..'Z'] then
+    begin
+      AKey := VK_A + Ord(U[1]) - Ord('A');
+      Exit(True);
+    end;
+    if U[1] in ['0'..'9'] then
+    begin
+      AKey := VK_0 + Ord(U[1]) - Ord('0');
+      Exit(True);
+    end;
+  end;
+  if (U[1] = 'F') and (Length(U) in [2, 3]) then
+  begin
+    for I := 2 to Length(U) do
+      if not (U[I] in ['0'..'9']) then
+        Exit;
+    N := StrToInt(Copy(U, 2, 2));
+    if (N >= 1) and (N <= 24) and (U[2] <> '0') then
+    begin
+      AKey := VK_F1 + N - 1;
+      Result := True;
+    end;
+  end;
+end;
+
+function ShortcutToText(AShortcut: Word): string;
+var
+  K: string;
+begin
+  K := KeyName(AShortcut and $0FFF);
+  if K = '' then
+    Exit('');
+  Result := '';
+  if AShortcut and scCtrl <> 0 then Result := Result + 'Ctrl+';
+  if AShortcut and scAlt <> 0 then Result := Result + 'Alt+';
+  if AShortcut and scShift <> 0 then Result := Result + 'Shift+';
+  if AShortcut and scMeta <> 0 then Result := Result + 'Meta+';
+  Result := Result + K;
+end;
+
+function TextToShortcut(const AText: string; out AShortcut: Word): Boolean;
+var
+  Parts: array of string;
+  I, Start: Integer;
+  Mods, Bit: Word;
+  Key: Word;
+  U: string;
+begin
+  Result := False;
+  AShortcut := 0;
+  if AText = '' then
+    Exit;
+  Parts := nil;
+  Start := 1;
+  for I := 1 to Length(AText) + 1 do
+    if (I > Length(AText)) or (AText[I] = '+') then
+    begin
+      SetLength(Parts, Length(Parts) + 1);
+      Parts[High(Parts)] := Copy(AText, Start, I - Start);
+      Start := I + 1;
+    end;
+  Mods := 0;
+  for I := 0 to High(Parts) - 1 do
+  begin
+    U := UpperCase(Parts[I]);
+    if U = 'CTRL' then Bit := scCtrl
+    else if U = 'ALT' then Bit := scAlt
+    else if U = 'SHIFT' then Bit := scShift
+    else if U = 'META' then Bit := scMeta
+    else Exit;
+    if Mods and Bit <> 0 then
+      Exit;
+    Mods := Mods or Bit;
+  end;
+  if not KeyFromName(Parts[High(Parts)], Key) then
+    Exit;
+  AShortcut := Mods or Key;
+  Result := True;
+end;
+
+function FindShortcutOwner(const AMap: array of TShortcuts; AShortcut: Word;
+  out ACommand: TCommand): Boolean;
+var
+  I, J: Integer;
+begin
+  Result := False;
+  ACommand := Low(TCommand);
+  for I := Low(AMap) to High(AMap) do
+    for J := 0 to High(AMap[I]) do
+      if AMap[I][J] = AShortcut then
+      begin
+        ACommand := TCommand(I - Low(AMap));
+        Exit(True);
+      end;
+end;
+
+end.

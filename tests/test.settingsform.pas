@@ -68,7 +68,7 @@ procedure TSettingsFormTest.ShowsWhatItWasGiven;
 var
   S: TReaderSettings;
 begin
-  S := DefaultSettings;  S.FontSize := 20;  S.ThemeMode := 'dark';  S.ShowScrollBar := False;
+  S := DefaultSettings;  S.FontSize := 20;  S.ThemeMode := 'dark';  S.ScrollBarMode := 'hidden';
   F.LoadFrom(S);
   AssertEquals(20, F.FontSizeEdit.Value);
   AssertEquals(1, F.ModeCombo.ItemIndex);
@@ -131,7 +131,7 @@ begin
   AssertEquals(41, FLast.MarginRight);
   AssertEquals(42, FLast.MarginTop);
   AssertEquals(43, FLast.MarginBottom);
-  AssertFalse(FLast.ShowScrollBar);
+  AssertEquals('hidden', FLast.ScrollBarMode);
   AssertEquals(TyBuiltinThemeNames[2], FLast.ThemeName);
   AssertEquals('dark', FLast.ThemeMode);
   AssertEquals(7, FLast.WheelLines);

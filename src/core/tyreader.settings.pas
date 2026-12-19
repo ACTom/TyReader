@@ -5,7 +5,7 @@ unit tyreader.settings;
 interface
 
 uses
-  tyreader.jsonfile;
+  tyreader.jsonfile, tyreader.commands;
 
 const
   SidebarMinWidth = 180;   // logical px
@@ -25,7 +25,17 @@ type
     MarginLeft, MarginRight: Integer;   // logical px, 0..300
     MarginTop, MarginBottom: Integer;   // logical px, 0..300
     WheelLines: Integer;      // 1..10
-    ShowScrollBar: Boolean;
+    ScrollBarMode: string;    // 'hidden' | 'auto' | 'always'
+    ReadingScheme: string;    // 'theme' | 'paper' | 'green' | 'night' | 'custom'
+    SchemeBackColor, SchemeTextColor: string;   // '#RRGGBB', upper case; the 'custom' pair
+    BackgroundImage: string;  // absolute path or ''
+    BackgroundMode: string;   // 'center' | 'stretch' | 'tile'
+    ClickToTurn: Boolean;
+    AutoTurnMode: string;     // 'line' | 'page' | 'scroll'
+    AutoLineSeconds: Integer; // 1..60
+    AutoPageSeconds: Integer; // 5..600
+    AutoScrollSpeed: Integer; // logical px per second, 1..60
+    Shortcuts: array[TCommand] of TShortcuts;
     RestoreLastBook: Boolean;
     WindowLeft, WindowTop, WindowWidth, WindowHeight: Integer;  // 0 = let the form decide
     WindowMaximized: Boolean;
@@ -36,6 +46,8 @@ type
   end;
 
 function DefaultSettings: TReaderSettings;
+{ The colours ($AARRGGBB) of a preset scheme; False for 'theme', 'custom' and anything else. }
+function SchemeColors(const AScheme: string; out ABack, AText: Cardinal): Boolean;
 { ASettings is always complete and in range, whatever the result. }
 function LoadSettings(const AFileName: string; out ASettings: TReaderSettings): TJsonLoadResult;
 procedure SaveSettings(const AFileName: string; const ASettings: TReaderSettings);
@@ -43,9 +55,103 @@ procedure SaveSettings(const AFileName: string; const ASettings: TReaderSettings
 implementation
 
 uses
-  fpjson;
+  SysUtils, fpjson;
+
+function SchemeColors(const AScheme: string; out ABack, AText: Cardinal): Boolean;
+begin
+  Result := True;
+  if AScheme = 'paper' then
+  begin
+    ABack := $FFF4ECD8;  AText := $FF3A3226;
+  end
+  else if AScheme = 'green' then
+  begin
+    ABack := $FFCCE8CF;  AText := $FF1F3A24;
+  end
+  else if AScheme = 'night' then
+  begin
+    ABack := $FF1B1D22;  AText := $FF9DA3AE;
+  end
+  else
+  begin
+    ABack := 0;  AText := 0;
+    Result := False;
+  end;
+end;
+
+function OneOf(const AValue: string; const AAllowed: array of string; const ADefault: string): string;
+var
+  I: Integer;
+begin
+  for I := Low(AAllowed) to High(AAllowed) do
+    if AValue = AAllowed[I] then
+      Exit(AValue);
+  Result := ADefault;
+end;
+
+function ValidColor(const AValue, ADefault: string): string;
+var
+  I: Integer;
+begin
+  Result := UpperCase(AValue);
+  if (Length(Result) <> 7) or (Result[1] <> '#') then
+    Exit(ADefault);
+  for I := 2 to 7 do
+    if not (Result[I] in ['0'..'9', 'A'..'F']) then
+      Exit(ADefault);
+end;
+
+function SameShortcuts(const A, B: TShortcuts): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  if Result then
+    for I := 0 to High(A) do
+      if A[I] <> B[I] then
+        Exit(False);
+end;
+
+procedure LoadShortcuts(AObj: TJSONObject; var ASettings: TReaderSettings);
+var
+  Sc: TJSONObject;
+  I, J, N: Integer;
+  C: TCommand;
+  Arr: TJSONArray;
+  Item: TJSONData;
+  V: Word;
+begin
+  if AObj.Find('shortcuts', jtObject) = nil then
+    Exit;
+  Sc := AObj.Objects['shortcuts'];
+  for I := 0 to Sc.Count - 1 do
+  begin
+    if not CommandFromKey(Sc.Names[I], C) then
+      Continue;
+    if Sc.Items[I].JSONType <> jtArray then
+      Continue;
+    Arr := TJSONArray(Sc.Items[I]);
+    N := 0;
+    SetLength(ASettings.Shortcuts[C], 0);
+    for J := 0 to Arr.Count - 1 do
+    begin
+      Item := Arr.Items[J];
+      if (Item.JSONType = jtString) and TextToShortcut(Item.AsString, V) then
+      begin
+        SetLength(ASettings.Shortcuts[C], N + 1);
+        ASettings.Shortcuts[C][N] := V;
+        Inc(N);
+      end;
+    end;
+    // a list with nothing readable in it is no list at all: keep the default
+    if (N = 0) and (Arr.Count > 0) then
+      ASettings.Shortcuts[C] := DefaultShortcuts(C);
+  end;
+end;
 
 function DefaultSettings: TReaderSettings;
+var
+  C: TCommand;
 begin
   Result.ThemeName := 'default';
   Result.ThemeMode := 'light';
@@ -60,7 +166,19 @@ begin
   Result.MarginTop := 24;
   Result.MarginBottom := 24;
   Result.WheelLines := 3;
-  Result.ShowScrollBar := True;
+  Result.ScrollBarMode := 'auto';
+  Result.ReadingScheme := 'theme';
+  Result.SchemeBackColor := '#F4ECD8';
+  Result.SchemeTextColor := '#3A3226';
+  Result.BackgroundImage := '';
+  Result.BackgroundMode := 'stretch';
+  Result.ClickToTurn := True;
+  Result.AutoTurnMode := 'scroll';
+  Result.AutoLineSeconds := 4;
+  Result.AutoPageSeconds := 40;
+  Result.AutoScrollSpeed := 10;
+  for C := Low(TCommand) to High(TCommand) do
+    Result.Shortcuts[C] := DefaultShortcuts(C);
   Result.RestoreLastBook := True;
   Result.WindowLeft := 0;
   Result.WindowTop := 0;
@@ -76,6 +194,7 @@ function LoadSettings(const AFileName: string; out ASettings: TReaderSettings): 
 var
   O: TJSONObject;
   D: TReaderSettings;
+  Old: string;
 begin
   D := DefaultSettings;
   ASettings := D;
@@ -99,7 +218,29 @@ begin
     ASettings.MarginTop := JsonInt(O, 'marginTop', D.MarginTop, 0, 300);
     ASettings.MarginBottom := JsonInt(O, 'marginBottom', D.MarginBottom, 0, 300);
     ASettings.WheelLines := JsonInt(O, 'wheelLines', D.WheelLines, 1, 10);
-    ASettings.ShowScrollBar := JsonBool(O, 'showScrollBar', D.ShowScrollBar);
+    // settings files of phase 1 and 2 only have showScrollBar
+    if JsonBool(O, 'showScrollBar', True) then
+      Old := 'auto'
+    else
+      Old := 'hidden';
+    ASettings.ScrollBarMode := OneOf(JsonStr(O, 'scrollBarMode', Old),
+      ['hidden', 'auto', 'always'], Old);
+    ASettings.ReadingScheme := OneOf(JsonStr(O, 'readingScheme', D.ReadingScheme),
+      ['theme', 'paper', 'green', 'night', 'custom'], D.ReadingScheme);
+    ASettings.SchemeBackColor := ValidColor(JsonStr(O, 'schemeBackColor', D.SchemeBackColor),
+      D.SchemeBackColor);
+    ASettings.SchemeTextColor := ValidColor(JsonStr(O, 'schemeTextColor', D.SchemeTextColor),
+      D.SchemeTextColor);
+    ASettings.BackgroundImage := JsonStr(O, 'backgroundImage', D.BackgroundImage);
+    ASettings.BackgroundMode := OneOf(JsonStr(O, 'backgroundMode', D.BackgroundMode),
+      ['center', 'stretch', 'tile'], D.BackgroundMode);
+    ASettings.ClickToTurn := JsonBool(O, 'clickToTurn', D.ClickToTurn);
+    ASettings.AutoTurnMode := OneOf(JsonStr(O, 'autoTurnMode', D.AutoTurnMode),
+      ['line', 'page', 'scroll'], D.AutoTurnMode);
+    ASettings.AutoLineSeconds := JsonInt(O, 'autoLineSeconds', D.AutoLineSeconds, 1, 60);
+    ASettings.AutoPageSeconds := JsonInt(O, 'autoPageSeconds', D.AutoPageSeconds, 5, 600);
+    ASettings.AutoScrollSpeed := JsonInt(O, 'autoScrollSpeed', D.AutoScrollSpeed, 1, 60);
+    LoadShortcuts(O, ASettings);
     ASettings.RestoreLastBook := JsonBool(O, 'restoreLastBook', D.RestoreLastBook);
     ASettings.WindowLeft := JsonInt(O, 'windowLeft', D.WindowLeft, -32768, 32767);
     ASettings.WindowTop := JsonInt(O, 'windowTop', D.WindowTop, -32768, 32767);
@@ -120,7 +261,10 @@ end;
 
 procedure SaveSettings(const AFileName: string; const ASettings: TReaderSettings);
 var
-  O: TJSONObject;
+  O, Sc: TJSONObject;
+  Arr: TJSONArray;
+  C: TCommand;
+  I: Integer;
 begin
   O := TJSONObject.Create;
   try
@@ -137,7 +281,17 @@ begin
     O.Add('marginTop', ASettings.MarginTop);
     O.Add('marginBottom', ASettings.MarginBottom);
     O.Add('wheelLines', ASettings.WheelLines);
-    O.Add('showScrollBar', ASettings.ShowScrollBar);
+    O.Add('scrollBarMode', ASettings.ScrollBarMode);
+    O.Add('readingScheme', ASettings.ReadingScheme);
+    O.Add('schemeBackColor', ASettings.SchemeBackColor);
+    O.Add('schemeTextColor', ASettings.SchemeTextColor);
+    O.Add('backgroundImage', ASettings.BackgroundImage);
+    O.Add('backgroundMode', ASettings.BackgroundMode);
+    O.Add('clickToTurn', ASettings.ClickToTurn);
+    O.Add('autoTurnMode', ASettings.AutoTurnMode);
+    O.Add('autoLineSeconds', ASettings.AutoLineSeconds);
+    O.Add('autoPageSeconds', ASettings.AutoPageSeconds);
+    O.Add('autoScrollSpeed', ASettings.AutoScrollSpeed);
     O.Add('restoreLastBook', ASettings.RestoreLastBook);
     O.Add('windowLeft', ASettings.WindowLeft);
     O.Add('windowTop', ASettings.WindowTop);
@@ -147,6 +301,20 @@ begin
     O.Add('sidebarVisible', ASettings.SidebarVisible);
     O.Add('sidebarWidth', ASettings.SidebarWidth);
     O.Add('sidebarTab', ASettings.SidebarTab);
+    Sc := nil;
+    for C := Low(TCommand) to High(TCommand) do
+      if not SameShortcuts(ASettings.Shortcuts[C], DefaultShortcuts(C)) then
+      begin
+        if Sc = nil then
+          Sc := TJSONObject.Create;
+        Arr := TJSONArray.Create;
+        for I := 0 to High(ASettings.Shortcuts[C]) do
+          if ShortcutToText(ASettings.Shortcuts[C][I]) <> '' then
+            Arr.Add(ShortcutToText(ASettings.Shortcuts[C][I]));
+        Sc.Add(CommandKey(C), Arr);
+      end;
+    if Sc <> nil then
+      O.Add('shortcuts', Sc);
     SaveJsonObjectAtomic(AFileName, O);
   finally
     O.Free;

@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry,
-  tyreader.paths, tyreader.jsonfile, tyreader.settings, test.support;
+  tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.commands, test.support;
 
 type
   TSettingsTest = class(TTestCase)
@@ -38,6 +38,11 @@ type
     procedure FileIsIndentedRawUtf8;
     procedure HugeNumberFallsBack;
     procedure SaveKeepsOldFileWhenReplaceFails;
+    procedure NewFieldsRoundTripAndClamp;
+    procedure OldShowScrollBarIsMigrated;
+    procedure OnlyChangedShortcutsAreWritten;
+    procedure UnknownShortcutEntriesAreDropped;
+    procedure SchemeColorsArePinned;
     procedure RecoversFromBakWhenTargetMissing;
     procedure RecoversFromCompleteTmpWhenTargetMissing;
     procedure IgnoresBrokenTmpWhenTargetMissing;
@@ -133,17 +138,17 @@ begin
   AssertEquals(2, S.IndentChars);         AssertEquals(0, S.LetterSpacing);
   AssertEquals(32, S.MarginLeft);         AssertEquals(24, S.MarginTop);
   AssertEquals(3, S.WheelLines);
-  AssertTrue(S.ShowScrollBar);            AssertTrue(S.RestoreLastBook);
+  AssertEquals('auto', S.ScrollBarMode);  AssertTrue(S.RestoreLastBook);
 end;
 
 procedure TSettingsTest.RoundTrip;
 begin
   S := DefaultSettings;  S.FontName := '宋体';  S.FontSize := 18;  S.ThemeMode := 'dark';
-  S.ShowScrollBar := False;  S.WindowWidth := 1200;
+  S.ScrollBarMode := 'hidden';  S.WindowWidth := 1200;
   SaveSettings(FFile, S);
   AssertTrue(LoadSettings(FFile, T) = jlOk);
   AssertEquals('宋体', T.FontName);  AssertEquals(18, T.FontSize);  AssertEquals('dark', T.ThemeMode);
-  AssertFalse(T.ShowScrollBar);      AssertEquals(1200, T.WindowWidth);
+  AssertEquals('hidden', T.ScrollBarMode);  AssertEquals(1200, T.WindowWidth);
   AssertFalse('no temp file left', FileExists(FFile + '.tmp'));
 end;
 
@@ -211,7 +216,7 @@ begin
   WriteFixture('{"fontSize": "big", "showScrollBar": 3}');
   AssertTrue(LoadSettings(FFile, S) = jlOk);
   AssertEquals(14, S.FontSize);
-  AssertTrue(S.ShowScrollBar);
+  AssertEquals('auto', S.ScrollBarMode);
 end;
 
 procedure TSettingsTest.SaveReplacesExistingFile;
@@ -489,6 +494,129 @@ begin
   AssertTrue(TFileLock.Acquire(FDir + 'deep' + PathDelim + 'library.json', 100, Lock));
   Lock.Free;
   AssertTrue(FileExists(FDir + 'deep' + PathDelim + 'library.json.lock'));
+end;
+
+procedure TSettingsTest.NewFieldsRoundTripAndClamp;
+begin
+  S := DefaultSettings;
+  AssertEquals('theme', S.ReadingScheme);
+  AssertEquals('#F4ECD8', S.SchemeBackColor);  AssertEquals('#3A3226', S.SchemeTextColor);
+  AssertEquals('', S.BackgroundImage);         AssertEquals('stretch', S.BackgroundMode);
+  AssertEquals('auto', S.ScrollBarMode);       AssertTrue(S.ClickToTurn);
+  AssertEquals('scroll', S.AutoTurnMode);      AssertEquals(4, S.AutoLineSeconds);
+  AssertEquals(40, S.AutoPageSeconds);         AssertEquals(10, S.AutoScrollSpeed);
+  S.ReadingScheme := 'custom';  S.SchemeBackColor := '#112233';  S.SchemeTextColor := '#AABBCC';
+  S.BackgroundImage := 'C:\pics\bg.png';  S.BackgroundMode := 'tile';
+  S.ScrollBarMode := 'always';  S.ClickToTurn := False;  S.AutoTurnMode := 'page';
+  S.AutoLineSeconds := 7;  S.AutoPageSeconds := 90;  S.AutoScrollSpeed := 25;
+  SaveSettings(FFile, S);
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('custom', T.ReadingScheme);
+  AssertEquals('#112233', T.SchemeBackColor);  AssertEquals('#AABBCC', T.SchemeTextColor);
+  AssertEquals('C:\pics\bg.png', T.BackgroundImage);  AssertEquals('tile', T.BackgroundMode);
+  AssertEquals('always', T.ScrollBarMode);  AssertFalse(T.ClickToTurn);
+  AssertEquals('page', T.AutoTurnMode);
+  AssertEquals(7, T.AutoLineSeconds);  AssertEquals(90, T.AutoPageSeconds);
+  AssertEquals(25, T.AutoScrollSpeed);
+  // colours are kept upper case
+  WriteFixture('{"schemeBackColor": "#abcdef", "schemeTextColor": "#0a0B0c"}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('#ABCDEF', T.SchemeBackColor);  AssertEquals('#0A0B0C', T.SchemeTextColor);
+  // out of range or unknown
+  WriteFixture('{"readingScheme": "neon", "schemeBackColor": "red", "schemeTextColor": "#12345",' +
+    '"backgroundMode": "zoom", "scrollBarMode": "sometimes", "autoTurnMode": "fast",' +
+    '"autoLineSeconds": 0, "autoPageSeconds": 9999, "autoScrollSpeed": 100}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('theme', T.ReadingScheme);
+  AssertEquals('#F4ECD8', T.SchemeBackColor);  AssertEquals('#3A3226', T.SchemeTextColor);
+  AssertEquals('stretch', T.BackgroundMode);   AssertEquals('auto', T.ScrollBarMode);
+  AssertEquals('scroll', T.AutoTurnMode);
+  AssertEquals(1, T.AutoLineSeconds);  AssertEquals(600, T.AutoPageSeconds);
+  AssertEquals(60, T.AutoScrollSpeed);
+  WriteFixture('{"autoLineSeconds": 99, "autoPageSeconds": 1, "autoScrollSpeed": -3}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals(60, T.AutoLineSeconds);  AssertEquals(5, T.AutoPageSeconds);
+  AssertEquals(1, T.AutoScrollSpeed);
+end;
+
+procedure TSettingsTest.OldShowScrollBarIsMigrated;
+begin
+  WriteFixture('{"showScrollBar": false}');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals('hidden', S.ScrollBarMode);
+  WriteFixture('{"showScrollBar": true}');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals('auto', S.ScrollBarMode);
+  WriteFixture('{"showScrollBar": false, "scrollBarMode": "always"}');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals('the new key wins', 'always', S.ScrollBarMode);
+end;
+
+procedure TSettingsTest.OnlyChangedShortcutsAreWritten;
+var
+  Raw: string;
+  L: TStringList;
+begin
+  S := DefaultSettings;
+  SaveSettings(FFile, S);
+  L := TStringList.Create;
+  try
+    L.LoadFromFile(FFile);
+    Raw := L.Text;
+  finally
+    L.Free;
+  end;
+  AssertTrue('no shortcuts when all default', Pos('nextPage', Raw) = 0);
+  SetLength(S.Shortcuts[cmNextPage], 1);
+  S.Shortcuts[cmNextPage][0] := 34;
+  SetLength(S.Shortcuts[cmAutoTurn], 0);
+  SaveSettings(FFile, S);
+  L := TStringList.Create;
+  try
+    L.LoadFromFile(FFile);
+    Raw := L.Text;
+  finally
+    L.Free;
+  end;
+  AssertTrue(Raw, Pos('"nextPage"', Raw) > 0);
+  AssertTrue(Raw, Pos('"autoTurn"', Raw) > 0);
+  AssertTrue(Raw, Pos('"prevPage"', Raw) = 0);
+  AssertTrue(Raw, Pos('"open"', Raw) = 0);
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals(1, Length(T.Shortcuts[cmNextPage]));
+  AssertEquals(34, T.Shortcuts[cmNextPage][0]);
+  AssertEquals('autoTurn stays empty', 0, Length(T.Shortcuts[cmAutoTurn]));
+  AssertEquals(2, Length(T.Shortcuts[cmFullScreen]));
+  AssertEquals(Length(DefaultShortcuts(cmPrevPage)), Length(T.Shortcuts[cmPrevPage]));
+end;
+
+procedure TSettingsTest.UnknownShortcutEntriesAreDropped;
+begin
+  WriteFixture('{"shortcuts": {"foo": ["F1"], "find": ["Ctrl+"], "open": ["Ctrl+Q", "Bad", 5]}}');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals(Length(DefaultShortcuts(cmFind)), Length(S.Shortcuts[cmFind]));
+  AssertEquals(1, Length(S.Shortcuts[cmFind]));
+  AssertEquals('Ctrl+F', ShortcutToText(S.Shortcuts[cmFind][0]));
+  AssertEquals(1, Length(S.Shortcuts[cmOpen]));
+  AssertEquals('Ctrl+Q', ShortcutToText(S.Shortcuts[cmOpen][0]));
+  WriteFixture('{"shortcuts": 5}');
+  AssertTrue(LoadSettings(FFile, S) = jlOk);
+  AssertEquals(1, Length(S.Shortcuts[cmFind]));
+end;
+
+procedure TSettingsTest.SchemeColorsArePinned;
+var
+  B, X: Cardinal;
+begin
+  AssertTrue(SchemeColors('paper', B, X));
+  AssertEquals($FFF4ECD8, B);  AssertEquals($FF3A3226, X);
+  AssertTrue(SchemeColors('green', B, X));
+  AssertEquals($FFCCE8CF, B);  AssertEquals($FF1F3A24, X);
+  AssertTrue(SchemeColors('night', B, X));
+  AssertEquals($FF1B1D22, B);  AssertEquals($FF9DA3AE, X);
+  AssertFalse(SchemeColors('theme', B, X));
+  AssertFalse(SchemeColors('custom', B, X));
+  AssertFalse(SchemeColors('', B, X));
 end;
 
 initialization

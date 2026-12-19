@@ -114,7 +114,7 @@ begin
   Result.MarginRight := AEdited.MarginRight;
   Result.MarginTop := AEdited.MarginTop;
   Result.MarginBottom := AEdited.MarginBottom;
-  Result.ShowScrollBar := AEdited.ShowScrollBar;
+  Result.ScrollBarMode := AEdited.ScrollBarMode;
   Result.ThemeName := AEdited.ThemeName;
   Result.ThemeMode := AEdited.ThemeMode;
   Result.WheelLines := AEdited.WheelLines;
@@ -155,7 +155,7 @@ begin
     MarginRightEdit.Value := ASettings.MarginRight;
     MarginTopEdit.Value := ASettings.MarginTop;
     MarginBottomEdit.Value := ASettings.MarginBottom;
-    ScrollBarCheck.Checked := ASettings.ShowScrollBar;
+    ScrollBarCheck.Checked := ASettings.ScrollBarMode <> 'hidden';
     // an unknown theme selects nothing, and Current hands the stored name back
     ThemeCombo.ItemIndex := ExactIndex(ThemeCombo.Items, ASettings.ThemeName);
     if ASettings.ThemeMode = ModeNames[1] then
@@ -182,7 +182,11 @@ begin
   Result.MarginRight := MarginRightEdit.Value;
   Result.MarginTop := MarginTopEdit.Value;
   Result.MarginBottom := MarginBottomEdit.Value;
-  Result.ShowScrollBar := ScrollBarCheck.Checked;
+  // replaced by a three-way choice later; until then 'always' survives a checked box
+  if not ScrollBarCheck.Checked then
+    Result.ScrollBarMode := 'hidden'
+  else if Result.ScrollBarMode = 'hidden' then
+    Result.ScrollBarMode := 'auto';
   if ThemeCombo.ItemIndex >= 0 then
     Result.ThemeName := ThemeCombo.Items[ThemeCombo.ItemIndex];
   if ModeCombo.ItemIndex in [Low(ModeNames)..High(ModeNames)] then

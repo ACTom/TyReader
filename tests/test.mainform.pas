@@ -410,10 +410,10 @@ begin
   F.OpenBookFile(FBook);
   AssertTrue(F.ReadScroll.Visible);
   S := F.Settings;
-  S.ShowScrollBar := False;
+  S.ScrollBarMode := 'hidden';
   F.ApplySettings(S);
   AssertFalse(F.ReadScroll.Visible);
-  S.ShowScrollBar := True;
+  S.ScrollBarMode := 'auto';
   F.ApplySettings(S);
   AssertTrue(F.ReadScroll.Visible);
   F.CloseBook;

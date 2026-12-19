@@ -552,7 +552,7 @@ begin
   TyDefaultController.ThemeName := FSettings.ThemeName;
   TyDefaultController.Mode := FSettings.ThemeMode;
   FView.ApplySettings(FSettings);
-  ReadScroll.Visible := FSettings.ShowScrollBar and FView.HasDoc;
+  ReadScroll.Visible := (FSettings.ScrollBarMode <> 'hidden') and FView.HasDoc;
   UpdateModeButton;
   SidePanel.Width := Scale96ToFont(FSettings.SidebarWidth);
   SideTabs.TabIndex := FSettings.SidebarTab;
@@ -773,7 +773,7 @@ begin
   RecentTitle.Visible := not AReading;
   RecentList.Visible := not AReading;
   FView.Visible := AReading;
-  ReadScroll.Visible := AReading and FSettings.ShowScrollBar;
+  ReadScroll.Visible := AReading and (FSettings.ScrollBarMode <> 'hidden');
   ProgressTrack.Enabled := AReading;
   actCloseBook.Enabled := AReading;
   actToggleSidebar.Enabled := AReading;
