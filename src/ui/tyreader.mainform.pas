@@ -10,9 +10,12 @@ uses
   tyControls.Form, tyControls.GlyphButtons, tyControls.Icons.Lucide, tyControls.Panel,
   tyControls.TyLabel, tyControls.TrackBar, tyControls.ScrollBar, tyControls.ListBox,
   tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint, tyControls.Alert,
-  tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs,
+  tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
-  tyreader.settingsform;
+  tyreader.search, tyreader.settingsform;
+
+const
+  MaxListedHits = 1000;   // rows of the search results list; the rest are reached with "next"
 
 type
   TMainForm = class(TTyForm)
@@ -20,6 +23,7 @@ type
     SettingsButton: TTyGlyphButton;
     ModeButton: TTyGlyphButton;
     SidebarButton: TTyGlyphButton;
+    FindButton: TTyGlyphButton;
     BookmarkButton: TTyGlyphButton;
     OpenButton: TTyGlyphButton;
     NoticeBar: TTyAlert;
@@ -38,6 +42,13 @@ type
     SideSplitter: TTySplitter;
     ReadScroll: TTyScrollBar;
     ReadColumn: TTyPanel;
+    FindBar: TTyPanel;
+    FindBox: TTySearchBox;
+    RegexButton: TTySpeedButton;
+    FindPrevButton: TTyGlyphButton;
+    FindNextButton: TTyGlyphButton;
+    FindCountLabel: TTyLabel;
+    FindCloseButton: TTyGlyphButton;
     ReadHost: TTyPanel;
     RecentTitle: TTyLabel;
     RecentList: TTyListBox;
@@ -51,6 +62,9 @@ type
     actSettings: TAction;
     actAddBookmark: TAction;
     actJump: TAction;
+    actFind: TAction;
+    actFindNext: TAction;
+    actFindPrev: TAction;
     actExit: TAction;
     ViewMenu: TTyPopupMenu;
     MenuOpen: TMenuItem;
@@ -58,6 +72,9 @@ type
     MenuToggleSidebar: TMenuItem;
     MenuAddBookmark: TMenuItem;
     MenuJump: TMenuItem;
+    MenuFind: TMenuItem;
+    MenuFindNext: TMenuItem;
+    MenuFindPrev: TMenuItem;
     EncodingMenu: TMenuItem;
     EncAuto: TMenuItem;
     EncUTF8: TMenuItem;
@@ -114,6 +131,15 @@ type
     procedure MenuBookmarkRenameClick(Sender: TObject);
     procedure MenuBookmarkDeleteClick(Sender: TObject);
     procedure NoticeBarClose(Sender: TObject; var AllowClose: Boolean);
+    procedure actFindExecute(Sender: TObject);
+    procedure actFindNextExecute(Sender: TObject);
+    procedure actFindPrevExecute(Sender: TObject);
+    procedure FindBoxInvokeSearch(Sender: TObject);
+    procedure FindBoxKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure FindCloseButtonClick(Sender: TObject);
+    procedure SearchListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure SearchListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+      X, Y: Integer);
   private
     FSettings: TReaderSettings;
     FLibrary: TLibrary;
@@ -128,6 +154,12 @@ type
     FSetAsideSeen: Integer;       // the library's SetAsideCount already reported
     FMarks: TBookmarks;           // the bookmarks behind BookmarkList's rows, in position order
     FDismissed: string;           // the notice the user closed; not shown again until a save works
+    FHits: TSearchHits;           // the last search's hits in the open document, in order
+    FHitsTruncated: Boolean;      // the search stopped at MaxSearchHits
+    FCurrentHit: Integer;         // the hit gone to last; -1 none
+    FSearched: Boolean;           // FSearchedQuery / FSearchedRegex were searched for in this document
+    FSearchedQuery: string;
+    FSearchedRegex: Boolean;
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -149,6 +181,13 @@ type
     function SaveNow: Boolean;
     procedure RenameBookmarkQuery(AIndex: Integer);
     procedure GoToChapter(AIndex: Integer);
+    procedure ClearSearch;
+    procedure FillSearchList;
+    procedure ShowCurrentHit;
+    procedure GoToHit(AIndex: Integer; AWrapped: Boolean);
+    procedure GoToSearchRow(ARow: Integer);
+    procedure ShowFindBar;
+    function SearchChanged: Boolean;
     procedure UpdateReadTime;
     procedure ShowReadingPage(AReading: Boolean);
     procedure RefreshRecentList;
@@ -188,6 +227,20 @@ type
     procedure GoToBookmarkAt(AIndex: Integer);
     { Percentage ('35%') or character number; False + status text when not understood. }
     function JumpTo(const AInput: string): Boolean;
+    { Searches the open book (AQuery as UTF-8; a regex when ARegex) and goes to the first hit
+      at or after the view's place, wrapping. The hits fill the search tab, which is shown.
+      False, with the results cleared, when no book is open, AQuery is empty or the pattern
+      does not compile (said in the status line). True with no hits says so in the bar. }
+    function RunSearch(const AQuery: string; ARegex: Boolean): Boolean;
+    { The first hit after the view's place / the last one before it, wrapping (said in the
+      status line); nothing without hits. Going to a hit shows the bar. }
+    procedure FindNext;
+    procedure FindPrev;
+    { Hides the bar and the highlight and gives the view the keys; the hits stay until the
+      document changes. }
+    procedure CloseFindBar;
+    property SearchHits: TSearchHits read FHits;
+    property CurrentHit: Integer read FCurrentHit;
     function OpenBookFile(const APath: string): Boolean;   // False + status text on failure; never a dialog
     procedure CloseBook;                                    // back to the recent-books page
     procedure ApplySettings(const ASettings: TReaderSettings);  // to controller, view, scroll bar; saves
@@ -209,7 +262,7 @@ implementation
 
 uses
   tyControls.Controller,
-  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.search, tyreader.strings;
+  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.strings;
 
 {$R *.lfm}
 
@@ -279,6 +332,7 @@ begin
   FLibrary := TLibrary.Create(LibraryFileName);
   FSession := TReaderSession.Create(FLibrary);
   FChapter := -1;
+  FCurrentHit := -1;
 
   FView := TTyReaderView.Create(Self);
   FView.Visible := False;
@@ -298,6 +352,12 @@ begin
   actSettings.Hint := rsHintSettings;
   actToggleSidebar.Hint := rsHintSidebar;
   actAddBookmark.Hint := rsHintAddBookmark;
+  actFind.Hint := rsHintFind;
+  actFindNext.Hint := rsHintFindNext;
+  actFindPrev.Hint := rsHintFindPrev;
+  FindBox.TextHint := rsFindBoxHint;
+  RegexButton.Hint := rsHintRegex;
+  FindCloseButton.Hint := rsHintCloseFind;
   NoticeBar.OnClose := @NoticeBarClose;
 
   RestoreWindowPlacement;
@@ -385,6 +445,7 @@ begin
   if Result then
   begin
     FView.SetDoc(FSession.Doc, FSession.StartPos);
+    ClearSearch;
     FillTocList;
     FillBookmarkList;
     ShowReadingPage(True);
@@ -396,13 +457,15 @@ begin
   end
   else if FSession.IsOpen then
   begin
-    // the book being read is still open: back on screen where it was
+    // the book being read is still open: back on screen where it was, its hits still good
     FView.SetDoc(FSession.Doc, Place);
+    ShowCurrentHit;
     ShowReadingPage(True);
     ShowStatus(Error);
   end
   else
   begin
+    ClearSearch;
     ShowReadingPage(False);
     Caption := rsAppTitle;
     ShowStatus(Error);
@@ -422,6 +485,7 @@ begin
       Failure := Format(rsSaveFailed, [E.Message]);
   end;
   ReportLibraryState;
+  ClearSearch;
   FillTocList;
   FillBookmarkList;
   Caption := rsAppTitle;
@@ -481,10 +545,16 @@ begin
   SyncProgress;
 end;
 
-{ A key or the wheel in the view is reading, even where it does not move the page. }
+{ A key or the wheel in the view is reading, even where it does not move the page. Esc closes
+  the find bar while it shows. }
 procedure TMainForm.ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
   FLastActivity := Now;
+  if (Key = VK_ESCAPE) and (Shift = []) and FindBar.Visible then
+  begin
+    CloseFindBar;
+    Key := 0;
+  end;
 end;
 
 procedure TMainForm.ViewMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
@@ -656,6 +726,11 @@ begin
   actToggleSidebar.Enabled := AReading;
   actAddBookmark.Enabled := AReading;
   actJump.Enabled := AReading;
+  actFind.Enabled := AReading;
+  actFindNext.Enabled := AReading;
+  actFindPrev.Enabled := AReading;
+  if not AReading then
+    FindBar.Visible := False;
   UpdateSidebar;
   RefreshEncodingMenu;
   SyncProgress;
@@ -1033,6 +1108,248 @@ begin
   DeleteBookmarkAt(BookmarkList.ItemIndex);
 end;
 
+{ No hits, rows, highlight or count: the document changed, or a search failed. }
+procedure TMainForm.ClearSearch;
+begin
+  FHits := nil;
+  FHitsTruncated := False;
+  FCurrentHit := -1;
+  FSearched := False;
+  SearchList.Items.Clear;
+  FindCountLabel.Caption := '';
+  FView.SetHighlight(0, 0);
+end;
+
+{ A row per hit, up to MaxListedHits, each an excerpt starting a little before the hit; a last
+  row saying how many are left out. }
+procedure TMainForm.FillSearchList;
+var
+  I: Integer;
+begin
+  SearchList.Items.BeginUpdate;
+  try
+    SearchList.Items.Clear;
+    for I := 0 to Min(Length(FHits), MaxListedHits) - 1 do
+      SearchList.Items.Add(UTF8Encode(#$2026 +
+        FSession.Doc.Excerpt(Max(0, FHits[I].Position - 10), 40)));
+    if Length(FHits) > MaxListedHits then
+      SearchList.Items.Add(Format(rsSearchMoreHits, [Length(FHits) - MaxListedHits]));
+  finally
+    SearchList.Items.EndUpdate;
+  end;
+  SearchList.ItemIndex := -1;
+end;
+
+{ The current hit is marked in the view while the bar shows, and only then. }
+procedure TMainForm.ShowCurrentHit;
+begin
+  if FindBar.Visible and (FCurrentHit >= 0) and (FCurrentHit <= High(FHits)) then
+    FView.SetHighlight(FHits[FCurrentHit].Position, FHits[FCurrentHit].Length)
+  else
+    FView.SetHighlight(0, 0);
+end;
+
+{ The view goes to hit AIndex and marks it; the bar shows where it is among the hits, the list
+  selects its row. AWrapped: the search went round the end of the book to get there. }
+procedure TMainForm.GoToHit(AIndex: Integer; AWrapped: Boolean);
+var
+  Count: string;
+begin
+  if not FView.HasDoc or (AIndex < 0) or (AIndex > High(FHits)) then
+    Exit;
+  FCurrentHit := AIndex;
+  FindBar.Visible := True;
+  FView.GotoPos(FHits[AIndex].Position);
+  ShowCurrentHit;
+  Count := Format('%d / %d', [AIndex + 1, Length(FHits)]);
+  if FHitsTruncated then
+    Count := Count + '+';
+  FindCountLabel.Caption := Count;
+  if AIndex < Min(SearchList.Count, MaxListedHits) then
+    SearchList.ItemIndex := AIndex
+  else
+    SearchList.ItemIndex := -1;
+  if AWrapped then
+    ShowStatus(rsSearchWrapped);
+end;
+
+function TMainForm.RunSearch(const AQuery: string; ARegex: Boolean): Boolean;
+var
+  Hits: TSearchHits;
+  Truncated, Found: Boolean;
+  Error: string;
+  OldCursor: TCursor;
+  From, Index: Integer;
+begin
+  Result := False;
+  ClearSearch;
+  if not FView.HasDoc or (AQuery = '') then
+    Exit;
+  // a regex with (?i) takes TRegExpr's slow path: seconds on a book of several megabytes
+  OldCursor := Screen.Cursor;
+  Screen.Cursor := crHourGlass;
+  try
+    Found := FindAll(FSession.Doc.Text, UTF8Decode(AQuery), ARegex, Hits, Truncated, Error);
+  finally
+    Screen.Cursor := OldCursor;
+  end;
+  if not Found then
+  begin
+    ShowStatus(Format(rsSearchBadPattern, [Error]));
+    Exit;
+  end;
+  Result := True;
+  FSearched := True;
+  FSearchedQuery := AQuery;
+  FSearchedRegex := ARegex;
+  FHits := Hits;
+  FHitsTruncated := Truncated;
+  if Length(FHits) = 0 then
+  begin
+    FindCountLabel.Caption := rsSearchNoHits;
+    Exit;
+  end;
+  FillSearchList;
+  ShowSideTab(2);
+  From := FView.Position - 1;   // a hit right at the place is the first
+  Index := NextHit(FHits, From);
+  GoToHit(Index, FHits[Index].Position <= From);
+end;
+
+procedure TMainForm.FindNext;
+var
+  From, Index: Integer;
+begin
+  if not FView.HasDoc or (Length(FHits) = 0) then
+    Exit;
+  From := FView.Position;
+  Index := NextHit(FHits, From);
+  GoToHit(Index, FHits[Index].Position <= From);
+end;
+
+procedure TMainForm.FindPrev;
+var
+  From, Index: Integer;
+begin
+  if not FView.HasDoc or (Length(FHits) = 0) then
+    Exit;
+  From := FView.Position;
+  Index := PrevHit(FHits, From);
+  GoToHit(Index, FHits[Index].Position >= From);
+end;
+
+procedure TMainForm.CloseFindBar;
+begin
+  FindBar.Visible := False;
+  ShowCurrentHit;
+  FocusView;
+end;
+
+{ The bar with its box focused and the box's text selected, to be typed over or searched again. }
+procedure TMainForm.ShowFindBar;
+begin
+  if not FView.HasDoc then
+    Exit;
+  FindBar.Visible := True;
+  ShowCurrentHit;
+  if FindBox.CanSetFocus then
+    FindBox.SetFocus;
+  FindBox.SelectAll;
+end;
+
+{ The box's query or the regex toggle differ from what the hits were found with. }
+function TMainForm.SearchChanged: Boolean;
+begin
+  Result := not FSearched or (FindBox.Text <> FSearchedQuery)
+    or (RegexButton.Down <> FSearchedRegex);
+end;
+
+procedure TMainForm.actFindExecute(Sender: TObject);
+begin
+  ShowFindBar;
+end;
+
+{ F3: the next hit; with nothing found yet, the bar to search with. }
+procedure TMainForm.actFindNextExecute(Sender: TObject);
+begin
+  if Length(FHits) = 0 then
+    ShowFindBar
+  else
+    FindNext;
+end;
+
+procedure TMainForm.actFindPrevExecute(Sender: TObject);
+begin
+  if Length(FHits) = 0 then
+    ShowFindBar
+  else
+    FindPrev;
+end;
+
+{ Enter or the box's search button: a new query or toggle is searched for, the same one goes
+  on to the next hit. }
+procedure TMainForm.FindBoxInvokeSearch(Sender: TObject);
+begin
+  if SearchChanged then
+    RunSearch(FindBox.Text, RegexButton.Down)
+  else
+    FindNext;
+end;
+
+{ Esc closes the bar; Shift+Enter goes back (a changed query is searched for first). Plain
+  Enter is the box's own: it invokes the search. }
+procedure TMainForm.FindBoxKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key = VK_ESCAPE) and (Shift = []) then
+    CloseFindBar
+  else if (Key = VK_RETURN) and (Shift = [ssShift]) then
+  begin
+    if SearchChanged then
+      RunSearch(FindBox.Text, RegexButton.Down)
+    else
+      FindPrev;
+  end
+  else
+    Exit;
+  Key := 0;
+end;
+
+procedure TMainForm.FindCloseButtonClick(Sender: TObject);
+begin
+  CloseFindBar;
+end;
+
+{ A row of the search list that is a hit: the view goes there and takes the keys. The last
+  row saying more were found goes nowhere. }
+procedure TMainForm.GoToSearchRow(ARow: Integer);
+begin
+  if (ARow < 0) or (ARow >= Min(Length(FHits), MaxListedHits)) then
+    Exit;
+  GoToHit(ARow, False);
+  FocusView;
+end;
+
+procedure TMainForm.SearchListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key <> VK_RETURN) or (Shift <> []) then
+    Exit;   // the arrows only move the selection
+  GoToSearchRow(SearchList.ItemIndex);
+  Key := 0;
+end;
+
+{ A left click: the press selected the row, the release goes there. }
+procedure TMainForm.SearchListMouseUp(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+var
+  Row: Integer;
+begin
+  if Button <> mbLeft then
+    Exit;
+  Row := SearchList.ItemAtPos(Point(X, Y), True);
+  if (Row >= 0) and (Row = SearchList.ItemIndex) then
+    GoToSearchRow(Row);
+end;
+
 procedure TMainForm.AccrueReading(AActive: Boolean; ANow: TDateTime);
 begin
   if not FSession.IsOpen then
@@ -1192,12 +1509,14 @@ begin
   if FSession.ChangeEncoding(TBookEncoding((Sender as TMenuItem).Tag), Error) then
   begin
     FView.SetDoc(FSession.Doc, FSession.StartPos);
+    ClearSearch;   // the hits were in the old text
     FillTocList;   // the session built the chapters of the new text
     FillBookmarkList;
   end
   else
   begin
     FView.SetDoc(FSession.Doc, Place);
+    ShowCurrentHit;
     ShowStatus(Error);
   end;
   RefreshEncodingMenu;

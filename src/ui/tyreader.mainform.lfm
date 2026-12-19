@@ -84,8 +84,28 @@ object MainForm: TMainForm
       GlyphSize = 16
       ShowCaption = False
     end
-    object SidebarButton: TTyGlyphButton
+    object FindButton: TTyGlyphButton
       Left = 714
+      Top = 4
+      Width = 34
+      Height = 28
+      Action = actFind
+      Align = alRight
+      BorderSpacing.Top = 4
+      BorderSpacing.Right = 2
+      BorderSpacing.Bottom = 4
+      ShowHint = True
+      TabStop = False
+      TabOrder = 5
+      StyleClass = 'ghost'
+      StyleOverride = 'border-width: 0; padding: 0;'
+      IconFont = LucideIcons
+      GlyphName = 'search'
+      GlyphSize = 16
+      ShowCaption = False
+    end
+    object SidebarButton: TTyGlyphButton
+      Left = 678
       Top = 4
       Width = 34
       Height = 28
@@ -105,7 +125,7 @@ object MainForm: TMainForm
       ShowCaption = False
     end
     object OpenButton: TTyGlyphButton
-      Left = 678
+      Left = 642
       Top = 4
       Width = 34
       Height = 28
@@ -280,6 +300,8 @@ object MainForm: TMainForm
       Align = alClient
       TabOrder = 3
       Visible = False
+      OnKeyDown = SearchListKeyDown
+      OnMouseUp = SearchListMouseUp
       StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; padding: 2px 8px; outline: 0px transparent;'
       ItemHeight = 30
     end
@@ -316,6 +338,121 @@ object MainForm: TMainForm
     Align = alClient
     TabOrder = 4
     StyleOverride = 'background: var(--input-bg); border-width: 0; border-radius: 0; padding: 0;'
+    object FindBar: TTyPanel
+      Left = 0
+      Top = 0
+      Width = 683
+      Height = 40
+      Align = alTop
+      TabOrder = 0
+      Visible = False
+      StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; padding: 0;'
+      object FindBox: TTySearchBox
+        Left = 12
+        Top = 6
+        Width = 240
+        Height = 28
+        Align = alLeft
+        BorderSpacing.Left = 12
+        BorderSpacing.Top = 6
+        BorderSpacing.Bottom = 6
+        TabOrder = 0
+        OnKeyDown = FindBoxKeyDown
+        OnInvokeSearch = FindBoxInvokeSearch
+      end
+      object RegexButton: TTySpeedButton
+        Left = 258
+        Top = 6
+        Width = 30
+        Height = 28
+        Align = alLeft
+        BorderSpacing.Left = 6
+        BorderSpacing.Top = 6
+        BorderSpacing.Bottom = 6
+        ShowHint = True
+        StyleClass = 'ghost'
+        StyleOverride = 'padding: 0;'
+        IconFont = LucideIcons
+        GlyphName = 'regex'
+        GlyphSize = 16
+        ShowCaption = False
+        GroupIndex = 1
+        AllowAllUp = True
+      end
+      object FindPrevButton: TTyGlyphButton
+        Left = 294
+        Top = 6
+        Width = 30
+        Height = 28
+        Action = actFindPrev
+        Align = alLeft
+        BorderSpacing.Left = 6
+        BorderSpacing.Top = 6
+        BorderSpacing.Bottom = 6
+        ShowHint = True
+        TabStop = False
+        TabOrder = 1
+        StyleClass = 'ghost'
+        StyleOverride = 'border-width: 0; padding: 0;'
+        IconFont = LucideIcons
+        GlyphName = 'chevron-up'
+        GlyphSize = 16
+        ShowCaption = False
+      end
+      object FindNextButton: TTyGlyphButton
+        Left = 326
+        Top = 6
+        Width = 30
+        Height = 28
+        Action = actFindNext
+        Align = alLeft
+        BorderSpacing.Left = 2
+        BorderSpacing.Top = 6
+        BorderSpacing.Bottom = 6
+        ShowHint = True
+        TabStop = False
+        TabOrder = 2
+        StyleClass = 'ghost'
+        StyleOverride = 'border-width: 0; padding: 0;'
+        IconFont = LucideIcons
+        GlyphName = 'chevron-down'
+        GlyphSize = 16
+        ShowCaption = False
+      end
+      object FindCountLabel: TTyLabel
+        Left = 366
+        Top = 6
+        Width = 120
+        Height = 28
+        Align = alLeft
+        AutoSize = False
+        BorderSpacing.Left = 10
+        BorderSpacing.Top = 6
+        BorderSpacing.Bottom = 6
+        StyleOverride = 'color: var(--muted);'
+        ShowAccelChar = False
+      end
+      object FindCloseButton: TTyGlyphButton
+        Left = 641
+        Top = 6
+        Width = 30
+        Height = 28
+        Align = alRight
+        BorderSpacing.Top = 6
+        BorderSpacing.Right = 12
+        BorderSpacing.Bottom = 6
+        ShowHint = True
+        TabStop = False
+        TabOrder = 3
+        StyleClass = 'ghost'
+        StyleOverride = 'border-width: 0; padding: 0;'
+        IconFont = LucideIcons
+        GlyphName = 'x'
+        GlyphSize = 16
+        ShowCaption = False
+        OnClick = FindCloseButtonClick
+      end
+    end
     object ReadHost: TTyPanel
       Left = 0
       Top = 0
@@ -323,7 +460,7 @@ object MainForm: TMainForm
       Height = 576
       Align = alClient
       PopupMenu = ViewMenu
-      TabOrder = 0
+      TabOrder = 1
       StyleOverride = 'background: var(--input-bg); border-width: 0; border-radius: 0; padding: 0;'
       object RecentTitle: TTyLabel
         Left = 28
@@ -402,6 +539,21 @@ object MainForm: TMainForm
       ShortCut = 16455
       OnExecute = actJumpExecute
     end
+    object actFind: TAction
+      Caption = '查找'
+      ShortCut = 16454
+      OnExecute = actFindExecute
+    end
+    object actFindNext: TAction
+      Caption = '查找下一个'
+      ShortCut = 114
+      OnExecute = actFindNextExecute
+    end
+    object actFindPrev: TAction
+      Caption = '查找上一个'
+      ShortCut = 8306
+      OnExecute = actFindPrevExecute
+    end
     object actExit: TAction
       Caption = '退出'
       OnExecute = actExitExecute
@@ -425,6 +577,15 @@ object MainForm: TMainForm
     end
     object MenuJump: TMenuItem
       Action = actJump
+    end
+    object MenuFind: TMenuItem
+      Action = actFind
+    end
+    object MenuFindNext: TMenuItem
+      Action = actFindNext
+    end
+    object MenuFindPrev: TMenuItem
+      Action = actFindPrev
     end
     object EncodingMenu: TMenuItem
       Caption = '编码'

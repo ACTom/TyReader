@@ -42,6 +42,16 @@ resourcestring
   rsJumpPrompt = '输入百分比（如 35%）或第几个字（如 120000）：';
   rsJumpInvalid = '没看懂要跳到哪里：请输入 0–100% 或一个字数';
   rsHintAddBookmark = '加书签 (Ctrl+B)';
+  rsSearchNoHits = '无结果';
+  rsSearchBadPattern = '正则写错了：%s';
+  rsSearchMoreHits = '还有 %d 处没有列出，用“下一个”继续';
+  rsSearchWrapped = '已回到开头继续';
+  rsHintFind = '查找 (Ctrl+F)';
+  rsFindBoxHint = '查找';
+  rsHintRegex = '正则表达式';
+  rsHintFindPrev = '上一个 (Shift+F3)';
+  rsHintFindNext = '下一个 (F3)';
+  rsHintCloseFind = '关闭 (Esc)';
 
   // settings dialog
   rsDefaultFont = '默认字体';

@@ -5,11 +5,11 @@ unit test.mainform;
 interface
 
 uses
-  Classes, SysUtils, Types, Controls, StdCtrls, Graphics, LCLType, Menus, FileUtil, fpcunit,
-  testregistry,
+  Classes, SysUtils, Types, Math, Controls, StdCtrls, Graphics, LCLType, Menus, Forms, FileUtil,
+  fpcunit, testregistry,
   tyControls.Controller, tyControls.Base, tyControls.Form,
-  tyreader.paths, tyreader.settings, tyreader.strings, tyreader.mainform, test.view,
-  test.support;
+  tyreader.paths, tyreader.settings, tyreader.search, tyreader.strings, tyreader.mainform,
+  test.view, test.support;
 
 type
   TMainFormTest = class(TTestCase)
@@ -85,6 +85,22 @@ type
     procedure DraggedSidebarIsClamped;
     procedure DismissedSaveFailureStaysDismissed;
     procedure WritesBookmarkSample;
+    procedure FindGoesToTheFirstHitAfterThePlace;
+    procedure FindNextWrapsAround;
+    procedure FindPrevGoesBack;
+    procedure SearchListsTheHits;
+    procedure ClickingAHitGoesThere;
+    procedure RegexToggleIsUsed;
+    procedure BadRegexSaysSo;
+    procedure NoHitsSaysSo;
+    procedure ClosingTheBarClearsTheHighlight;
+    procedure SwitchingBooksClearsTheSearch;
+    procedure FailedOpenKeepsTheSearch;
+    procedure EscapeInTheBoxClosesTheBar;
+    procedure ShiftEnterInTheBoxGoesBack;
+    procedure FindCommandsOpenTheBar;
+    procedure SearchNeedsABook;
+    procedure WritesFindSamples;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -1193,6 +1209,350 @@ begin
   F.View.GotoPos(5000);
   SaveWindowSample(F, 'window-bookmarks-light.png');
   AssertTrue(FileExists(LookSampleDir + 'window-bookmarks-light.png'));
+end;
+
+{ '段' is in every paragraph once: 300 hits. }
+procedure TMainFormTest.FindGoesToTheFirstHitAfterThePlace;
+var
+  Middle, I: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  Middle := F.View.TextLength div 2;
+  F.View.GotoPos(Middle);
+  AssertTrue(F.RunSearch('段', False));
+  AssertEquals(300, Length(F.SearchHits));
+  I := F.CurrentHit;
+  AssertTrue('a hit is current', I >= 0);
+  AssertTrue('not before the place', F.SearchHits[I].Position >= Middle);
+  AssertTrue('the first one after it', (I = 0) or (F.SearchHits[I - 1].Position < Middle));
+  AssertEquals(F.SearchHits[I].Position, F.View.Position);
+  AssertEquals(F.SearchHits[I].Position, F.View.HighlightPos);
+  AssertEquals(1, F.View.HighlightLength);
+  AssertEquals(Format('%d / %d', [I + 1, 300]), F.FindCountLabel.Caption);
+  AssertTrue('the bar shows', F.FindBar.Visible);
+  AssertEquals('the search tab', 2, F.SideTabs.TabIndex);
+  AssertTrue(F.SearchList.Visible);
+  AssertEquals('its row is selected', I, F.SearchList.ItemIndex);
+end;
+
+procedure TMainFormTest.FindNextWrapsAround;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  AssertEquals(0, F.CurrentHit);
+  F.FindPrev;
+  AssertEquals('back past the first: the last', 299, F.CurrentHit);
+  AssertEquals(rsSearchWrapped, F.StatusLabel.Caption);
+  AssertEquals('300 / 300', F.FindCountLabel.Caption);
+  F.StatusTimer.OnTimer(F.StatusTimer);
+  F.FindNext;
+  AssertEquals('on past the last: the first', 0, F.CurrentHit);
+  AssertEquals(rsSearchWrapped, F.StatusLabel.Caption);
+  AssertEquals(F.SearchHits[0].Position, F.View.Position);
+  F.StatusTimer.OnTimer(F.StatusTimer);
+  F.FindNext;
+  AssertEquals(1, F.CurrentHit);
+  AssertTrue('no wrap, nothing said', F.StatusLabel.Caption <> rsSearchWrapped);
+end;
+
+procedure TMainFormTest.FindPrevGoesBack;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  F.FindNext;
+  F.FindNext;
+  AssertEquals(2, F.CurrentHit);
+  F.FindPrev;
+  AssertEquals(1, F.CurrentHit);
+  AssertEquals(F.SearchHits[1].Position, F.View.Position);
+  AssertEquals(F.SearchHits[1].Position, F.View.HighlightPos);
+  AssertEquals('2 / 300', F.FindCountLabel.Caption);
+  AssertEquals(1, F.SearchList.ItemIndex);
+  AssertTrue(F.StatusLabel.Caption <> rsSearchWrapped);
+end;
+
+{ '，' is in every paragraph five times: 1500 hits, more than the list holds. }
+procedure TMainFormTest.SearchListsTheHits;
+var
+  Expected: string;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  AssertEquals(300, F.SearchList.Count);
+  Expected := UTF8Encode(#$2026 + F.Session.Doc.Excerpt(Max(0, F.SearchHits[7].Position - 10), 40));
+  AssertEquals('an excerpt around the hit', Expected, F.SearchList.Items[7]);
+  AssertTrue(F.RunSearch('，', False));
+  AssertEquals(1500, Length(F.SearchHits));
+  AssertEquals(MaxListedHits + 1, F.SearchList.Count);
+  AssertEquals(Format(rsSearchMoreHits, [500]), F.SearchList.Items[MaxListedHits]);
+  F.FindPrev;   // the last hit, which is not listed
+  AssertEquals(1499, F.CurrentHit);
+  AssertEquals('no row for it', -1, F.SearchList.ItemIndex);
+  AssertEquals('1500 / 1500', F.FindCountLabel.Caption);
+end;
+
+procedure TMainFormTest.ClickingAHitGoesThere;
+var
+  Key: Word;
+  R: TRect;
+  Before: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  F.SearchList.ItemIndex := 5;
+  Key := VK_DOWN;
+  F.SearchListKeyDown(F.SearchList, Key, []);
+  AssertEquals('an arrow only moves the selection', 0, F.CurrentHit);
+  Key := VK_RETURN;
+  F.SearchListKeyDown(F.SearchList, Key, []);
+  AssertEquals('the key is taken', 0, Key);
+  AssertEquals(5, F.CurrentHit);
+  AssertEquals(F.SearchHits[5].Position, F.View.Position);
+  AssertEquals(F.SearchHits[5].Position, F.View.HighlightPos);
+  R := F.SearchList.ItemRect(2);
+  AssertTrue('row 2 is in view', R.Bottom > R.Top);
+  F.SearchList.ItemIndex := 2;
+  F.SearchListMouseUp(F.SearchList, mbRight, [], (R.Left + R.Right) div 2, (R.Top + R.Bottom) div 2);
+  AssertEquals('not the right button', 5, F.CurrentHit);
+  F.SearchListMouseUp(F.SearchList, mbLeft, [], (R.Left + R.Right) div 2, (R.Top + R.Bottom) div 2);
+  AssertEquals(2, F.CurrentHit);
+  AssertEquals(F.SearchHits[2].Position, F.View.Position);
+  AssertTrue(F.RunSearch('，', False));
+  Before := F.View.Position;
+  F.SearchList.ItemIndex := MaxListedHits;
+  Key := VK_RETURN;
+  F.SearchListKeyDown(F.SearchList, Key, []);
+  AssertEquals('the "more" row goes nowhere', Before, F.View.Position);
+end;
+
+procedure TMainFormTest.RegexToggleIsUsed;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('第1[0-9]段', True));
+  AssertEquals(10, Length(F.SearchHits));
+  AssertTrue(F.RunSearch('第1[0-9]段', False));
+  AssertEquals('plain text takes it as it is', 0, Length(F.SearchHits));
+  // through the bar: Enter searches with the toggle, and a changed toggle searches again
+  F.actFind.Execute;
+  F.FindBox.Text := '第1[0-9]段';
+  AssertFalse(F.RegexButton.Down);
+  F.FindBox.OnInvokeSearch(F.FindBox);
+  AssertEquals(0, Length(F.SearchHits));
+  F.RegexButton.Click;
+  AssertTrue('the button toggles', F.RegexButton.Down);
+  F.FindBox.OnInvokeSearch(F.FindBox);
+  AssertEquals(10, Length(F.SearchHits));
+  AssertEquals(0, F.CurrentHit);
+  F.FindBox.OnInvokeSearch(F.FindBox);
+  AssertEquals('nothing changed: the next hit', 1, F.CurrentHit);
+  AssertEquals(10, Length(F.SearchHits));
+  F.RegexButton.Click;
+  AssertFalse('and back up', F.RegexButton.Down);
+end;
+
+procedure TMainFormTest.BadRegexSaysSo;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  AssertFalse(F.RunSearch('(', True));
+  AssertEquals('why', 1, Pos(Format(rsSearchBadPattern, ['']), F.StatusLabel.Caption));
+  AssertTrue('starts with the words', Pos('正则写错了', F.StatusLabel.Caption) = 1);
+  AssertEquals('the results are cleared', 0, Length(F.SearchHits));
+  AssertEquals(0, F.SearchList.Count);
+  AssertEquals(-1, F.CurrentHit);
+  AssertEquals(0, F.View.HighlightLength);
+  AssertEquals('', F.FindCountLabel.Caption);
+  AssertEquals('the wait cursor is gone', Ord(crDefault), Ord(Screen.Cursor));
+  AssertFalse('nothing to look for', F.RunSearch('', False));
+end;
+
+procedure TMainFormTest.NoHitsSaysSo;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  F.View.GotoPos(5000);
+  AssertTrue(F.RunSearch('没有的词', False));
+  AssertEquals(-1, F.CurrentHit);
+  AssertEquals(0, Length(F.SearchHits));
+  AssertEquals(rsSearchNoHits, F.FindCountLabel.Caption);
+  AssertEquals('the view stays', 5000, F.View.Position);
+  AssertEquals('the old rows go', 0, F.SearchList.Count);
+  AssertEquals('and the old highlight', 0, F.View.HighlightLength);
+end;
+
+procedure TMainFormTest.ClosingTheBarClearsTheHighlight;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  AssertEquals(1, F.View.HighlightLength);
+  F.CloseFindBar;
+  AssertFalse(F.FindBar.Visible);
+  AssertEquals(0, F.View.HighlightLength);
+  AssertEquals('the hits stay', 300, Length(F.SearchHits));
+  AssertEquals(300, F.SearchList.Count);
+  F.actFindNext.Execute;   // F3 goes on and brings the bar back
+  AssertTrue(F.FindBar.Visible);
+  AssertEquals(1, F.CurrentHit);
+  AssertEquals(F.SearchHits[1].Position, F.View.HighlightPos);
+  AssertEquals(1, F.View.HighlightLength);
+end;
+
+procedure TMainFormTest.SwitchingBooksClearsTheSearch;
+
+  procedure AssertCleared(const AWhen: string);
+  begin
+    AssertEquals(AWhen + ': hits', 0, Length(F.SearchHits));
+    AssertEquals(AWhen + ': rows', 0, F.SearchList.Count);
+    AssertEquals(AWhen + ': highlight', 0, F.View.HighlightLength);
+    AssertEquals(AWhen + ': current', -1, F.CurrentHit);
+    AssertEquals(AWhen + ': count', '', F.FindCountLabel.Caption);
+  end;
+
+begin
+  WriteFile(FDir + 'other.txt', BookText(50));
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  AssertTrue(F.OpenBookFile(FDir + 'other.txt'));
+  AssertCleared('another book');
+  AssertTrue(F.RunSearch('段', False));
+  AssertEquals(50, Length(F.SearchHits));
+  F.EncGBK.Click;
+  AssertCleared('another encoding');
+  F.EncUTF8.Click;
+  AssertTrue(F.RunSearch('段', False));
+  F.CloseBook;
+  AssertCleared('closed');
+  AssertFalse('no book, no bar', F.FindBar.Visible);
+end;
+
+{ A failed open or re-encode leaves the same document on screen: its hits and highlight stay. }
+procedure TMainFormTest.FailedOpenKeepsTheSearch;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  F.FindNext;
+  AssertFalse('a folder is no book', F.OpenBookFile(FDir));
+  AssertEquals(300, Length(F.SearchHits));
+  AssertEquals(1, F.CurrentHit);
+  AssertEquals(F.SearchHits[1].Position, F.View.HighlightPos);
+  AssertEquals(1, F.View.HighlightLength);
+  DeleteFile(FBook);
+  F.EncGBK.Click;   // fails: the file is gone
+  AssertEquals(300, Length(F.SearchHits));
+  AssertEquals(F.SearchHits[1].Position, F.View.HighlightPos);
+  AssertEquals(1, F.View.HighlightLength);
+end;
+
+procedure TMainFormTest.EscapeInTheBoxClosesTheBar;
+var
+  Key: Word;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.RunSearch('段', False));
+  AssertTrue(F.FindBar.Visible);
+  Key := VK_ESCAPE;
+  F.FindBox.OnKeyDown(F.FindBox, Key, []);
+  AssertEquals('the key is taken', 0, Key);
+  AssertFalse(F.FindBar.Visible);
+  AssertEquals(0, F.View.HighlightLength);
+  // Esc in the view while the bar shows
+  F.actFind.Execute;
+  AssertTrue(F.FindBar.Visible);
+  Key := VK_ESCAPE;
+  F.View.OnKeyDown(F.View, Key, []);
+  AssertEquals(0, Key);
+  AssertFalse(F.FindBar.Visible);
+  Key := VK_ESCAPE;
+  F.View.OnKeyDown(F.View, Key, []);
+  AssertEquals('without the bar Esc is left alone', VK_ESCAPE, Key);
+end;
+
+procedure TMainFormTest.ShiftEnterInTheBoxGoesBack;
+var
+  Key: Word;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actFind.Execute;
+  F.FindBox.Text := '段';
+  F.FindBox.OnInvokeSearch(F.FindBox);
+  AssertEquals(0, F.CurrentHit);
+  F.FindBox.OnInvokeSearch(F.FindBox);
+  AssertEquals(1, F.CurrentHit);
+  Key := VK_RETURN;
+  F.FindBox.OnKeyDown(F.FindBox, Key, [ssShift]);
+  AssertEquals('the key is taken', 0, Key);
+  AssertEquals(0, F.CurrentHit);
+  Key := VK_RETURN;
+  F.FindBox.OnKeyDown(F.FindBox, Key, []);
+  AssertEquals('plain Enter is the box''s own', VK_RETURN, Key);
+end;
+
+procedure TMainFormTest.FindCommandsOpenTheBar;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertFalse('hidden at first', F.FindBar.Visible);
+  F.FindBox.Text := 'abc';
+  F.actFind.Execute;
+  AssertTrue(F.FindBar.Visible);
+  AssertEquals('the text is selected', 3, F.FindBox.SelLength);
+  F.CloseFindBar;
+  F.actFindNext.Execute;
+  AssertTrue('F3 with no search opens the bar', F.FindBar.Visible);
+  AssertEquals(-1, F.CurrentHit);
+  F.CloseFindBar;
+  F.actFindPrev.Execute;
+  AssertTrue('Shift+F3 too', F.FindBar.Visible);
+  AssertTrue(F.RunSearch('段', False));
+  F.actFindNext.Execute;
+  AssertEquals(1, F.CurrentHit);
+  F.actFindPrev.Execute;
+  AssertEquals(0, F.CurrentHit);
+  F.FindCloseButton.Click;
+  AssertFalse('the close button', F.FindBar.Visible);
+end;
+
+procedure TMainFormTest.SearchNeedsABook;
+begin
+  AssertFalse(F.actFind.Enabled);
+  AssertFalse(F.actFindNext.Enabled);
+  AssertFalse(F.actFindPrev.Enabled);
+  AssertEquals('Ctrl+F', ShortCut(VK_F, [ssCtrl]), F.actFind.ShortCut);
+  AssertEquals('F3', ShortCut(VK_F3, []), F.actFindNext.ShortCut);
+  AssertEquals('Shift+F3', ShortCut(VK_F3, [ssShift]), F.actFindPrev.ShortCut);
+  AssertTrue('the title bar button', F.FindButton.Action = F.actFind);
+  AssertTrue('between the sidebar and bookmark buttons',
+    (F.SidebarButton.Left < F.FindButton.Left) and (F.FindButton.Left < F.BookmarkButton.Left));
+  AssertTrue('the view menu', F.MenuFind.Action = F.actFind);
+  AssertTrue(F.MenuFindNext.Action = F.actFindNext);
+  AssertTrue(F.MenuFindPrev.Action = F.actFindPrev);
+  AssertFalse(F.RunSearch('x', False));
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.actFind.Enabled);
+  AssertTrue(F.actFindNext.Enabled);
+  AssertTrue(F.actFindPrev.Enabled);
+  F.CloseBook;
+  AssertFalse(F.actFind.Enabled);
+  AssertFalse(F.actFindNext.Enabled);
+  AssertFalse(F.actFindPrev.Enabled);
+end;
+
+procedure TMainFormTest.WritesFindSamples;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(F.Session.Toc[2].Position);
+  F.actFind.Execute;
+  F.FindBox.Text := '青石板';
+  F.FindBox.OnInvokeSearch(F.FindBox);
+  AssertEquals(300, Length(F.SearchHits));
+  F.FindNext;
+  SaveWindowSample(F, 'window-find-light.png');
+  F.actToggleMode.Execute;
+  F.RegexButton.Down := True;   // the toggle's pressed look
+  F.FindBox.Text := '青石.';
+  F.FindBox.OnInvokeSearch(F.FindBox);
+  AssertEquals(300, Length(F.SearchHits));
+  SaveWindowSample(F, 'window-find-dark.png');
+  AssertTrue(FileExists(LookSampleDir + 'window-find-dark.png'));
 end;
 
 initialization
