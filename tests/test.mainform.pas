@@ -177,6 +177,14 @@ type
     procedure SearchWrappingToTheFirstHitSaysSo;
     procedure SearchShowsTheHourglass;
     procedure TypingKeysAreNoGlobalShortcuts;
+    procedure AutoTurnLeavesAFadedScrollBarFaded;
+    procedure AutoTurnLetsAShownScrollBarFade;
+    procedure SidebarKeyInFullScreenUsesTheOverlay;
+    procedure SearchInFullScreenLeavesTheSidebarSetting;
+    procedure CloseWaitsLongerForTheLibrary;
+    procedure CloseDoesNotWaitTwice;
+    procedure SkippedSaveKeepsTheDismissedNotice;
+    procedure SaveAsOffersANameOfItsOwn;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -500,6 +508,8 @@ begin
     F := TMainForm.Create(nil);
     AssertTrue('a notice', F.NoticeBar.Visible);
     AssertEquals(rsLibraryUnreadable, F.NoticeBar.Message);
+    // final review Minor 5: every later save tries again, as the skipped-save notice says
+    AssertEquals('it does not say the place is lost', 0, Pos('不会保存', F.NoticeBar.Message));
     AssertTrue('a book still opens', F.OpenBookFile(FBook));
     F.View.NextPage;
     F.SaveTimerTimer(F.SaveTimer);   // a periodic save while the file is locked
@@ -3274,19 +3284,23 @@ const
   ProbeFailure = 'Out of memory';
 
 type
-  { The main form with two of its steps watched or made to fail: the open it asks the session for
+  { The main form with some of its steps watched or made to fail: the open it asks the session for
     raises, as one out of memory would -- before the session has the new book (RaiseOnOpen) or
     after (RaiseAfterOpen, out of memory building its chapters); the search notes the pointer
-    while it runs. }
+    while it runs; the save-as question notes the file offered and answers SaveAnswer, taking
+    it as offered, with no dialog. }
   TProbedMainForm = class(TMainForm)
   protected
     function OpenInSession(const APath: string; out AError: string): Boolean; override;
     function FindHits(const AQuery: UnicodeString; ARegex: Boolean; out AHits: TSearchHits;
       out ATruncated: Boolean; out AError: string): Boolean; override;
+    function ChooseSaveFile(var AFileName: string): Boolean; override;
   public
     RaiseOnOpen: Boolean;
     RaiseAfterOpen: Boolean;
     CursorWhileFinding: TCursor;
+    OfferedSaveFile: string;
+    SaveAnswer: Boolean;
   end;
 
 function TProbedMainForm.OpenInSession(const APath: string; out AError: string): Boolean;
@@ -3303,6 +3317,12 @@ function TProbedMainForm.FindHits(const AQuery: UnicodeString; ARegex: Boolean;
 begin
   CursorWhileFinding := Screen.Cursor;
   Result := inherited FindHits(AQuery, ARegex, AHits, ATruncated, AError);
+end;
+
+function TProbedMainForm.ChooseSaveFile(var AFileName: string): Boolean;
+begin
+  OfferedSaveFile := AFileName;
+  Result := SaveAnswer;
 end;
 
 { M5: a search shows its results in front, but they are never the tab the sidebar keeps: the
@@ -3646,6 +3666,290 @@ begin
   Expected := PageAfter(5000, cmNextPage);
   AssertEquals('K is free for the page', 0, PressOnPage(VK_K, []));
   AssertEquals(Expected, F.View.Position);
+end;
+
+{ --- The phase-3 final review's fixes: I1 and Minors 1-6. --- }
+
+{ A scroll bar that fades while idle, left idle for 3 s by TyControls' own seam: time for a fade
+  in that was due, the idle time and the fade out after it. }
+procedure FadeOut(ABar: TTyScrollBar);
+var
+  I: Integer;
+begin
+  for I := 1 to 30 do
+    ABar.AutoHideTick(100);
+end;
+
+{ Where the scroll bar's thumb is when it is at the view's place. }
+function ThumbAtPage(AForm: TMainForm): Integer;
+begin
+  Result := Round(AForm.View.Progress * 10000);
+end;
+
+{ I1: a scroll bar that has faded out stays out while the page turns itself -- moving its thumb
+  would bring it back, TTyScrollBar taking every change of its Position for use -- and the thumb
+  catches up when the pointer comes onto the bar, and when auto turning stops. }
+procedure TMainFormTest.AutoTurnLeavesAFadedScrollBarFaded;
+var
+  I, Moves, Before: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue('the default: shown, fading while idle',
+    F.ReadScroll.Visible and (F.ReadScroll.AutoHide = sbahAuto));
+  FadeOut(F.ReadScroll);
+  AssertEquals('faded out', 0, F.ReadScroll.FadeLevel, 0);
+  F.actAutoTurn.Execute;
+  AssertTrue(F.View.AutoTurning);
+  Moves := 0;
+  for I := 1 to 8 do
+  begin
+    Before := ThumbAtPage(F);
+    F.View.AutoTurnStep(4000);
+    if ThumbAtPage(F) <> Before then
+      Inc(Moves);
+    F.ReadScroll.AutoHideTick(100);
+  end;
+  AssertTrue('the thumb had somewhere to go (' + IntToStr(Moves) + ' moves)', Moves >= 4);
+  AssertEquals('still faded out', 0, F.ReadScroll.FadeLevel, 0);
+  AssertTrue('the thumb stayed', F.ReadScroll.Position <> ThumbAtPage(F));
+  // the pointer on the bar: the thumb at the page's place as the bar comes, and going with it
+  F.ReadScroll.Perform(CM_MOUSEENTER, 0, 0);
+  try
+    AssertEquals('caught up as the pointer comes', ThumbAtPage(F), F.ReadScroll.Position);
+    for I := 1 to 3 do
+    begin
+      F.View.AutoTurnStep(4000);
+      F.ReadScroll.AutoHideTick(100);
+    end;
+    AssertEquals('following while it is there', ThumbAtPage(F), F.ReadScroll.Position);
+    FadeOut(F.ReadScroll);
+    AssertEquals('shown while the pointer is on it', 1, F.ReadScroll.FadeLevel, 0.001);
+  finally
+    F.ReadScroll.Perform(CM_MOUSELEAVE, 0, 0);
+  end;
+  FadeOut(F.ReadScroll);
+  AssertEquals('the pointer gone, it fades', 0, F.ReadScroll.FadeLevel, 0);
+  for I := 1 to 3 do
+  begin
+    F.View.AutoTurnStep(4000);
+    F.ReadScroll.AutoHideTick(100);
+  end;
+  AssertEquals('and stays out', 0, F.ReadScroll.FadeLevel, 0);
+  F.actAutoTurn.Execute;
+  AssertFalse(F.View.AutoTurning);
+  AssertEquals('stopped: the thumb at the page''s place', ThumbAtPage(F), F.ReadScroll.Position);
+end;
+
+{ I1: a bar showing when auto turning starts -- a key turned the page just before -- fades as it
+  would with the page standing still, though every step would move its thumb; one that never
+  fades has its thumb go with the page. }
+procedure TMainFormTest.AutoTurnLetsAShownScrollBarFade;
+var
+  I: Integer;
+  S: TReaderSettings;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.NextPage;   // the user's move: the thumb with it, the bar in use
+  AssertEquals('shown', 1, F.ReadScroll.FadeLevel, 0.001);
+  AssertEquals(ThumbAtPage(F), F.ReadScroll.Position);
+  F.actAutoTurn.Execute;
+  for I := 1 to 30 do
+  begin
+    F.View.AutoTurnStep(4000);
+    F.ReadScroll.AutoHideTick(100);
+  end;
+  AssertTrue('still turning', F.View.AutoTurning);
+  AssertEquals('faded out while the page turned itself', 0, F.ReadScroll.FadeLevel, 0);
+  S := F.Settings;
+  S.ScrollBarMode := 'always';
+  F.ApplySettings(S);
+  for I := 1 to 3 do
+    F.View.AutoTurnStep(4000);
+  AssertEquals('a bar that stays follows the page', ThumbAtPage(F), F.ReadScroll.Position);
+end;
+
+{ Minor 1: in full screen the sidebar's key brings the sidebar over the page and takes it away, as
+  the left edge does, and leaves its setting -- the window's out of full screen -- alone. Brought
+  by the key it stays while the pointer is elsewhere, until the pointer has been on it. }
+procedure TMainFormTest.SidebarKeyInFullScreenUsesTheOverlay;
+var
+  T: TDateTime;
+  OnDisk: TReaderSettings;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.Settings.SidebarVisible);
+  F.SetFullScreen(True);
+  LayOut(F);
+  T := Now;
+  F.actToggleSidebar.Execute;
+  AssertTrue('over the page', F.SidePanel.Visible);
+  AssertTrue('as the left edge brings it', F.SidePanel.Align = alNone);
+  AssertEquals('the whole height', F.ClientHeight, F.SidePanel.Height);
+  AssertTrue('the setting stays', F.Settings.SidebarVisible);
+  F.EdgeTick(Point(500, 300), T);
+  F.EdgeTick(Point(500, 300), After(T, 2));
+  AssertTrue('the pointer elsewhere: it stays', F.SidePanel.Visible);
+  F.actToggleSidebar.Execute;
+  AssertFalse('the key takes it away', F.SidePanel.Visible);
+  AssertTrue(F.Settings.SidebarVisible);
+  F.SetFullScreen(False);
+  AssertTrue('out of full screen: shown, as set', F.SidePanel.Visible);
+  // hidden before full screen: brought over the page all the same, hidden again after
+  F.actToggleSidebar.Execute;
+  AssertFalse(F.Settings.SidebarVisible);
+  F.SetFullScreen(True);
+  F.actToggleSidebar.Execute;
+  AssertTrue(F.SidePanel.Visible);
+  AssertFalse('the setting stays off', F.Settings.SidebarVisible);
+  // the pointer on it, then off it: it goes as one the edge brought
+  F.EdgeTick(Point(100, 300), After(T, 3));
+  F.EdgeTick(Point(500, 300), After(T, 3.3));
+  AssertTrue('0.3 s off it', F.SidePanel.Visible);
+  F.EdgeTick(Point(500, 300), After(T, 3.6));
+  AssertFalse('0.6 s off it: gone', F.SidePanel.Visible);
+  F.SetFullScreen(False);
+  AssertFalse('out of full screen: hidden, as set', F.SidePanel.Visible);
+  AssertTrue(LoadSettings(SettingsFileName, OnDisk) = jlOk);
+  AssertFalse('the file says hidden', OnDisk.SidebarVisible);
+end;
+
+{ Minor 2: a search in full screen puts its results in front in the sidebar the left edge brings,
+  without bringing it over the page (the find bar has the count, the page the hit, which the
+  sidebar could cover), and leaves the sidebar's setting alone. }
+procedure TMainFormTest.SearchInFullScreenLeavesTheSidebarSetting;
+var
+  OnDisk: TReaderSettings;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actToggleSidebar.Execute;
+  AssertFalse(F.Settings.SidebarVisible);
+  F.SetFullScreen(True);
+  AssertTrue(F.RunSearch('段', False));
+  AssertEquals('the results in front', 2, F.SideTabs.TabIndex);
+  AssertTrue(F.SearchList.Visible);
+  AssertFalse('not over the page', F.SidePanel.Visible);
+  AssertFalse('the setting stays off', F.Settings.SidebarVisible);
+  F.EdgeTick(Point(2, 300), Now);
+  AssertTrue('the left edge brings them', F.SidePanel.Visible);
+  AssertEquals(2, F.SideTabs.TabIndex);
+  F.SetFullScreen(False);
+  AssertFalse('out of full screen: hidden, as set', F.SidePanel.Visible);
+  AssertTrue(LoadSettings(SettingsFileName, OnDisk) = jlOk);
+  AssertFalse('the file says hidden', OnDisk.SidebarVisible);
+end;
+
+{ Minor 3: another copy holding the library's lock longer than the timer's saves wait
+  (LibrarySaveWaitMs) does not cost the place at the close: closing waits longer. }
+procedure TMainFormTest.CloseWaitsLongerForTheLibrary;
+var
+  Lock: TFileLock;
+  Releaser: TLockReleaser;
+  Act: TCloseAction;
+  Place: Integer;
+  Start, Took: QWord;
+  Other: TLibrary;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);
+  Place := F.View.Position;
+  AssertTrue('the other copy has the lock',
+    TFileLock.Acquire(FDir + 'library.json', 100, Lock));
+  Releaser := TLockReleaser.Create(Lock, 3000);
+  try
+    Start := GetTickCount64;
+    Act := caHide;
+    F.OnClose(F, Act);
+    Took := GetTickCount64 - Start;
+  finally
+    Releaser.WaitFor;
+    Releaser.Free;
+  end;
+  AssertTrue('waited for the other copy (' + IntToStr(Took) + ' ms)', Took >= 2500);
+  AssertFalse('no notice', F.NoticeBar.Visible);
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    AssertEquals('the place is saved', Place, Other.Recent(1)[0].Position);
+  finally
+    Other.Free;
+  end;
+end;
+
+{ Minor 3: FormClose and FormDestroy both save; a lock held all through is waited for once, at
+  the close, and not again at the end. }
+procedure TMainFormTest.CloseDoesNotWaitTwice;
+var
+  Lock: TFileLock;
+  Act: TCloseAction;
+  Start, Took: QWord;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);
+  F.CloseWaitMs := 1500;   // the real close waits longer; the test need not
+  AssertTrue('the other copy has the lock',
+    TFileLock.Acquire(FDir + 'library.json', 100, Lock));
+  try
+    Start := GetTickCount64;
+    Act := caHide;
+    F.OnClose(F, Act);
+    Took := GetTickCount64 - Start;
+    AssertTrue('the close waited (' + IntToStr(Took) + ' ms)', Took >= 1400);
+    Start := GetTickCount64;
+    FreeAndNil(F);   // FormDestroy, and the session freed after it
+    Took := GetTickCount64 - Start;
+    AssertTrue('the end did not wait again (' + IntToStr(Took) + ' ms)', Took < 1000);
+  finally
+    Lock.Free;
+  end;
+end;
+
+{ Minor 4: a save that wrote nothing -- the file cannot be read now -- does not bring back the
+  notice the user closed; one that wrote does. }
+procedure TMainFormTest.SkippedSaveKeepsTheDismissedNotice;
+var
+  Said: string;
+  Hold: TFileStream;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  Said := Format(rsSaveFailed, ['disk full']);
+  F.ShowNotice(Said);
+  F.NoticeBar.Close;
+  AssertFalse(F.NoticeBar.Visible);
+  Hold := TFileStream.Create(FDir + 'library.json', fmOpenReadWrite or fmShareExclusive);
+  try
+    if not LockIsEnforced(FDir + 'library.json') then
+      Exit;   // nothing to test where the platform does not enforce the hold
+    F.View.NextPage;
+    F.SaveTimerTimer(F.SaveTimer);   // skipped: nothing written
+  finally
+    Hold.Free;
+  end;
+  F.ShowNotice(Said);
+  AssertFalse('a save that wrote nothing: still closed', F.NoticeBar.Visible);
+  F.SaveTimerTimer(F.SaveTimer);   // written
+  F.ShowNotice(Said);
+  AssertTrue('one that wrote: said again', F.NoticeBar.Visible);
+end;
+
+{ Minor 6: save as offers a name of its own beside the book, so Ctrl+S, Enter, Enter does not
+  write over the book being read; its own file can still be chosen
+  (SaveAsOverTheOpenBookKeepsThePlace). }
+procedure TMainFormTest.SaveAsOffersANameOfItsOwn;
+var
+  P: TProbedMainForm;
+begin
+  FreeAndNil(F);
+  P := TProbedMainForm.Create(nil);
+  F := P;
+  AssertTrue(F.OpenBookFile(FBook));
+  P.SaveAnswer := False;   // cancelled
+  F.actSaveAs.Execute;
+  AssertEquals('beside the book, under a name of its own', ExpandFileName(FDir + 'book-UTF8.txt'),
+    P.OfferedSaveFile);
+  AssertFalse('cancelled: nothing written', FileExists(FDir + 'book-UTF8.txt'));
+  P.SaveAnswer := True;    // taken as offered
+  F.actSaveAs.Execute;
+  AssertTrue('written there', FileExists(FDir + 'book-UTF8.txt'));
+  AssertEquals('the book''s own file is untouched', BookText(300), ReadFileToString(FBook));
 end;
 
 initialization

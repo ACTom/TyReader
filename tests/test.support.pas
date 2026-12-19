@@ -4,6 +4,21 @@ unit test.support;
 
 interface
 
+uses
+  Classes, tyreader.jsonfile;
+
+type
+  { Another copy's save ending: frees ALock after ADelayMs, from a thread of its own. }
+  TLockReleaser = class(TThread)
+  private
+    FLock: TFileLock;
+    FDelayMs: Integer;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(ALock: TFileLock; ADelayMs: Integer);
+  end;
+
 { The run's own data directory, <temp>\tyreader-tests-<pid>\, with a trailing PathDelim;
   created on the first call. The runner points DataDir at it before any test runs, and a
   test that points DataDir elsewhere puts it back, so no test reaches the user's real data
@@ -22,10 +37,23 @@ function LockIsEnforced(const AFileName: string): Boolean;
 implementation
 
 uses
-  Classes, SysUtils;
+  SysUtils;
 
 var
   GRoot: string = '';
+
+constructor TLockReleaser.Create(ALock: TFileLock; ADelayMs: Integer);
+begin
+  FLock := ALock;
+  FDelayMs := ADelayMs;
+  inherited Create(False);
+end;
+
+procedure TLockReleaser.Execute;
+begin
+  Sleep(FDelayMs);
+  FreeAndNil(FLock);
+end;
 
 function TestDataRoot: string;
 begin

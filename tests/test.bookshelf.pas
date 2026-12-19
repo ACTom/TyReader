@@ -87,6 +87,7 @@ type
     procedure PlaceChangeKeepsAnotherCopysEncoding;
     procedure SaveWaitsForTheLock;
     procedure SaveSkipsWhenLocked;
+    procedure SaveWaitsAsLongAsAsked;
     procedure UnreadableFileCountsAsSkipped;
     procedure SkippedSaveKeepsBookmarkMarks;
     procedure FailedWriteKeepsBookmarkMarks;
@@ -95,31 +96,6 @@ type
   end;
 
 implementation
-
-type
-  { Another copy's save ending: frees ALock after ADelayMs, from a thread of its own. }
-  TLockReleaser = class(TThread)
-  private
-    FLock: TFileLock;
-    FDelayMs: Integer;
-  protected
-    procedure Execute; override;
-  public
-    constructor Create(ALock: TFileLock; ADelayMs: Integer);
-  end;
-
-constructor TLockReleaser.Create(ALock: TFileLock; ADelayMs: Integer);
-begin
-  FLock := ALock;
-  FDelayMs := ADelayMs;
-  inherited Create(False);
-end;
-
-procedure TLockReleaser.Execute;
-begin
-  Sleep(FDelayMs);
-  FreeAndNil(FLock);
-end;
 
 const
   IdX = '0123456789abcdef0123456789abcdef';
@@ -1614,6 +1590,32 @@ begin
   AssertEquals('a save that writes ends the run', 0, L.SkippedSaves);
   L2 := Reload;
   AssertEquals(9, PositionIn(L2, 'a'));
+end;
+
+{ Final review Minor 3: the wait is the caller's. Asked for none, a save gives up at once,
+  where the default waits LibrarySaveWaitMs (a longer wait: the main window's close,
+  TMainFormTest.CloseWaitsLongerForTheLibrary). }
+procedure TLibraryTest.SaveWaitsAsLongAsAsked;
+var
+  Lock: TFileLock;
+  Start, Took: QWord;
+begin
+  L.SetPlace(L.OpenBook(FA, T1), 42, 1000, '');
+  AssertTrue('the other copy has the lock', TFileLock.Acquire(FLibFile, 100, Lock));
+  try
+    Start := GetTickCount64;
+    L.Save(0);
+    Took := GetTickCount64 - Start;
+  finally
+    Lock.Free;
+  end;
+  AssertTrue('no wait: given up at once (' + IntToStr(Took) + ' ms)', Took < 500);
+  AssertTrue('the change is kept', L.Dirty);
+  AssertEquals('skipped', 1, L.SkippedSaves);
+  L.Save(0);
+  AssertFalse('free: written without a wait', L.Dirty);
+  L2 := Reload;
+  AssertEquals(42, PositionIn(L2, 'a'));
 end;
 
 procedure TLibraryTest.UnreadableFileCountsAsSkipped;

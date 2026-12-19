@@ -54,7 +54,7 @@ resourcestring
   rsSettingsReset = '设置文件已损坏，已另存一份并恢复默认设置。';
   rsSettingsUnreadable = '设置文件读不出来，本次对设置的改动不会保存。';
   rsLibraryReset = '书库文件已损坏，已另存一份并新建书库。';
-  rsLibraryUnreadable = '书库文件读不出来，本次的阅读进度不会保存。';
+  rsLibraryUnreadable = '书库文件暂时读不出来，阅读进度先留在内存里，能读时再保存。';
   rsSaveFailed = '保存失败：%s';
   rsLibraryNewer = '书库文件来自更新版本的 TyReader，本次的改动不会保存。';
   rsLibrarySetAside = '书库文件在运行中损坏了，已另存一份，并用本窗口里的书库重写。';

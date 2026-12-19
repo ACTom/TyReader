@@ -119,8 +119,9 @@ type
       rest of the run, since this build would drop what the newer one added.
     - One save at a time. A save holds <file>.lock from its read to its write, so no copy
       writes between another's read and write (the later write would drop the earlier
-      one's changes). A save that does not get the lock in LibrarySaveWaitMs writes nothing
-      and keeps every mark, as one that cannot read the file does (SkippedSaves counts both).
+      one's changes). A save that does not get the lock in its wait (LibrarySaveWaitMs by
+      default) writes nothing and keeps every mark, as one that cannot read the file does
+      (SkippedSaves counts both).
     A successful save clears every mark: the place and details groups, the bookmarks'
     Changed flags, the removals and the time added. }
   TLibrary = class
@@ -179,13 +180,13 @@ type
       while memory holds records makes the library dirty: the next save writes it back. }
     procedure Reload;
     { Reads the file again and writes it merged with this run's changes, holding the
-      file's lock (TFileLock) from the read to the write. No-op when nothing changed; when
-      another copy holds the lock past LibrarySaveWaitMs, or the file cannot be read now (it
-      may be intact on disk): Dirty stays True, SkippedSaves counts it and the next save
-      tries again; and once NewerFormat is set (Dirty stays True). Raises when writing
-      fails, and at once when the lock file cannot be created or written at all (see
-      TFileLock.Acquire); Dirty then stays True. }
-    procedure Save;
+      file's lock (TFileLock) from the read to the write; another copy's lock is waited for
+      up to AWaitMs (0: one try). No-op when nothing changed; when another copy holds the
+      lock past AWaitMs, or the file cannot be read now (it may be intact on disk): Dirty
+      stays True, SkippedSaves counts it and the next save tries again; and once NewerFormat
+      is set (Dirty stays True). Raises when writing fails, and at once when the lock file
+      cannot be created or written at all (see TFileLock.Acquire); Dirty then stays True. }
+    procedure Save(AWaitMs: Integer = LibrarySaveWaitMs);
     property Count: Integer read GetCount;
     property Dirty: Boolean read FDirty;
     property LoadResult: TJsonLoadResult read FLoadResult;   // of the read at Create
@@ -198,7 +199,7 @@ type
     { Reads after the one at Create that found the file corrupt and set it aside. }
     property SetAsideCount: Integer read FSetAsideCount;
     { Saves in a row that wrote nothing although the library was dirty: the file could not
-      be read, or another copy held the lock past LibrarySaveWaitMs. 0 after a save that
+      be read, or another copy held the lock past the save's wait. 0 after a save that
       wrote. A save that raises, and one held back by NewerFormat, leave it as it is. }
     property SkippedSaves: Integer read FSkippedSaves;
   end;
@@ -922,7 +923,7 @@ begin
     end;
 end;
 
-procedure TLibrary.Save;
+procedure TLibrary.Save(AWaitMs: Integer);
 var
   Lock: TFileLock;
   Root, Item, MarkItem: TJSONObject;
@@ -935,7 +936,7 @@ begin
   if not FDirty then
     Exit;
   // the read, the merge and the write go together: no other copy writes in between
-  if not TFileLock.Acquire(FFileName, LibrarySaveWaitMs, Lock) then
+  if not TFileLock.Acquire(FFileName, AWaitMs, Lock) then
   begin
     Inc(FSkippedSaves);   // another copy holds the file; a later save tries again
     Exit;

@@ -372,6 +372,7 @@ object MainForm: TMainForm
     Max = 10000
     PageSize = 400
     OnChange = ReadScrollChange
+    OnMouseEnter = ReadScrollMouseEnter
     OnScroll = ReadScrollScroll
   end
   object ReadColumn: TTyPanel
