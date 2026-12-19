@@ -65,6 +65,8 @@ lazbuild TyReader.lpi
 
 生成 `TyReader.exe`（Linux 和 macOS 上没有 `.exe` 后缀）。目前只在 Windows 上编译和运行过，其他平台还没有验证。
 
+程序启动时从它旁边的 `languages` 文件夹加载 TyControls 对话框的中文文字（`tycontrols.strconsts.zh_CN.po`，从 TyControls 的 `languages` 目录原样复制而来；TyControls 的界面文字变了要重新复制）。发布时要把这个文件夹和程序放在一起，缺了它对话框按钮会是英文。
+
 ## 运行测试
 
 ```
@@ -95,5 +97,3 @@ powershell -File tools\make-fixtures.ps1
 ## 许可证
 
 计划沿用 AwayReader 的 Apache-2.0 许可证；许可证文件还没有加入仓库。
-
-`languages/tycontrols.strconsts.zh_CN.po` is copied from TyControls (the Chinese captions of its dialogs); refresh it when TyControls' strings change.
