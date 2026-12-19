@@ -44,6 +44,7 @@ type
     procedure OnlyChangedShortcutsAreWritten;
     procedure UnknownShortcutEntriesAreDropped;
     procedure SchemeColorsArePinned;
+    procedure HanConversionRoundTripsAndFallsBack;
     procedure RecoversFromBakWhenTargetMissing;
     procedure RecoversFromCompleteTmpWhenTargetMissing;
     procedure IgnoresBrokenTmpWhenTargetMissing;
@@ -684,6 +685,33 @@ begin
   AssertFalse(SchemeColors('theme', B, X));
   AssertFalse(SchemeColors('custom', B, X));
   AssertFalse(SchemeColors('', B, X));
+end;
+
+procedure TSettingsTest.HanConversionRoundTripsAndFallsBack;
+const
+  // a typed array: an inline ['simplified', ...] cuts every item to the first one's length
+  Keys: array[0..2] of string = ('simplified', 'traditional', 'none');
+var
+  V: string;
+begin
+  S := DefaultSettings;
+  AssertEquals('none', S.HanConversion);
+  for V in Keys do
+  begin
+    S.HanConversion := V;
+    SaveSettings(FFile, S);
+    AssertTrue(LoadSettings(FFile, T) = jlOk);
+    AssertEquals(V, T.HanConversion);
+  end;
+  WriteFixture('{"hanConversion": "Traditional"}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('unknown: none', 'none', T.HanConversion);
+  WriteFixture('{"hanConversion": 2}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('wrong type: none', 'none', T.HanConversion);
+  WriteFixture('{}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('missing: none', 'none', T.HanConversion);
 end;
 
 initialization

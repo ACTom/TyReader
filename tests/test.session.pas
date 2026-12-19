@@ -8,7 +8,7 @@ interface
 uses
   Classes, SysUtils, fpcunit, testregistry, LConvEncoding,
   tyreader.encoding, tyreader.formats, tyreader.textdoc, tyreader.layout, tyreader.pager,
-  tyreader.bookshelf, tyreader.toc, tyreader.session, test.support;
+  tyreader.bookshelf, tyreader.toc, tyreader.hanconv, tyreader.session, test.support;
 
 type
   TSessionTest = class(TTestCase)
@@ -68,6 +68,11 @@ type
     procedure ImporterChaptersAreTheToc;
     procedure FixedEncodingCannotBeChanged;
     procedure SetTocPatternNeedsAnOpenBook;
+    procedure ConversionRebuildsTheDocAndToc;
+    procedure ConversionConvertsImporterChapters;
+    procedure PlaceStoredInOneConversionIsFoundInAnother;
+    procedure ChangeEncodingKeepsTheConversion;
+    procedure ConversionWithoutABook;
   end;
 
 implementation
@@ -1042,6 +1047,150 @@ begin
   Err := 'x';
   AssertFalse(S.SetTocPattern('^Part', Err));
   AssertEquals('no message of its own', '', Err);
+end;
+
+procedure TSessionTest.ConversionRebuildsTheDocAndToc;
+var
+  Path: string;
+  Plain: UnicodeString;
+  Before: TTocEntries;
+  I: Integer;
+begin
+  Path := FDir + 'toc.txt';
+  WriteFile(Path, cTocBook);
+  AssertTrue(S.Open(Path, T1, SErr));
+  AssertTrue('no conversion by default', S.Conversion = hcNone);
+  Plain := S.Doc.Text;
+  Before := Copy(S.Toc);
+  S.NotePosition(12);
+  S.SetConversion(hcTraditional);
+  AssertTrue(S.Conversion = hcTraditional);
+  AssertTrue('the text is converted', S.Doc.Text = ConvertHan(Plain, hcTraditional));
+  AssertTrue(Pos(UTF8Decode('第二章 發展'), S.Doc.Text) > 0);
+  AssertEquals('the same length', Length(Plain), S.Doc.Length);
+  AssertEquals(Length(Before), Length(S.Toc));
+  for I := 0 to High(Before) do
+  begin
+    AssertEquals('the same place', Before[I].Position, S.Toc[I].Position);
+    AssertTrue('the title converted', S.Toc[I].Title = ConvertHan(Before[I].Title, hcTraditional));
+  end;
+  AssertTrue(S.Toc[2].Title = UTF8Decode('第三章 結尾'));
+  AssertEquals('StartPos unchanged', 0, S.StartPos);
+  S.SetConversion(hcSimplified);
+  AssertTrue('from the original text', S.Doc.Text = ConvertHan(Plain, hcSimplified));
+  S.SetConversion(hcNone);
+  AssertTrue('back to the original', S.Doc.Text = Plain);
+  AssertTrue(S.Toc[1].Title = UTF8Decode('第二章 发展'));
+  // the place noted before the conversions is still the one stored
+  S.Close;
+  AssertTrue(S.Open(Path, T2, SErr));
+  AssertEquals(12, S.StartPos);
+end;
+
+{ cTocBook, normalized, with chapters of its own that read differently in traditional. }
+function HanChapterImporter(const AFileName: string; AEncoding: TBookEncoding;
+  out AContent: TBookContent): TLoadError;
+begin
+  AContent.Text := NormalizeText(UTF8Decode(cTocBook));
+  AContent.Encoding := beUTF16LE;
+  AContent.FixedEncoding := True;
+  SetLength(AContent.Chapters, 2);
+  AContent.Chapters[0].Title := UTF8Decode('开始');
+  AContent.Chapters[0].Position := 0;
+  AContent.Chapters[1].Title := UTF8Decode('发展');
+  AContent.Chapters[1].Position := Pos(UTF8Decode('第二章'), AContent.Text) - 1;
+  Result := leNone;
+end;
+
+procedure TSessionTest.ConversionConvertsImporterChapters;
+var
+  Path: string;
+begin
+  Path := FDir + 'own.hanc';
+  WriteFile(Path, 'x');
+  RegisterImporter('.hanc', @HanChapterImporter);
+  try
+    S.SetConversion(hcTraditional);
+    AssertTrue(S.Open(Path, T1, SErr));
+    AssertEquals(2, Length(S.Toc));
+    AssertTrue('opened converted', S.Toc[0].Title = UTF8Decode('開始'));
+    AssertTrue(S.Toc[1].Title = UTF8Decode('發展'));
+    AssertEquals(Pos(UTF8Decode('第二章'), S.Doc.Text) - 1, S.Toc[1].Position);
+    S.SetConversion(hcNone);
+    AssertTrue('from the importer''s own titles', S.Toc[1].Title = UTF8Decode('发展'));
+    S.SetConversion(hcTraditional);
+    AssertTrue(S.SetTocPattern('^第', Err));
+    AssertTrue('a rule: titles from the converted text',
+      S.Toc[1].Title = UTF8Decode('第二章 發展'));
+    AssertTrue(S.SetTocPattern('', Err));
+    AssertTrue('the importer''s again, converted', S.Toc[1].Title = UTF8Decode('發展'));
+  finally
+    UnregisterImporter('.hanc');
+  end;
+end;
+
+{ A place and a bookmark stored while the book showed simplified are found by their excerpts
+  when it shows traditional and the text has grown, and the other way round. }
+procedure TSessionTest.PlaceStoredInOneConversionIsFoundInAnother;
+var
+  Path: string;
+  Book: RawByteString;
+  I: Integer;
+  Marks: TBookmarks;
+begin
+  Path := FDir + 'hans.txt';
+  Book := '';
+  for I := 1 to 20 do
+    Book := Book + cHans;
+  WriteFile(Path, Book);
+  AssertTrue(S.Open(Path, T1, SErr));
+  S.NotePosition(100);
+  AssertTrue(S.AddBookmark(200, T1) <> '');
+  S.Close;
+  AppendFile(Path, Book);
+  S.SetConversion(hcTraditional);
+  AssertTrue(S.Open(Path, T2, SErr));
+  AssertTrue('shown traditional', Pos(UTF8Decode('簡體'), S.Doc.Text) > 0);
+  AssertEquals('the place, not scaled', 100, S.StartPos);
+  Marks := S.Bookmarks;
+  AssertEquals(1, Length(Marks));
+  AssertEquals('the bookmark, not scaled', 200, Marks[0].Position);
+  // stored while traditional, found while simplified
+  S.NotePosition(150);
+  S.Close;
+  AppendFile(Path, Book);
+  S.SetConversion(hcNone);
+  AssertTrue(S.Open(Path, T2 + 1, SErr));
+  AssertEquals(150, S.StartPos);
+  AssertEquals(200, S.Bookmarks[0].Position);
+end;
+
+procedure TSessionTest.ChangeEncodingKeepsTheConversion;
+var
+  Big5Text: UnicodeString;
+begin
+  S.SetConversion(hcTraditional);
+  AssertTrue(S.Open(FGbk, T1, SErr));
+  AssertTrue(S.Doc.Text = ConvertHan(UTF8Decode(cHans), hcTraditional));
+  AssertTrue(S.ChangeEncoding(beBig5, SErr));
+  S.SetConversion(hcNone);
+  Big5Text := S.Doc.Text;
+  AssertTrue('read as Big5', Big5Text <> UTF8Decode(cHans));
+  S.SetConversion(hcTraditional);
+  AssertTrue('the original is the Big5 reading', S.Doc.Text = ConvertHan(Big5Text, hcTraditional));
+  AssertTrue(S.ChangeEncoding(beAuto, SErr));
+  AssertTrue('still traditional', S.Doc.Text = ConvertHan(UTF8Decode(cHans), hcTraditional));
+  AssertTrue(S.Conversion = hcTraditional);
+end;
+
+procedure TSessionTest.ConversionWithoutABook;
+begin
+  S.SetConversion(hcSimplified);
+  AssertTrue(S.Conversion = hcSimplified);
+  AssertNull(S.Doc);
+  AssertEquals(0, Length(S.Toc));
+  S.Close;
+  AssertTrue('a global setting: closing keeps it', S.Conversion = hcSimplified);
 end;
 
 initialization

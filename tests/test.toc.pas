@@ -38,6 +38,7 @@ type
     procedure FortyCharsIsTheLongestTitle;
     procedure TieGoesToTheEarlierPreset;
     procedure PresetAccessors;
+    procedure TraditionalHeadings;
   end;
 
 implementation
@@ -503,6 +504,23 @@ begin
   AssertEquals('', TocPresetKey(TocPresetCount));
   AssertTrue(TocPresetPattern(-1) = '');
   AssertTrue(TocPresetPattern(TocPresetCount) = '');
+end;
+
+{ The chinese preset also reads the traditional forms, as a book converted to traditional (or
+  one written in it) shows them: 節 兩 萬 課 後記/后記 尾聲 終章. }
+procedure TTocTest.TraditionalHeadings;
+var
+  D: TTextDoc;
+  T: TTocEntries;
+begin
+  D := BuildFrom(['第一節 風雨', '正文。', '第三節課', '第兩千章', '第一萬章', '後記', '后記 一',
+    '尾聲', '終章'], '', T);
+  try
+    AssertTrue('found ' + string(UTF8Encode(Titles(T))),
+      Titles(T) = UnicodeString('第一節 風雨|第兩千章|第一萬章|後記|后記 一|尾聲|終章'));
+  finally
+    D.Free;
+  end;
 end;
 
 initialization

@@ -37,7 +37,8 @@ function TocIndexAt(const AToc: TTocEntries; APos: Integer): Integer;
 implementation
 
 const
-  Numerals = '0-9０-９零〇一二三四五六七八九十百千万两';
+  // simplified and traditional forms: a book may be written in either, or converted
+  Numerals = '0-9０-９零〇一二三四五六七八九十百千万萬两兩';
   SentenceMarks = '。！？，,!?';
   NoSentence = '[^' + SentenceMarks + ']*';
   Digit = '[0-9０-９]';
@@ -60,6 +61,8 @@ end;
 
 { chinese: 第N章 (回 节 卷 集 部 篇), after an optional 正文, 卷N or 第N卷 (and the like), with no
   sentence after it; 第N回合… and 第N节课… are no headings. Also 卷N and the special headings.
+  The characters that differ in traditional are there in both forms (节節 课課 万萬 两兩
+  后记後記 尾声尾聲 终章終章), so the TOC of a converted text finds the same chapters.
   english: Chapter or Chap. and an Arabic or Roman number; a Roman number is all upper or all
   lower case, so "Chapter Mix" is no heading.
   number: 1-4 digits, alone or with a separator and a title, but not 1900-2099 (years) and not
@@ -73,9 +76,10 @@ begin
          + '第[' + Numerals + ']+'
          + '([章卷集部篇]' + NoSentence
          + '|回([^合' + SentenceMarks + ']' + NoSentence + ')?'
-         + '|节([^课' + SentenceMarks + ']' + NoSentence + ')?)'
+         + '|[节節]([^课課' + SentenceMarks + ']' + NoSentence + ')?)'
          + '|卷[' + Numerals + ']+' + NoSentence
-         + '|(序章|序言|楔子|引子|前言|尾声|后记|终章|番外)' + NoSentence + ')$';
+         + '|(序章|序言|楔子|引子|前言|尾声|尾聲|后记|后記|後記|终章|終章|番外)'
+         + NoSentence + ')$';
     1: Result := '^[Cc][Hh][Aa][Pp]([Tt][Ee][Rr]|\.)\s*([0-9]+|[IVXLCDM]+|[ivxlcdm]+)\b';
     2: Result := '^(' + Digit + '{1,3}|[03-9０３-９]' + Digit + '{3}|[1１][0-8０-８]' + Digit
          + '{2}|[2２][1-9１-９]' + Digit + '{2})'

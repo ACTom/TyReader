@@ -43,6 +43,7 @@ type
     SidebarVisible: Boolean;
     SidebarWidth: Integer;    // logical px, SidebarMinWidth..SidebarMaxWidth
     SidebarTab: Integer;      // 0..SidebarTabCount - 1
+    HanConversion: string;    // 'none' | 'simplified' | 'traditional' (HanConversionKey)
   end;
 
 function DefaultSettings: TReaderSettings;
@@ -55,7 +56,7 @@ procedure SaveSettings(const AFileName: string; const ASettings: TReaderSettings
 implementation
 
 uses
-  SysUtils, fpjson;
+  SysUtils, fpjson, tyreader.hanconv;
 
 function SchemeColors(const AScheme: string; out ABack, AText: Cardinal): Boolean;
 begin
@@ -177,6 +178,7 @@ begin
   Result.SidebarVisible := True;
   Result.SidebarWidth := 260;
   Result.SidebarTab := 0;
+  Result.HanConversion := HanConversionKey(hcNone);
 end;
 
 function LoadSettings(const AFileName: string; out ASettings: TReaderSettings): TJsonLoadResult;
@@ -243,6 +245,9 @@ begin
     ASettings.SidebarTab := JsonInt(O, 'sidebarTab', D.SidebarTab, Low(Integer), High(Integer));
     if (ASettings.SidebarTab < 0) or (ASettings.SidebarTab >= SidebarTabCount) then
       ASettings.SidebarTab := D.SidebarTab;
+    // anything but a known key is no conversion
+    ASettings.HanConversion := HanConversionKey(HanConversionFromKey(
+      JsonStr(O, 'hanConversion', D.HanConversion)));
   finally
     O.Free;
   end;
@@ -290,6 +295,7 @@ begin
     O.Add('sidebarVisible', ASettings.SidebarVisible);
     O.Add('sidebarWidth', ASettings.SidebarWidth);
     O.Add('sidebarTab', ASettings.SidebarTab);
+    O.Add('hanConversion', ASettings.HanConversion);
     Sc := nil;
     for C := Low(TCommand) to High(TCommand) do
       if not SameShortcuts(ASettings.Shortcuts[C], DefaultShortcuts(C)) then

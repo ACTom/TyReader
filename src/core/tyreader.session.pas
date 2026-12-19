@@ -5,7 +5,7 @@ unit tyreader.session;
 interface
 
 uses
-  tyreader.encoding, tyreader.textdoc, tyreader.bookshelf, tyreader.toc;
+  tyreader.encoding, tyreader.textdoc, tyreader.bookshelf, tyreader.toc, tyreader.hanconv;
 
 const
   BookmarkExcerptChars = 30;   // also used for PlaceExcerpt
@@ -14,7 +14,8 @@ const
   AExcerpt <> '' and ADoc.Excerpt(APos, BookmarkExcerptChars) starts with it (text appended
   after, or changed only after, the place): APos, clamped. Otherwise:
   ScalePosition(APos, AOldLength, ADoc.Length). AExcerpt is UTF-8, as the library keeps it;
-  the two are compared as decoded text. }
+  the two are compared as decoded text, both converted to simplified: an excerpt stored while
+  the book showed another conversion matches too. }
 function RelocatePosition(ADoc: TTextDoc; APos, AOldLength: Integer;
   const AExcerpt: string): Integer;
 
@@ -38,6 +39,9 @@ type
     FTocTruncated: Boolean;
     FOwnChapters: TTocEntries;   // the chapters the book's format gave; nil for TXT
     FFixedEncoding: Boolean;     // the book's format fixes its encoding
+    FConversion: THanConversion;
+    FOriginal: UnicodeString;    // the open book's normalized text before conversion; with
+                                 // hcNone the same string as FDoc.Text, not a copy
     function GetIsOpen: Boolean;
     function GetCanChangeEncoding: Boolean;
     function KnownEncoding(const APath, AFingerprint: string): TBookEncoding;
@@ -75,6 +79,11 @@ type
     function AddBookmark(APos: Integer; ANow: TDateTime): string;
     function RenameBookmark(const AId, AName: string): Boolean;
     function RemoveBookmark(const AId: string): Boolean;
+    { A global setting, kept across books (also set with no book open). Rebuilds Doc from the
+      unconverted text and the TOC on it; the text keeps its length, so StartPos, the noted
+      place, bookmarks and TOC positions stay where they are. The caller gives its view the
+      new Doc at once: the old one is freed. }
+    procedure SetConversion(AMode: THanConversion);
     procedure AddReadingTime(ASeconds: Integer);
     function ReadSeconds: Integer;   // 0 when no book is open
     property IsOpen: Boolean read GetIsOpen;
@@ -85,6 +94,7 @@ type
     property StartPos: Integer read FStartPos;
     property Toc: TTocEntries read FToc;   // empty when no book is open
     property TocTruncated: Boolean read FTocTruncated;
+    property Conversion: THanConversion read FConversion;   // hcNone until set
   end;
 
 implementation
@@ -103,6 +113,25 @@ begin
   end;
 end;
 
+{ The document of ARaw as AMode shows it, and in AOriginal its normalized text before
+  conversion. With hcNone the two are one string. }
+function NewDocument(const ARaw: UnicodeString; AMode: THanConversion;
+  out AOriginal: UnicodeString): TTextDoc;
+var
+  Plain: TTextDoc;
+begin
+  Plain := TTextDoc.Create(ARaw);
+  AOriginal := Plain.Text;
+  if AMode = hcNone then
+    Exit(Plain);
+  try
+    // same length and the same line breaks: the paragraphs are the same
+    Result := TTextDoc.Create(ConvertHan(AOriginal, AMode));
+  finally
+    Plain.Free;   // its text lives on in AOriginal
+  end;
+end;
+
 function RelocatePosition(ADoc: TTextDoc; APos, AOldLength: Integer;
   const AExcerpt: string): Integer;
 var
@@ -116,9 +145,9 @@ begin
     if Result < 0 then
       Result := 0;
     // the excerpt never splits a surrogate pair, so a prefix of it ends on a whole character
-    Old := UTF8Decode(AExcerpt);
-    if (Old <> '') and
-      (Copy(ADoc.Excerpt(Result, BookmarkExcerptChars), 1, Length(Old)) = Old) then
+    Old := ConvertHan(UTF8Decode(AExcerpt), hcSimplified);
+    if (Old <> '') and (ConvertHan(Copy(ADoc.Excerpt(Result, BookmarkExcerptChars), 1,
+      Length(Old)), hcSimplified) = Old) then
       Exit;
   end;
   Result := ScalePosition(APos, AOldLength, ADoc.Length);
@@ -190,16 +219,18 @@ begin
 end;
 
 { The chapters the book's format gave become the TOC: a copy, at most MaxTocEntries of them,
-  as BuildToc would list. }
+  as BuildToc would list, the titles converted as the text is. }
 procedure TReaderSession.UseOwnChapters;
 var
-  N: Integer;
+  N, I: Integer;
 begin
   N := Length(FOwnChapters);
   FTocTruncated := N > MaxTocEntries;
   if FTocTruncated then
     N := MaxTocEntries;
   FToc := Copy(FOwnChapters, 0, N);
+  for I := 0 to High(FToc) do
+    FToc[I].Title := ConvertHan(FToc[I].Title, FConversion);
 end;
 
 procedure TReaderSession.BuildBookToc;
@@ -224,6 +255,7 @@ begin
   StorePosition;
   FLibrary.Reading := nil;
   FreeAndNil(FDoc);
+  FOriginal := '';
   FBook := nil;
   FStartPos := 0;
   FPos := 0;
@@ -249,6 +281,7 @@ var
   Content: TBookContent;
   NewDoc, OldDoc: TTextDoc;
   Rec: TBookRecord;
+  Original: UnicodeString;
 begin
   Result := False;
   AError := seNone;
@@ -268,7 +301,7 @@ begin
   if AError <> seNone then
     Exit;
   // the text of a book with chapters of its own is normalized already: their places hold
-  NewDoc := TTextDoc.Create(Content.Text);
+  NewDoc := NewDocument(Content.Text, FConversion, Original);
   Content.Text := '';
   try
     Rec := FLibrary.OpenBook(APath, ANow);
@@ -289,6 +322,7 @@ begin
   StorePosition;   // the previous book's place, in its own text
   OldDoc := FDoc;
   FDoc := NewDoc;
+  FOriginal := Original;
   FBook := Rec;
   FOwnChapters := Content.Chapters;
   FFixedEncoding := Content.FixedEncoding;
@@ -314,6 +348,7 @@ function TReaderSession.ChangeEncoding(AEncoding: TBookEncoding;
 var
   Content: TBookContent;
   NewDoc: TTextDoc;
+  Original: UnicodeString;
 begin
   AError := seNone;
   if FBook = nil then
@@ -329,11 +364,13 @@ begin
   AError := SessionError(LoadBook(FBook.Path, AEncoding, Content));
   if AError <> seNone then
     Exit(False);
-  NewDoc := TTextDoc.Create(Content.Text);
+  NewDoc := NewDocument(Content.Text, FConversion, Original);
+  Content.Text := '';
   FStartPos := ScalePosition(FPos, FDoc.Length, NewDoc.Length);
   FPos := FStartPos;
   FDoc.Free;
   FDoc := NewDoc;
+  FOriginal := Original;
   FOwnChapters := Content.Chapters;
   FFixedEncoding := Content.FixedEncoding;
   FLibrary.SetEncoding(FBook, EncodingToName(AEncoding));
@@ -439,6 +476,29 @@ end;
 function TReaderSession.RemoveBookmark(const AId: string): Boolean;
 begin
   Result := (FBook <> nil) and FLibrary.RemoveBookmark(FBook, AId);
+end;
+
+procedure TReaderSession.SetConversion(AMode: THanConversion);
+var
+  NewDoc: TTextDoc;
+begin
+  if AMode = FConversion then
+    Exit;
+  if FBook = nil then
+  begin
+    FConversion := AMode;
+    Exit;
+  end;
+  if AMode = hcNone then
+    NewDoc := TTextDoc.Create(FOriginal)
+  else
+    NewDoc := TTextDoc.Create(ConvertHan(FOriginal, AMode));
+  FConversion := AMode;
+  FDoc.Free;
+  FDoc := NewDoc;
+  if AMode = hcNone then
+    FOriginal := FDoc.Text;   // one string again, not two equal ones
+  BuildBookToc;
 end;
 
 procedure TReaderSession.AddReadingTime(ASeconds: Integer);

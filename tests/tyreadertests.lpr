@@ -9,7 +9,7 @@ uses
   tyreader.paths, tyreader.formats.umd, tyreader.formats.epub, test.support,
   test.smoke, test.encoding, test.formats, test.textdoc, test.toc, test.layout, test.pager, test.settings,
   test.bookshelf, test.session, test.view, test.mainform, test.cmdline, test.settingsform, test.search, test.tocrulesform, test.lang, test.commands, test.copyform,
-  test.umd, test.epub;
+  test.umd, test.epub, test.hanconv;
 
 type
   TTyTestRunner = class(consoletestrunner.TTestRunner)
