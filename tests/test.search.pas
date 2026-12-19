@@ -18,7 +18,8 @@ type
     procedure PlainHitsDoNotOverlap;
     procedure ChineseText;
     procedure RegexFindsPatterns;
-    procedure RegexIgnoresCaseUnlessToldNot;
+    procedure RegexIsCaseSensitiveUnlessToldNot;
+    procedure RegexLinesAreParagraphs;
     procedure EmptyMatchesAreSkipped;
     procedure InvalidRegexReportsError;
     procedure EmptyQueryFindsNothing;
@@ -83,15 +84,30 @@ begin
   AssertEquals(2, H[1].Length);
 end;
 
-procedure TSearchTest.RegexIgnoresCaseUnlessToldNot;
+procedure TSearchTest.RegexIsCaseSensitiveUnlessToldNot;
 var
   H: TSearchHits;
 begin
   AssertTrue(Find('Abc abc', 'abc', True, H));
-  AssertEquals(2, Length(H));
-  AssertTrue(Find('Abc abc', '(?-i)abc', True, H));
   AssertEquals(1, Length(H));
   AssertEquals(4, H[0].Position);
+  AssertTrue(Find('Abc abc', '(?i)abc', True, H));
+  AssertEquals(2, Length(H));
+end;
+
+procedure TSearchTest.RegexLinesAreParagraphs;
+var
+  H: TSearchHits;
+  T: UnicodeString;
+begin
+  T := 'ab' + #10 + 'cd';
+  AssertTrue(Find(T, '^c', True, H));
+  AssertEquals(1, Length(H));
+  AssertEquals(3, H[0].Position);
+  AssertTrue(Find(T, 'b.c', True, H));
+  AssertEquals(0, Length(H));
+  AssertTrue(Find(T, 'b\nc', True, H));
+  AssertEquals(1, Length(H));
 end;
 
 procedure TSearchTest.EmptyMatchesAreSkipped;
@@ -191,7 +207,7 @@ var
   Trunc: Boolean;
   Err: string;
   T: QWord;
-  Para, Hit: UnicodeString;
+  Para, Hit, Head: UnicodeString;
   I: Integer;
 begin
   Para := UTF8Decode('他说今天的天气不错，信上写着很多事情，窗外一片安静。') + #10;
@@ -202,6 +218,9 @@ begin
   // a sparse sprinkling of the regex target
   for I := 0 to 999 do
     Move(Hit[1], S[1 + I * 4999], Length(Hit) * SizeOf(WideChar));
+  Head := UTF8Decode('第') + UnicodeString('123') + UTF8Decode('章');
+  for I := 0 to 499 do
+    Move(Head[1], S[1 + I * 9973 + 7], Length(Head) * SizeOf(WideChar));
   T := GetTickCount64;
   AssertTrue(FindAll(S, UTF8Decode('今天'), False, H, Trunc, Err));
   T := GetTickCount64 - T;
@@ -211,6 +230,11 @@ begin
   AssertTrue(FindAll(S, UTF8Decode('雨.{0,4}下'), True, H, Trunc, Err));
   T := GetTickCount64 - T;
   AssertTrue('regex ' + IntToStr(T) + ' ms', T < 1500);
+  AssertTrue(Length(H) > 0);
+  T := GetTickCount64;
+  AssertTrue(FindAll(S, UTF8Decode('第\d+章'), True, H, Trunc, Err));
+  T := GetTickCount64 - T;
+  AssertTrue('regex with escape ' + IntToStr(T) + ' ms', T < 1500);
   AssertTrue(Length(H) > 0);
 end;
 

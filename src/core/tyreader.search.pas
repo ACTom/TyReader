@@ -15,8 +15,9 @@ const
   MaxSearchHits = 100000;
 
 { All non-overlapping matches, in order. Plain text: ASCII letters match either case.
-  Regex: uregexpr with ModifierI on (a pattern may turn it off with (?-i)); a match of length
-  0 is not a hit and the search moves on one character. False with AError when AQuery is ''
+  Regex: uregexpr, case-sensitive unless the pattern says (?i) (case-insensitive matching makes
+  uregexpr about 20 times slower over a book); ^ and $ match at line (paragraph) boundaries and
+  '.' does not match a line break; a match of length 0 is not a hit and the search moves on one character. False with AError when AQuery is ''
   or the pattern does not compile. ATruncated: the search stopped at MaxSearchHits. }
 function FindAll(const AText, AQuery: UnicodeString; ARegex: Boolean;
   out AHits: TSearchHits; out ATruncated: Boolean; out AError: string): Boolean;
@@ -34,23 +35,6 @@ implementation
 
 uses
   SysUtils, uregexpr;
-
-// True when the pattern holds a letter that has another case. TRegExpr drops its start-character
-// shortcut while ModifierI is on (about 20 times slower over a book), so a pattern without such a
-// letter (all Chinese, say) loses nothing by running case-sensitive.
-function HasCasedLetter(const S: UnicodeString): Boolean;
-var
-  I: Integer;
-  C: UnicodeString;
-begin
-  for I := 1 to Length(S) do
-  begin
-    C := S[I];
-    if WideLowerCase(C) <> WideUpperCase(C) then
-      Exit(True);
-  end;
-  Result := False;
-end;
 
 function FoldAscii(const S: UnicodeString): UnicodeString;
 var
@@ -112,7 +96,9 @@ begin
   begin
     Re := TRegExpr.Create;
     try
-      Re.ModifierI := HasCasedLetter(AQuery);
+      Re.ModifierI := False;
+      Re.ModifierM := True;
+      Re.ModifierS := False;
       try
         Re.Expression := AQuery;
         Re.Compile;
@@ -125,24 +111,36 @@ begin
           Exit(False);
         end;
       end;
-      Re.InputString := AText;
-      Next := 1;
-      while (Next <= Length(AText)) and Re.ExecPos(Next) do
-      begin
-        P := Re.MatchPos[0];
-        if Re.MatchLen[0] = 0 then
+      try
+        Re.InputString := AText;
+        Next := 1;
+        while (Next <= Length(AText)) and Re.ExecPos(Next) do
         begin
-          // an empty match is never a hit; step on one character
-          Next := P + 1;
-          Continue;
+          P := Re.MatchPos[0];
+          if Re.MatchLen[0] = 0 then
+          begin
+            // an empty match is never a hit; step on one character
+            Next := P + 1;
+            Continue;
+          end;
+          if Count >= MaxSearchHits then
+          begin
+            ATruncated := True;
+            Break;
+          end;
+          AddHit(AHits, Count, P - 1, Re.MatchLen[0]);
+          Next := P + Re.MatchLen[0];
         end;
-        if Count >= MaxSearchHits then
+      except
+        on E: Exception do
         begin
-          ATruncated := True;
-          Break;
+          AHits := nil;
+          ATruncated := False;
+          AError := E.Message;
+          if AError = '' then
+            AError := 'regex failed';
+          Exit(False);
         end;
-        AddHit(AHits, Count, P - 1, Re.MatchLen[0]);
-        Next := P + Re.MatchLen[0];
       end;
     finally
       Re.Free;
