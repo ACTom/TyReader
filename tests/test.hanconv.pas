@@ -18,6 +18,7 @@ type
     procedure FiveMillionCharsInASecond;
     procedure TablesAreLargeAndSorted;
     procedure KeysRoundTrip;
+    procedure WindowsTableErrorsAreOverridden;
   end;
 
 implementation
@@ -137,6 +138,19 @@ begin
   AssertTrue(HanConversionFromKey('') = hcNone);
   AssertTrue(HanConversionFromKey('Traditional') = hcNone);
   AssertTrue(HanConversionFromKey('zh-TW') = hcNone);
+end;
+
+{ The generator's overrides of LCMapStringEx's clear errors. 后 stays: 皇后 or 以後, a table of
+  single characters cannot tell. }
+procedure THanConvTest.WindowsTableErrorsAreOverridden;
+begin
+  AssertTrue(string(UTF8Encode(ConvertHan('後絳', hcSimplified))),
+    ConvertHan('後絳', hcSimplified) = UnicodeString('后绛'));
+  AssertTrue('絛 is the traditional of 绦', ConvertHan('绦', hcTraditional) = UnicodeString('絛'));
+  AssertTrue(ConvertHan('絛', hcSimplified) = UnicodeString('绦'));
+  AssertTrue('绛 there and back', ConvertHan(ConvertHan('绛', hcTraditional), hcSimplified)
+    = UnicodeString('绛'));
+  AssertTrue('后 is left alone', ConvertHan('后', hcTraditional) = UnicodeString('后'));
 end;
 
 initialization
