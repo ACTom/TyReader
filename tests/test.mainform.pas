@@ -241,6 +241,10 @@ type
     procedure DragsPauseAutoTurn;
     procedure EdgesWaitForADialog;
     procedure SidebarKeyAtTheLeftEdgeWaitsForThePointer;
+    procedure SpeechEngineWaitsForTheWindow;
+    procedure ListeningCountsAsReadingAnywhere;
+    procedure EndOfSessionWaitsLess;
+    procedure BossKeyUsedByACommandIsNotRegistered;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -273,6 +277,8 @@ type
     notes what it would have done (Events, WindowGone, TrayIconOn) and its hot key is a
     TFakeHotKey (NextFakeHotKey, else a new one). ModalOpen says FakeModal. }
   TSpeechMainForm = class(TMainForm)
+  private
+    FPendingEngine: TSpeechEngine;   // NextFakeEngine when the form was made, until asked for
   protected
     function CreateSpeechEngine: TSpeechEngine; override;
     function CreateGlobalHotKey(AOnFire: TNotifyEvent): TGlobalHotKey; override;
@@ -289,6 +295,7 @@ type
     { 'TCopyPageForm paused;ask paused;': the dialogs asked for, which none shows (each is
       cancelled), and whether auto turning waited while each was open. }
     DialogLog: string;
+    EnginesMade: Integer;   // CreateSpeechEngine's calls
     AboutShown: Integer;   // ExecuteAboutDialog's calls; what the dialog had, the last time:
     AboutAppName, AboutVersion, AboutDescription, AboutLicense, AboutLicenseText: string;
     AboutCopyright, AboutHomepage: string;
@@ -297,6 +304,8 @@ type
     TrayIconOn: Boolean;
     FakeModal: Boolean;
     RunningAtSave: string; // the timers (and auto turning, reading aloud) going at the last save
+    constructor Create(TheOwner: TComponent); override;
+    destructor Destroy; override;
     function SettingsDialog: TSettingsForm;
     function FakeHotKey: TFakeHotKey;
     { Auto turning, on, moves the page in a long step: False; it waits (paused): True. }
@@ -335,10 +344,26 @@ begin
   Fire;
 end;
 
+{ The engine is made when the window first shows, or when speech needs it: the one the test
+  made before the form is kept until then. }
+constructor TSpeechMainForm.Create(TheOwner: TComponent);
+begin
+  FPendingEngine := NextFakeEngine;
+  NextFakeEngine := nil;
+  inherited Create(TheOwner);
+end;
+
+destructor TSpeechMainForm.Destroy;
+begin
+  FreeAndNil(FPendingEngine);   // never asked for
+  inherited Destroy;
+end;
+
 function TSpeechMainForm.CreateSpeechEngine: TSpeechEngine;
 begin
-  Result := NextFakeEngine;
-  NextFakeEngine := nil;
+  Inc(EnginesMade);
+  Result := FPendingEngine;
+  FPendingEngine := nil;
   if Result = nil then
     Result := TFakeSpeech.Create;
 end;
@@ -4346,6 +4371,8 @@ var
 begin
   FreeAndNil(F);
   F := TMainForm.Create(nil);
+  AssertTrue('shown until the engine is made', F.actSpeak.Visible);
+  F.EnsureSpeechEngine;   // what the first show queues
   Engine := CreatePlatformSpeech;
   try
     AssertEquals('the command is there when the platform has an engine', Engine.Available,
@@ -4478,10 +4505,10 @@ var
   Msg: TLMKey;
 begin
   UseFakeSpeech(False, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;   // the engine is made for it, and has no voice
   AssertFalse('no speech command', F.actSpeak.Visible);
   AssertFalse('no button', F.SpeakButton.Visible);
-  AssertTrue(F.OpenBookFile(FBook));
-  F.actSpeak.Execute;
   Msg := Default(TLMKey);
   Msg.Msg := LM_KEYDOWN;
   Msg.CharCode := VK_F8;
@@ -4594,7 +4621,8 @@ begin
   S.SpeechVoice := 'Voice B';
   F.ApplySettings(S);
   UseFakeSpeech(True, ['Voice A', 'Voice B']);
-  AssertEquals('the stored rate at start', 3, FFake.Rate);
+  F.EnsureSpeechEngine;   // what the first show queues
+  AssertEquals('the stored rate as the engine is made', 3, FFake.Rate);
   AssertEquals(70, FFake.Volume);
   AssertEquals('Voice B', FFake.Voice);
   Dlg := TSpeechMainForm(F).SettingsDialog;
@@ -5591,6 +5619,159 @@ begin
   AssertFalse(F.SidePanel.Visible);
   F.actToggleSidebar.Execute;
   AssertTrue(F.SidePanel.Visible);
+end;
+
+{ --- follow-ups to Tasks 7 and 8 --- }
+
+{ The speech engine (SAPI takes 60-170 ms to make) is made after the window first shows, from a
+  queued call; the command shows until the engine says it has no voice. A key that needs it
+  before then makes it at once. }
+procedure TMainFormTest.SpeechEngineWaitsForTheWindow;
+var
+  G: TSpeechMainForm;
+begin
+  UseFakeSpeech(False, []);
+  G := F as TSpeechMainForm;
+  AssertEquals('none made with the window', 0, G.EnginesMade);
+  AssertNull('nothing to read with yet', F.Speech);
+  AssertTrue('the command shows until the engine says otherwise', F.actSpeak.Visible);
+  AssertTrue(F.SpeakButton.Visible);
+  AssertTrue(F.MenuSpeak.Visible);
+  F.OnShow(F);
+  AssertEquals('queued at the first show, not made in it', 0, G.EnginesMade);
+  Application.ProcessMessages;   // the queued call
+  AssertEquals('made once the window is up', 1, G.EnginesMade);
+  AssertNotNull(F.Speech);
+  AssertFalse('no engine here: the command goes', F.actSpeak.Visible);
+  AssertFalse(F.SpeakButton.Visible);
+  AssertFalse(F.MenuSpeak.Visible);
+  AssertFalse(F.MenuTraySpeak.Visible);
+  F.OnShow(F);   // shown again, back from the tray
+  Application.ProcessMessages;
+  F.EnsureSpeechEngine;
+  AssertEquals('one engine for the window', 1, G.EnginesMade);
+  // the key before the window shows
+  UseFakeSpeech(True, ['Voice A']);
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  AssertEquals('made for the key', 1, G.EnginesMade);
+  AssertTrue('and reading', F.Speech.Active);
+  AssertEquals(1, Length(FFake.Spoken));
+  // so does the settings dialog, for its voices
+  UseFakeSpeech(True, ['Voice A']);
+  G := F as TSpeechMainForm;
+  G.SettingsDialog.Free;
+  AssertEquals('made for the dialog', 1, G.EnginesMade);
+  // a window freed before its queued call runs leaves nothing to run
+  F.OnShow(F);
+  FreeAndNil(F);
+  Application.ProcessMessages;
+end;
+
+{ Listening is reading: while the book is read aloud its time counts in the background, minimized
+  and in the tray too. }
+procedure TMainFormTest.ListeningCountsAsReadingAnywhere;
+var
+  S: TReaderSettings;
+  Act: TCloseAction;
+  T: TDateTime;
+  Before: Integer;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  T := Now;
+  F.LastActivity := T - 600 / SecsPerDay;   // no key for ten minutes
+  Before := F.Session.ReadSeconds;
+  F.AccrueReading(False, T);
+  AssertEquals('in the background, nothing read aloud', Before, F.Session.ReadSeconds);
+  F.actSpeak.Execute;
+  F.AccrueReading(False, T);
+  AssertEquals('in the background, read aloud', Before + 1, F.Session.ReadSeconds);
+  F.WindowState := wsMinimized;
+  F.AccrueReading(True, T);
+  AssertEquals('minimized', Before + 2, F.Session.ReadSeconds);
+  F.WindowState := wsNormal;
+  S := F.Settings;
+  S.CloseToTray := True;
+  F.ApplySettings(S);
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue(F.WindowHidden);
+  F.AccrueReading(False, T);
+  AssertEquals('in the tray', Before + 3, F.Session.ReadSeconds);
+  F.actSpeak.Execute;
+  AssertFalse(F.Speech.Active);
+  F.AccrueReading(False, T);
+  AssertEquals('stopped: the tray counts nothing', Before + 3, F.Session.ReadSeconds);
+end;
+
+{ When the system shuts down the library's lock is waited for 2 s, not 10: the system gives the
+  program little time. }
+procedure TMainFormTest.EndOfSessionWaitsLess;
+var
+  Lock: TFileLock;
+  Start, Took: QWord;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);   // a place to save
+  AssertEquals('a close waits ten seconds', 10000, F.CloseWaitMs);
+  AssertTrue('another copy has the lock',
+    TFileLock.Acquire(FDir + 'library.json', 100, Lock));
+  try
+    Start := GetTickCount64;
+    F.SessionEnding(Application);
+    Took := GetTickCount64 - Start;
+  finally
+    Lock.Free;
+  end;
+  AssertEquals(2000, F.CloseWaitMs);
+  AssertTrue('two seconds (' + IntToStr(Took) + ' ms)', (Took >= 1900) and (Took < 5000));
+  AssertFalse('closed as at a real exit', F.Session.IsOpen);
+end;
+
+{ The boss key is global: one a command's key in effect already has would take that key from the
+  command. A settings file edited by hand that asks for it gets no boss key and a notice; it is
+  registered once the command lets the key go. }
+procedure TMainFormTest.BossKeyUsedByACommandIsNotRegistered;
+const
+  KeyCtrlF = scCtrl or (VK_A + 5);
+  KeyCtrlK = scCtrl or (VK_A + 10);
+var
+  S: TReaderSettings;
+  Key: TFakeHotKey;
+begin
+  FreeAndNil(F);   // it writes its settings as it goes
+  S := DefaultSettings;
+  S.BossKeyEnabled := True;
+  S.BossKey := KeyCtrlF;   // find's
+  SaveSettings(SettingsFileName, S);
+  F := TSpeechMainForm.Create(nil);
+  Key := (F as TSpeechMainForm).FakeHotKey;
+  AssertEquals('nothing registered', '', Key.Log);
+  AssertEquals(0, Key.Held);
+  AssertTrue('a notice', F.NoticeBar.Visible);
+  AssertEquals(Format(rsBossKeyUsedByCommand, ['Ctrl+F', rsCmdFind]), F.NoticeBar.Message);
+  AssertEquals('Ctrl+F 已经用于“查找”，不能当老板键。', F.NoticeBar.Message);
+  F.NoticeBar.Visible := False;
+  S := F.Settings;
+  S.FontSize := 20;
+  F.ApplySettings(S);
+  AssertFalse('said once', F.NoticeBar.Visible);
+  // find takes another key: the boss key is free now
+  S.Shortcuts[cmFind] := nil;
+  SetLength(S.Shortcuts[cmFind], 1);
+  S.Shortcuts[cmFind][0] := KeyCtrlK;
+  F.ApplySettings(S);
+  AssertEquals('register Ctrl+F;', Key.Log);
+  // and taken back: let go of
+  Key.Log := '';
+  S.Shortcuts[cmFind] := nil;   // a new list: the form's is shared with S
+  SetLength(S.Shortcuts[cmFind], 1);
+  S.Shortcuts[cmFind][0] := KeyCtrlF;
+  F.ApplySettings(S);
+  AssertEquals('unregister;', Key.Log);
+  AssertTrue(F.NoticeBar.Visible);
 end;
 
 initialization

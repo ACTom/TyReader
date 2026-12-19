@@ -121,6 +121,7 @@ type
     BossKeyCheck: TTyCheckBox;
     BossKeyEdit: TTyHotKey;
     BossKeyHelp: TTyLabel;
+    BossKeyNote: TTyLabel;
     RestReminderCheck: TTyCheckBox;
     RestHoursLabel: TTyLabel;
     RestHoursEdit: TTySpinEdit;
@@ -162,6 +163,9 @@ type
     FVoices: TStringArray;       // the engine's voices: VoiceCombo's rows after the default
     FOnSpeakSample: TNotifyEvent;
     FBossKey: Word;              // the boss key the controls say: BossKeyEdit's last allowed key
+    FBossKeySupported: Boolean;  // LoadBossKeySupport's: the row shows
+    { The line under the boss key's field: AText in the help's place; '' the help again. }
+    procedure ShowBossKeyNote(const AText: string);
     procedure ShowFontName;
     { VoiceCombo's row for AVoice: the default for '' or when there are no voices to choose
       from; none for a voice the engine does not have. Enabled only with voices. }
@@ -422,6 +426,7 @@ begin
   HanCombo.Items.Add(rsCmdConvertSimplified);
   HanCombo.Items.Add(rsCmdConvertTraditional);
   VoiceCombo.Items.Add(rsVoiceDefault);   // the voices come with LoadVoices
+  FBossKeySupported := True;   // until LoadBossKeySupport says otherwise
   Preview.Caption := rsSchemeSample;
   PictureDlg.Title := rsPictureDialogTitle;
   LoadFrom(DefaultSettings);
@@ -479,6 +484,7 @@ begin
     BossKeyCheck.Checked := ASettings.BossKeyEnabled;
     FBossKey := ASettings.BossKey;
     BossKeyEdit.HotKey := FBossKey;
+    ShowBossKeyNote('');
     RestReminderCheck.Checked := ASettings.RestReminder;
     RestHoursEdit.Value := ASettings.RestHours;
     ShowVoice(ASettings.SpeechVoice);
@@ -778,26 +784,48 @@ end;
 
 procedure TSettingsForm.LoadBossKeySupport(ASupported: Boolean);
 begin
+  FBossKeySupported := ASupported;
   BossKeyCheck.Visible := ASupported;
   BossKeyEdit.Visible := ASupported;
-  BossKeyHelp.Visible := ASupported;
+  ShowBossKeyNote('');
+end;
+
+procedure TSettingsForm.ShowBossKeyNote(const AText: string);
+begin
+  BossKeyNote.Caption := AText;
+  BossKeyNote.Visible := FBossKeySupported and (AText <> '');
+  BossKeyHelp.Visible := FBossKeySupported and (AText = '');
 end;
 
 { The field puts Ctrl on a key pressed alone or with Shift (its InvalidKeys and Modifiers); one
   it records without Ctrl, Alt or Meta all the same -- Space, Del or Enter alone, none at all
-  (Backspace) -- would type in other programs, and gives way to the key before. }
+  (Backspace) -- would type in other programs, and gives way to the key before. So does a key a
+  command has on the shortcuts page (FKeys, the keys in effect): the global key would take it
+  from the command; the line under the field says so. }
 procedure TSettingsForm.BossKeyEditChange(Sender: TObject);
+var
+  Key: Word;
+  Holder: TCommand;
 begin
   if FLoading or (csLoading in ComponentState) then
     Exit;
-  if not BossKeyAllowed(BossKeyEdit.HotKey) then
+  Key := BossKeyEdit.HotKey;
+  if not BossKeyAllowed(Key) then
   begin
     BossKeyEdit.HotKey := FBossKey;   // comes back here with nothing changed
     Exit;
   end;
-  if BossKeyEdit.HotKey = FBossKey then
+  if Key = FBossKey then
     Exit;
-  FBossKey := BossKeyEdit.HotKey;
+  if FindShortcutOwner(FKeys, Key, Holder) then
+  begin
+    ShowBossKeyNote(Format(rsBossKeyUsedByCommand, [TTyHotKey.ShortCutText(Key),
+      CommandName(Holder)]));
+    BossKeyEdit.HotKey := FBossKey;   // comes back here with nothing changed
+    Exit;
+  end;
+  ShowBossKeyNote('');
+  FBossKey := Key;
   Changed;
 end;
 

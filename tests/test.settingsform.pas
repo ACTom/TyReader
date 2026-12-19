@@ -77,6 +77,7 @@ type
     procedure BossKeyRowFollowsSupport;
     procedure GeneralPageHasRestReminder;
     procedure PunctuationAndKeypadKeysCanBeAdded;
+    procedure BossKeyUsedByACommandIsRefused;
   end;
 
 implementation
@@ -1621,6 +1622,51 @@ begin
   AssertFalse('Ctrl+C copies in the find box', F.AddKeyButton.Enabled);
   F.ShortcutList.ItemIndex := Ord(cmNextLine);
   AssertTrue('a reading command may (the copy''s: it would ask)', F.AddKeyButton.Enabled);
+end;
+
+{ The boss key is global: a key a command has in effect would be taken from it, so the field gives
+  way to the key before and a line under it says why, in the help's place. }
+procedure TSettingsFormTest.BossKeyUsedByACommandIsRefused;
+begin
+  F.LoadFrom(DefaultSettings);
+  AssertTrue(F.BossKeyNote.Parent = F.GeneralPage);
+  AssertFalse('no note at first', F.BossKeyNote.Visible);
+  AssertTrue(F.BossKeyHelp.Visible);
+  AssertTrue('under the field', F.BossKeyNote.Top >= F.BossKeyEdit.Top + F.BossKeyEdit.Height);
+  AssertTrue('above the rest reminder',
+    F.BossKeyNote.Top + F.BossKeyNote.Height <= F.RestReminderCheck.Top);
+  F.BossKeyEdit.HotKey := KeyCtrlF;   // find's
+  AssertEquals('the key before stays', KeyCtrlQ, F.BossKeyEdit.HotKey);
+  AssertEquals('no change', 0, FEvents);
+  AssertEquals(KeyCtrlQ, F.Current.BossKey);
+  AssertTrue('a line says why', F.BossKeyNote.Visible);
+  AssertEquals(Format(rsBossKeyUsedByCommand, [Shown(KeyCtrlF), rsCmdFind]),
+    F.BossKeyNote.Caption);
+  AssertEquals('Ctrl+F 已经用于“查找”，不能当老板键。', Format(rsBossKeyUsedByCommand,
+    ['Ctrl+F', rsCmdFind]));
+  AssertFalse('in the help''s place', F.BossKeyHelp.Visible);
+  F.BossKeyEdit.HotKey := KeyCtrlAltB;   // no one's
+  AssertEquals('taken', 1, FEvents);
+  AssertEquals(KeyCtrlAltB, FLast.BossKey);
+  AssertFalse('the line goes', F.BossKeyNote.Visible);
+  AssertTrue('the help comes back', F.BossKeyHelp.Visible);
+  // the keys as the shortcuts page has them: find gives Ctrl+F up, and it is free
+  F.ShortcutList.ItemIndex := Ord(cmFind);
+  F.ShortcutKeys.ItemIndex := 0;
+  F.RemoveKeyButton.Click;
+  F.BossKeyEdit.HotKey := KeyCtrlF;
+  AssertEquals('free now', KeyCtrlF, F.Current.BossKey);
+  AssertFalse(F.BossKeyNote.Visible);
+  // loading again, or no global keys, leaves no line
+  F.BossKeyEdit.HotKey := KeyCtrlB;   // the bookmark's
+  AssertTrue(F.BossKeyNote.Visible);
+  F.LoadFrom(DefaultSettings);
+  AssertFalse('loaded again', F.BossKeyNote.Visible);
+  AssertTrue(F.BossKeyHelp.Visible);
+  F.BossKeyEdit.HotKey := KeyCtrlB;
+  F.LoadBossKeySupport(False);
+  AssertFalse('no row, no line', F.BossKeyNote.Visible);
+  AssertFalse(F.BossKeyHelp.Visible);
 end;
 
 initialization

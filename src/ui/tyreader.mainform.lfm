@@ -16,6 +16,7 @@ object MainForm: TMainForm
   OnDestroy = FormDestroy
   OnDropFiles = FormDropFiles
   OnResize = FormResize
+  OnShow = FormShow
   OnWindowStateChange = FormWindowStateChange
   LCLVersion = '4.4.0.0'
   object WindowBar: TTyTitleBar

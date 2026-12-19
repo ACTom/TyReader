@@ -155,6 +155,7 @@ type
     procedure FormDestroy(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
     procedure FormActivate(Sender: TObject);
+    procedure FormShow(Sender: TObject);
     procedure FormResize(Sender: TObject);
     procedure FormDropFiles(Sender: TObject; const FileNames: array of string);
     procedure actOpenExecute(Sender: TObject);
@@ -278,8 +279,9 @@ type
     FKeys: TShortcutMap;
     FCloseWaitMs: Integer;        // how long PersistState waits for the library's lock (CloseWaitMs)
     FCloseWaited: Boolean;        // PersistState has had its wait: FormDestroy after FormClose has none
-    FSpeechEngine: TSpeechEngine; // CreateSpeechEngine's; owned
-    FSpeech: TSpeechReader;       // reads the open book aloud with it; owned
+    FSpeechEngine: TSpeechEngine; // CreateSpeechEngine's (EnsureSpeechEngine); owned; nil until then
+    FSpeech: TSpeechReader;       // reads the open book aloud with it; owned; nil with no engine
+    FSpeechQueued: Boolean;       // the first show queued the engine (FormShow)
     FSpeechMoving: Boolean;       // the page is moving to the chunk being read (SpeechProgress)
     // what the engine was last given (ApplySpeechSettings); FSpeechSet False: nothing yet
     FSpeechSet: Boolean;
@@ -287,6 +289,7 @@ type
     FSpeechRate, FSpeechVolume: Integer;
     FHotKey: TGlobalHotKey;       // CreateGlobalHotKey's, for the boss key; owned
     FBossKeyTried: Word;          // the key last given to FHotKey.Register; 0 none (ApplyBossKey)
+    FBossKeyClash: Word;          // the boss key a command's key has, said last (ApplyBossKey); 0 none
     FExiting: Boolean;            // a real exit is under way: the close is no trip to the tray
     FWindowHidden: Boolean;       // in the tray, or hidden by the boss key
     FTrayShown: Boolean;          // what SetTrayIconShown was last told
@@ -413,6 +416,7 @@ type
     procedure BookmarkMenuItemClick(Sender: TObject);
     procedure ShowReadingKeysInMenu(AItem: TMenuItem);
     procedure CountRestSecond(ANow: TDateTime);
+    procedure CreateSpeechLater(Data: PtrInt);
     procedure BeginDialog;
     procedure EndDialog;
     procedure EndLostDrag;
@@ -445,7 +449,8 @@ type
     { A line of text asked for (jump, rename a bookmark) in TyInputQuery; False when cancelled.
       Virtual so that a test can answer without a dialog. }
     function AskText(const ATitle, APrompt: string; var AValue: string): Boolean; virtual;
-    { The engine the window reads aloud with, made once in FormCreate and owned by the window:
+    { The engine the window reads aloud with, made once (EnsureSpeechEngine: after the window
+      first shows, or when speech or the settings dialog needs it before) and owned by the window:
       the platform's (CreatePlatformSpeech). Virtual so that a test can give a fake one, which
       never makes a sound. One that is not Available hides the speech command and the settings
       dialog's speech page. }
@@ -485,9 +490,11 @@ type
       tab is chosen, in the sidebar the left edge brings: it does not come over the page, and
       the sidebar's setting, which is the window's out of full screen, stays as it is. }
     procedure ShowSideTab(AIndex: Integer);
-    { One second of reading, counted when a book is open, AActive (the application has the
-      focus), the window is not minimized, and the view is turning its pages by itself or the
-      user's last reading in it was at most five minutes before ANow. }
+    { One second of reading, counted when a book is open and either it is read aloud (wherever
+      the window is: in the background, minimized, in the tray -- listening is reading) or
+      AActive (the application has the focus), the window is not minimized, and the view is
+      turning its pages by itself or the user's last reading in it was at most five minutes
+      before ANow. }
     procedure AccrueReading(AActive: Boolean; ANow: TDateTime);
     { Bookmark the view's place. False when no book is open or one is already there (said in
       the status line). The row index is the one in BookmarkList. }
@@ -598,7 +605,8 @@ type
     { Reads the open book aloud (actSpeak): from the first character of the page, the page
       following the chunk being read; auto turning and reading aloud stop each other. Stopped
       before the document goes (another book, closing it, another encoding or conversion) and
-      when the window closes; reading on while minimized. }
+      when the window closes; reading on while minimized. nil until the engine is made
+      (EnsureSpeechEngine). }
     property Speech: TSpeechReader read FSpeech;
     { The boss key's press (the global key's OnFire): with the window on the screen, auto
       turning and the reading aloud stop and the window is hidden; hidden, it comes back as it
@@ -608,8 +616,10 @@ type
     { The window back from the tray or the boss key, in front; what a click on the tray icon and
       the tray menu's 显示窗口 do. A window that was not hidden comes to the front. }
     procedure RestoreWindow;
-    { The system is shutting down: a real exit, whatever CloseToTray says. Application's end of
-      session handler; public for the tests. }
+    { The system is shutting down: a real exit, whatever CloseToTray says, that waits at most
+      SessionEndWaitMs (2 s) for another copy's lock on the library. Application's end of
+      session handler (LCL's OnEndSession: WM_ENDSESSION on Windows; the Cocoa and Qt widgetsets
+      say it too, GTK does not); public for the tests. }
     procedure SessionEnding(Sender: TObject);
     { Hidden in the tray (the close button with CloseToTray) or by the boss key. }
     property WindowHidden: Boolean read FWindowHidden;
@@ -617,6 +627,11 @@ type
       the platform has global keys), and while the window is hidden; never once exiting. }
     property TrayIconShown: Boolean read FTrayShown;
     property GlobalHotKey: TGlobalHotKey read FHotKey;
+    { The speech engine (CreateSpeechEngine) and its reader made now if they are not yet: what
+      the first show queues (the platform's engine takes a while to make), and what the speech
+      command and the settings dialog do when they need it before. An engine that is not
+      Available hides the speech command (the button, the menus). Nothing once exiting. }
+    procedure EnsureSpeechEngine;
     { The reading time counted towards the rest reminder since it last spoke: a second counted as
       reading (AccrueReading) adds one while RestReminder is on; RestHours hours of them show
       rsRestReminder once and start it again, and so do ten minutes with no second counted, or
@@ -675,6 +690,7 @@ const
   ClickMs = 400;           // a press on the page held longer is a hold, not a click
   SearchTab = 2;           // the sidebar's search results: shown for a search, never kept
   DefaultCloseWaitMs = 10000;   // closing waits this long for another copy's save (CloseWaitMs)
+  SessionEndWaitMs = 2000;   // at the end of the session: Windows gives a program about 5 s
   MaxMenuBooks = 10;       // 最近阅读's rows
   MaxMenuBookmarks = 20;   // 书签's bookmark rows
   RestIdleSeconds = 600;   // this long with no reading time counted starts the rest count again
@@ -813,14 +829,7 @@ begin
   FView.OnMouseUp := @ViewMouseUp;
   FView.OnAutoTurnStopped := @ViewAutoTurnStopped;
 
-  // before ApplyLook, which gives the engine the settings
-  FSpeechEngine := CreateSpeechEngine;
-  FSpeech := TSpeechReader.Create(FSpeechEngine);
-  FSpeech.OnProgress := @SpeechProgress;
-  FSpeech.OnFinished := @SpeechFinished;
-  FSpeech.OnFailed := @SpeechFailed;
-  // no engine on this platform: no speech command anywhere (its button, the menu)
-  actSpeak.Visible := FSpeechEngine.Available;
+  // the speech engine comes after the window first shows (FormShow): the command shows till then
   // before ApplyLook, which registers the boss key
   FHotKey := CreateGlobalHotKey(@BossKeyFired);
   if not Application.Icon.Empty then
@@ -865,6 +874,7 @@ end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
+  Application.RemoveAsyncCalls(Self);   // the engine the first show queued, not made yet
   Application.RemoveOnEndSessionHandler(@SessionEnding);
   FreeAndNil(FHotKey);   // lets go of the boss key
   // nothing may reach the session once it is gone
@@ -922,6 +932,21 @@ begin
   FExiting := True;
   StopForExit;
   ShowNotice(PersistState);
+end;
+
+{ The speech engine is made after the window first shows, from the message loop: the platform's
+  takes a while to make, which the start need not wait for. }
+procedure TMainForm.FormShow(Sender: TObject);
+begin
+  if FSpeechQueued then
+    Exit;
+  FSpeechQueued := True;
+  Application.QueueAsyncCall(@CreateSpeechLater, 0);
+end;
+
+procedure TMainForm.CreateSpeechLater(Data: PtrInt);
+begin
+  EnsureSpeechEngine;
 end;
 
 { Another copy may have moved a book on while this window was in the background. Its files are
@@ -2134,9 +2159,10 @@ begin
     FRestSeconds := 0;
   if not FSession.IsOpen then
     Exit;
-  if AActive and (WindowState <> wsMinimized) and (FView.AutoTurning or ReadingAloud
+  // listening is reading, in the background, minimized and in the tray too
+  if ReadingAloud or (AActive and (WindowState <> wsMinimized) and (FView.AutoTurning
     or ((FLastActivity > 0)
-    and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000))) then
+    and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000)))) then
   begin
     FSession.AddReadingTime(1);
     CountRestSecond(ANow);
@@ -2624,8 +2650,9 @@ end;
 function TMainForm.CreateSettingsDialog: TSettingsForm;
 begin
   Result := TSettingsForm.Create(Self);
+  EnsureSpeechEngine;   // its voices and the speech page; none once exiting
   // the voices first: LoadFrom chooses the stored one among them
-  if FSpeechEngine.Available then
+  if (FSpeechEngine <> nil) and FSpeechEngine.Available then
     Result.LoadVoices(True, FSpeechEngine.Voices)
   else
     Result.LoadVoices(False, []);
@@ -3006,6 +3033,20 @@ begin
   Result := CreatePlatformSpeech;
 end;
 
+procedure TMainForm.EnsureSpeechEngine;
+begin
+  if (FSpeechEngine <> nil) or FExiting then
+    Exit;
+  FSpeechEngine := CreateSpeechEngine;
+  FSpeech := TSpeechReader.Create(FSpeechEngine);
+  FSpeech.OnProgress := @SpeechProgress;
+  FSpeech.OnFinished := @SpeechFinished;
+  FSpeech.OnFailed := @SpeechFailed;
+  // no engine on this platform: no speech command anywhere (its button, the menus)
+  actSpeak.Visible := FSpeechEngine.Available;
+  ApplySpeechSettings;
+end;
+
 function TMainForm.ReadingAloud: Boolean;
 begin
   Result := (FSpeech <> nil) and FSpeech.Active;
@@ -3023,6 +3064,8 @@ end;
   (the command is hidden then, but its key may still reach it). }
 procedure TMainForm.StartSpeech;
 begin
+  if FView.HasDoc then
+    EnsureSpeechEngine;   // F8 before the queued engine came
   if (FSpeech = nil) or not FView.HasDoc or not FSpeechEngine.Available then
     Exit;
   if FView.AutoTurning then
@@ -3117,7 +3160,7 @@ end;
   dialog has applied already; the book's reading stops for it. }
 procedure TMainForm.SettingsDialogSample(Sender: TObject);
 begin
-  if not FSpeechEngine.Available then
+  if (FSpeechEngine = nil) or not FSpeechEngine.Available then
     Exit;
   StopSpeech;
   FSpeechEngine.Speak(UTF8Decode(rsSpeechSample));
@@ -3177,18 +3220,29 @@ end;
 
 { The global key the settings ask for: registered while the boss key is on where the platform
   has global keys, once for each key asked for. The key held before is let go of first; a key
-  another program holds is said once and not tried again until the setting changes. Nothing once
-  exiting (a settings dialog closed by the end of the program applies its settings after the
-  exit let go of the key). }
+  another program holds is said once and not tried again until the setting changes. A key one of
+  the commands has in effect is not registered -- the global key would take it from the command
+  -- and is said once (a settings file edited by hand, or a command given the key later; the
+  settings dialog refuses it as the boss key). Nothing once exiting (a settings dialog closed by
+  the end of the program applies its settings after the exit let go of the key). }
 procedure TMainForm.ApplyBossKey;
 var
-  Want: Word;
+  Want, Clash: Word;
+  Holder: TCommand;
 begin
   if FExiting then
     Exit;
   Want := 0;
+  Clash := 0;
+  Holder := Low(TCommand);
   if FSettings.BossKeyEnabled and FHotKey.Supported and BossKeyAllowed(FSettings.BossKey) then
-    Want := FSettings.BossKey;
+    if FindShortcutOwner(FKeys, FSettings.BossKey, Holder) then
+      Clash := FSettings.BossKey
+    else
+      Want := FSettings.BossKey;
+  if (Clash <> 0) and (Clash <> FBossKeyClash) then
+    ShowNotice(Format(rsBossKeyUsedByCommand, [ShortcutToText(Clash), CommandName(Holder)]));
+  FBossKeyClash := Clash;
   if Want = FBossKeyTried then
     Exit;
   FBossKeyTried := Want;
@@ -3281,6 +3335,7 @@ procedure TMainForm.SessionEnding(Sender: TObject);
 begin
   if FExiting then
     Exit;
+  FCloseWaitMs := Min(FCloseWaitMs, SessionEndWaitMs);
   FExiting := True;
   Close;
 end;

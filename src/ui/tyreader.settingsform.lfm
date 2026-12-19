@@ -929,6 +929,17 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
         StyleOverride = 'color: var(--muted);'
       end
+      object BossKeyNote: TTyLabel
+        Left = 84
+        Top = 252
+        Width = 412
+        Height = 40
+        AutoSize = False
+        Visible = False
+        WordWrap = True
+        ShowAccelChar = False
+        StyleOverride = 'color: var(--danger);'
+      end
       object RestReminderCheck: TTyCheckBox
         Left = 84
         Top = 300

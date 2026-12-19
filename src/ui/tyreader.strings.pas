@@ -115,6 +115,7 @@ resourcestring
   rsSpeechFailed = '朗读没有出声，已停止。';
   rsSpeechSample = '这是朗读的试听。';
   rsBossKeyTaken = '老板键 %s 已被别的程序占用，没有生效。';   // %s: the key
+  rsBossKeyUsedByCommand = '%s 已经用于“%s”，不能当老板键。';   // the key, the command that has it
   rsAboutDescription = '本地小说阅读器，AwayReader 的新版。';
   rsRestReminder = '已经读了 %d 小时，休息一下眼睛吧。';   // %d: the settings' hours
 
