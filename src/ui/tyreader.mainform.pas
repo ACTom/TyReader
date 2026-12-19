@@ -125,6 +125,8 @@ type
     procedure actAddBookmarkExecute(Sender: TObject);
     procedure actJumpExecute(Sender: TObject);
     procedure BookmarkListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure BookmarkListMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+      X, Y: Integer);
     procedure BookmarkListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
       X, Y: Integer);
     procedure MenuBookmarkGoClick(Sender: TObject);
@@ -1078,6 +1080,15 @@ begin
     Exit;   // the arrows only move the selection
   end;
   Key := 0;
+end;
+
+{ A right press selects the row under the pointer (the list does that for the left button
+  only), or none over empty space, so the menu acts on what the user pointed at. }
+procedure TMainForm.BookmarkListMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if Button = mbRight then
+    BookmarkList.ItemIndex := BookmarkList.ItemAtPos(Point(X, Y), True);
 end;
 
 { A left click: the press selected the row, the release goes there. }

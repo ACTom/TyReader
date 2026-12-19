@@ -71,6 +71,7 @@ type
     procedure AddingTwiceAtTheSamePlaceIsRefused;
     procedure BookmarksSurviveARestart;
     procedure ClickingABookmarkGoesThere;
+    procedure RightPressSelectsTheRow;
     procedure RenameShowsTheNewName;
     procedure DeleteRemovesIt;
     procedure DeleteSelectsTheNeighbour;
@@ -1038,6 +1039,27 @@ begin
   AssertEquals(100, F.View.Position);
 end;
 
+procedure TMainFormTest.RightPressSelectsTheRow;
+var
+  R: TRect;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(1000);  F.AddBookmarkHere;
+  F.View.GotoPos(5000);  F.AddBookmarkHere;
+  F.BookmarkList.ItemIndex := 0;
+  R := F.BookmarkList.ItemRect(1);
+  F.BookmarkListMouseDown(F.BookmarkList, mbRight, [ssRight], (R.Left + R.Right) div 2,
+    (R.Top + R.Bottom) div 2);
+  AssertEquals('the row pointed at', 1, F.BookmarkList.ItemIndex);
+  F.MenuBookmarkDelete.Click;
+  AssertEquals(1, F.BookmarkList.Count);
+  AssertEquals('the other one is left', 1000, F.Session.Bookmarks[0].Position);
+  F.BookmarkListMouseDown(F.BookmarkList, mbRight, [ssRight], 5, F.BookmarkList.Height - 3);
+  AssertEquals('empty space: nothing selected', -1, F.BookmarkList.ItemIndex);
+  F.MenuBookmarkDelete.Click;
+  AssertEquals('nothing to act on', 1, F.BookmarkList.Count);
+end;
+
 procedure TMainFormTest.RenameShowsTheNewName;
 var
   Excerpt: string;
@@ -1182,15 +1204,16 @@ var
 begin
   AssertTrue(F.OpenBookFile(FBook));
   Said := Format(rsSaveFailed, ['disk full']);
+  F.ShowNotice(rsLibraryNewer);
+  F.NoticeBar.Close;
   F.ShowNotice(Said);
   AssertTrue(F.NoticeBar.Visible);
-  F.NoticeBar.Close;
+  F.NoticeBar.Close;   // the last thing dismissed
   AssertFalse(F.NoticeBar.Visible);
   F.ShowNotice(Said);
   AssertFalse('the same text stays hidden', F.NoticeBar.Visible);
-  F.ShowNotice(rsLibraryNewer);
-  AssertTrue('another text shows', F.NoticeBar.Visible);
-  F.NoticeBar.Close;
+  F.ShowNotice(Said);
+  AssertFalse('still hidden before a save', F.NoticeBar.Visible);
   F.View.NextPage;
   F.SaveTimerTimer(F.SaveTimer);   // a save that works
   F.ShowNotice(Said);
