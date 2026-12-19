@@ -17,6 +17,7 @@ type
     procedure WriteFixture(const AContent: string); overload;
     procedure WriteFixture(const AFileName, AContent: string); overload;
     function CountFiles(const ADir, AMask: string): Integer;
+    function ReadBack(const AFileName: string): RawByteString;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -56,6 +57,9 @@ type
     procedure LockIsExclusive;
     procedure LockTimesOut;
     procedure LockCreatesTheDirectory;
+    procedure TextSaveReplacesTheFile;
+    procedure TextSaveLeavesOtherFilesAlone;
+    procedure TextSaveNeedsTheFolder;
   end;
 
 implementation
@@ -109,6 +113,21 @@ begin
   try
     if AContent <> '' then
       F.WriteBuffer(AContent[1], Length(AContent));
+  finally
+    F.Free;
+  end;
+end;
+
+function TSettingsTest.ReadBack(const AFileName: string): RawByteString;
+var
+  F: TFileStream;
+begin
+  Result := '';
+  F := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Result, F.Size);
+    if Length(Result) > 0 then
+      F.ReadBuffer(Result[1], Length(Result));
   finally
     F.Free;
   end;
@@ -494,6 +513,54 @@ begin
   AssertTrue(TFileLock.Acquire(FDir + 'deep' + PathDelim + 'library.json', 100, Lock));
   Lock.Free;
   AssertTrue(FileExists(FDir + 'deep' + PathDelim + 'library.json.lock'));
+end;
+
+{ Phase-3 Task 9: the save of a book as text. }
+procedure TSettingsTest.TextSaveReplacesTheFile;
+var
+  Target: string;
+begin
+  Target := FDir + 'book.txt';
+  WriteFixture(Target, 'old text');
+  SaveTextAtomic(Target, 'new'#13#10'text');
+  AssertEquals('the bytes as given', 'new'#13#10'text', ReadBack(Target));
+  AssertEquals('nothing left beside it', 1, CountFiles(FDir, 'book.txt*'));
+  SaveTextAtomic(FDir + 'fresh.txt', '');
+  AssertTrue('a new file, empty', FileExists(FDir + 'fresh.txt'));
+  AssertEquals('', ReadBack(FDir + 'fresh.txt'));
+end;
+
+{ A book's folder is the user's: files of theirs named like the save's own are not its own. }
+procedure TSettingsTest.TextSaveLeavesOtherFilesAlone;
+var
+  Target: string;
+begin
+  Target := FDir + 'book.txt';
+  WriteFixture(Target, 'old text');
+  WriteFixture(Target + '.bak', 'my backup');
+  WriteFixture(Target + '.tmp', 'my notes');
+  ForceDirectories(Target + '.bak-1');
+  SaveTextAtomic(Target, 'new text');
+  AssertEquals('new text', ReadBack(Target));
+  AssertEquals('the user''s .bak', 'my backup', ReadBack(Target + '.bak'));
+  AssertEquals('the user''s .tmp', 'my notes', ReadBack(Target + '.tmp'));
+  AssertTrue('the user''s folder', DirectoryExists(Target + '.bak-1'));
+  AssertEquals('nothing of the save''s own left', 4, CountFiles(FDir, 'book.txt*'));
+end;
+
+procedure TSettingsTest.TextSaveNeedsTheFolder;
+var
+  Raised: Boolean;
+begin
+  Raised := False;
+  try
+    SaveTextAtomic(FDir + 'missing' + PathDelim + 'book.txt', 'text');
+  except
+    on Exception do
+      Raised := True;
+  end;
+  AssertTrue('a folder that is not there fails the save', Raised);
+  AssertFalse('and is not made', DirectoryExists(FDir + 'missing'));
 end;
 
 procedure TSettingsTest.NewFieldsRoundTripAndClamp;

@@ -32,8 +32,15 @@ type
   cannot be read now (a lock), or a .bak/.tmp left by an interrupted save that cannot be
   put in place now, gives jlUnreadable and is left alone. }
 function LoadJsonObject(const AFileName: string; out AObject: TJSONObject): TJsonLoadResult;
-{ Writes <name>.tmp and then replaces the target. Raises if that fails. }
+{ Writes <name>.tmp and then replaces the target, keeping the old one as <name>.bak until the
+  new one is in place; makes the folder. Raises if that fails. }
 procedure SaveJsonObjectAtomic(const AFileName: string; AObject: TJSONObject);
+{ Writes AText's bytes, as they are, the way SaveJsonObjectAtomic writes its file: a temporary
+  file, on disk before it replaces the target, the old file kept aside until then. The two names
+  it uses beside the target are ones no file or folder has (<name>.tmp, <name>.bak, else with
+  -1, -2 ... after them), so files of the user's own with those names are never touched. The
+  folder must exist. Raises if that fails, the target as it was. }
+procedure SaveTextAtomic(const AFileName: string; const AText: RawByteString);
 
 { A member of AObj, or ADefault when it is missing or of another type. JsonInt clamps the
   number to AMin..AMax and keeps ADefault for one that does not fit an integer. }
@@ -211,57 +218,83 @@ begin
     Result := jlUnreadable;
 end;
 
-procedure SaveJsonObjectAtomic(const AFileName: string; AObject: TJSONObject);
+{ Writes AText to ATmpName, on disk, then moves AFileName aside to ABakName (a stale one deleted
+  first), ATmpName into its place, and deletes ABakName. Raises if that fails: the target as it
+  was, or -- only the last rename failed -- the new data kept in ATmpName. }
+procedure ReplaceFile(const AFileName, ATmpName, ABakName: string; const AText: RawByteString);
 var
-  Dir, TmpName, BakName, Text: string;
   Stream: TFileStream;
   MadeBak: Boolean;
 begin
-  Dir := ExtractFilePath(AFileName);
-  if Dir <> '' then
-    ForceDirectories(Dir);
-  TmpName := AFileName + '.tmp';
-  BakName := AFileName + '.bak';
-  Text := AObject.FormatJSON;
   try
-    Stream := TFileStream.Create(TmpName, fmCreate);
+    Stream := TFileStream.Create(ATmpName, fmCreate);
     try
-      if Text <> '' then
-        Stream.WriteBuffer(Text[1], Length(Text));
+      if AText <> '' then
+        Stream.WriteBuffer(AText[1], Length(AText));
       // on disk before the renames, or a power failure can leave an empty target
       if not FileFlush(Stream.Handle) then
-        raise EInOutError.CreateFmt('Cannot flush %s', [TmpName]);
+        raise EInOutError.CreateFmt('Cannot flush %s', [ATmpName]);
     finally
       Stream.Free;
     end;
   except
-    DeleteFile(TmpName);
+    DeleteFile(ATmpName);
     raise;
   end;
   MadeBak := False;
   if FileExists(AFileName) then
   begin
-    if FileExists(BakName) and not DeleteFile(BakName) then
+    if FileExists(ABakName) and not DeleteFile(ABakName) then
     begin
-      DeleteFile(TmpName);
-      raise EInOutError.CreateFmt('Cannot remove stale %s', [BakName]);
+      DeleteFile(ATmpName);
+      raise EInOutError.CreateFmt('Cannot remove stale %s', [ABakName]);
     end;
-    if not RenameFile(AFileName, BakName) then
+    if not RenameFile(AFileName, ABakName) then
     begin
-      DeleteFile(TmpName);
+      DeleteFile(ATmpName);
       raise EInOutError.CreateFmt('Cannot back up %s', [AFileName]);
     end;
     MadeBak := True;
   end;
-  if not RenameFile(TmpName, AFileName) then
+  if not RenameFile(ATmpName, AFileName) then
   begin
     if MadeBak then
-      RenameFile(BakName, AFileName);
+      RenameFile(ABakName, AFileName);
     raise EInOutError.CreateFmt('Cannot replace %s; the new data is kept in %s',
-      [AFileName, TmpName]);
+      [AFileName, ATmpName]);
   end;
   if MadeBak then
-    DeleteFile(BakName);
+    DeleteFile(ABakName);
+end;
+
+procedure SaveJsonObjectAtomic(const AFileName: string; AObject: TJSONObject);
+var
+  Dir: string;
+begin
+  Dir := ExtractFilePath(AFileName);
+  if Dir <> '' then
+    ForceDirectories(Dir);
+  // fixed names: LoadJsonObject's Recover finds what an interrupted save left by them
+  ReplaceFile(AFileName, AFileName + '.tmp', AFileName + '.bak', AObject.FormatJSON);
+end;
+
+{ ABase, or ABase-1, ABase-2 ...: the first that names no file or folder. }
+function UnusedName(const ABase: string): string;
+var
+  N: Integer;
+begin
+  Result := ABase;
+  N := 0;
+  while FileExists(Result) or DirectoryExists(Result) do
+  begin
+    Inc(N);
+    Result := ABase + '-' + IntToStr(N);
+  end;
+end;
+
+procedure SaveTextAtomic(const AFileName: string; const AText: RawByteString);
+begin
+  ReplaceFile(AFileName, UnusedName(AFileName + '.tmp'), UnusedName(AFileName + '.bak'), AText);
 end;
 
 function JsonInt(AObj: TJSONObject; const AKey: string; ADefault, AMin, AMax: Integer): Integer;

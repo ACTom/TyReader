@@ -92,6 +92,9 @@ resourcestring
   rsHintAutoTurnStop = '停止自动翻页';
   rsHintFullScreen = '全屏';
   rsHintLeaveFullScreen = '退出全屏';
+  rsSaveAsTitle = '另存为 UTF-8 文本';
+  rsSaveAsFilter = '文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*';
+  rsSavedAs = '已另存为 %s';
 
   // TOC rules dialog
   rsTocPresetAuto = '自动识别';

@@ -26,9 +26,22 @@ type
     procedure NonBreakingSpaceLine;
     procedure TextAfterLeadingBlanksIsNotBlank;
     procedure SurrogatePairSurvivesNormalize;
+    procedure LineEndingsArePlatformBreaks;
   end;
 
 implementation
+
+{ Phase-3 Task 9: a normalized text as a text file or the clipboard has it. }
+procedure TTextDocTest.LineEndingsArePlatformBreaks;
+var
+  Eol: UnicodeString;
+begin
+  Eol := UnicodeString(LineEnding);
+  AssertTrue(WithLineEndings('甲'#10'乙'#10) = '甲' + Eol + '乙' + Eol);
+  AssertTrue(WithLineEndings(#10#10'a') = Eol + Eol + 'a');
+  AssertTrue('no break', WithLineEndings('甲乙') = '甲乙');
+  AssertTrue('empty', WithLineEndings('') = '');
+end;
 
 procedure TTextDocTest.Normalizes;
 begin

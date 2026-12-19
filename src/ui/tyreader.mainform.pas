@@ -12,7 +12,7 @@ uses
   tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint, tyControls.Alert,
   tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
-  tyreader.search, tyreader.settingsform, tyreader.tocrulesform,
+  tyreader.search, tyreader.settingsform, tyreader.tocrulesform, tyreader.copyform,
   tyreader.commands;   // after Menus: ShortcutToText is the fixed English form
 
 const
@@ -21,6 +21,7 @@ const
 type
   TConfirmEvent = function(const AText: string): Boolean of object;
   TQueryEvent = function: Boolean of object;
+  TCopyTextEvent = procedure(const AText: string) of object;
   { The bars that come over the page in full screen when the pointer reaches an edge. }
   TEdgeOverlay = (eoTop, eoBottom, eoLeft);
 
@@ -89,12 +90,14 @@ type
     ViewMenu: TTyPopupMenu;
     MenuOpen: TMenuItem;
     MenuCloseBook: TMenuItem;
+    MenuSaveAs: TMenuItem;
     MenuToggleSidebar: TMenuItem;
     MenuAddBookmark: TMenuItem;
     MenuJump: TMenuItem;
     MenuFind: TMenuItem;
     MenuFindNext: TMenuItem;
     MenuFindPrev: TMenuItem;
+    MenuCopyPage: TMenuItem;
     MenuTocRules: TMenuItem;
     EncodingMenu: TMenuItem;
     EncAuto: TMenuItem;
@@ -116,6 +119,7 @@ type
     TocMenu: TTyPopupMenu;
     MenuTocRulesHere: TMenuItem;
     OpenDlg: TTyOpenDialog;
+    SaveDlg: TTySaveDialog;
     SaveTimer: TTimer;
     ClockTimer: TTimer;
     StatusTimer: TTimer;
@@ -186,6 +190,8 @@ type
     procedure actGotoEndExecute(Sender: TObject);
     procedure actFullScreenExecute(Sender: TObject);
     procedure EdgeTimerTimer(Sender: TObject);
+    procedure actCopyPageExecute(Sender: TObject);
+    procedure actSaveAsExecute(Sender: TObject);
   private
     FFullScreen: Boolean;         // full screen: the bars are hidden or over the page (SetFullScreen)
     FPreFullScreenMaximized: Boolean;   // the window was maximized when full screen began
@@ -217,6 +223,7 @@ type
     FSearchedRegex: Boolean;
     FOnConfirm: TConfirmEvent;
     FOnInFront: TQueryEvent;
+    FOnCopyText: TCopyTextEvent;
     FRecentRefreshes: Integer;
     { The shortcuts in effect: the settings' lists with every key on one command only
       (ApplyShortcuts). The reading commands' keys are only here, for ViewKeyDown. }
@@ -307,6 +314,9 @@ type
     { The TOC rules dialog, loaded with the open book's text and rule; the caller shows and
       frees it. }
     function CreateTocRulesDialog: TTocRulesForm;
+    { The copy window (actCopyPage), loaded with the text of the page in view (View.PageText);
+      the caller shows and frees it. }
+    function CreateCopyPageDialog: TCopyPageForm;
   public
     { The warning strip above the page; it stays until the user closes it. Text said while
       it shows is added to it, once. '' says nothing. }
@@ -401,6 +411,19 @@ type
       activated the window has been handled (WM_ACTIVATEAPP queues it), so at that press it
       still says how things were before. Tests set it. }
     property OnInFront: TQueryEvent read FOnInFront write FOnInFront;
+    { Writes the open book's normalized text to AFileName: UTF-8 without a byte order mark, its
+      lines broken by LineEnding, through a temporary file put in the target's place
+      (SaveTextAtomic; the folder must exist). Over the book's own file it stays that book: read
+      as UTF-8 from then on, the next open finds it by its path, with the same text, the place
+      and the bookmarks where they were. Said in the status line; False, the reason as a notice,
+      when the save fails; False without a book. actSaveAs runs it with the file asked for. }
+    function SaveBookAs(const AFileName: string): Boolean;
+    { Puts AText (UTF-8) on the clipboard: through OnCopyText, else on the system's. What the
+      copy window's 复制并关闭 does with its TextToCopy. }
+    procedure CopyText(const AText: string);
+    { What CopyText puts the text on the clipboard with; nil is the system clipboard. Tests set
+      it, so that no test touches the real one. }
+    property OnCopyText: TCopyTextEvent read FOnCopyText write FOnCopyText;
   end;
 
 { How long a book has been read, for the status bar. }
@@ -415,8 +438,10 @@ var
 implementation
 
 uses
+  Clipbrd,
   tyControls.Controller,
-  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.strings;
+  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.textdoc,
+  tyreader.strings;
 
 {$R *.lfm}
 
@@ -514,6 +539,8 @@ begin
 
   OpenDlg.Filter := BookFileFilter;
   OpenDlg.Title := rsOpenDialogTitle;
+  SaveDlg.Filter := rsSaveAsFilter;
+  SaveDlg.Title := rsSaveAsTitle;
   // the actions' hints come with their shortcuts (ApplyLook -> ApplyShortcuts)
   FindBox.TextHint := rsFindBoxHint;
   RegexButton.Hint := rsHintRegex;
@@ -2673,6 +2700,79 @@ begin
     FView.PrevPage
   else
     FView.NextPage;
+end;
+
+{ --- copy the page; save as UTF-8 --- }
+
+{ A reading command (by default Ctrl+C on the page): the copy window; 复制并关闭 copies what it
+  says. }
+procedure TMainForm.actCopyPageExecute(Sender: TObject);
+var
+  Dialog: TCopyPageForm;
+begin
+  if not FView.HasDoc then
+    Exit;
+  Dialog := CreateCopyPageDialog;
+  try
+    if Dialog.ShowModal = mrOk then
+      CopyText(Dialog.TextToCopy);
+  finally
+    Dialog.Free;
+  end;
+end;
+
+function TMainForm.CreateCopyPageDialog: TCopyPageForm;
+begin
+  Result := TCopyPageForm.Create(Self);
+  Result.LoadText(FView.PageText);
+end;
+
+procedure TMainForm.CopyText(const AText: string);
+begin
+  if Assigned(FOnCopyText) then
+    FOnCopyText(AText)
+  else
+    Clipboard.AsText := AText;
+end;
+
+{ Offers the book's own folder and name: saved over itself, a book in another encoding becomes
+  UTF-8 (the dialog asks before it replaces the file). }
+procedure TMainForm.actSaveAsExecute(Sender: TObject);
+begin
+  if not FSession.IsOpen then
+    Exit;
+  SaveDlg.InitialDir := ExtractFilePath(FSession.Book.Path);
+  SaveDlg.FileName := ExtractFileName(ChangeFileExt(FSession.Book.Path, '.txt'));
+  if SaveDlg.Execute then
+    SaveBookAs(SaveDlg.FileName);
+end;
+
+function TMainForm.SaveBookAs(const AFileName: string): Boolean;
+var
+  Target: string;
+begin
+  Result := False;
+  if not FSession.IsOpen then
+    Exit;
+  Target := ExpandFileName(AFileName);
+  try
+    SaveTextAtomic(Target, UTF8Encode(WithLineEndings(FSession.Doc.Text)));
+  except
+    on E: Exception do
+    begin
+      ShowNotice(Format(rsSaveFailed, [E.Message]));
+      Exit;
+    end;
+  end;
+  Result := True;
+  // the file read now is UTF-8 whatever it was read as: the next open must read it so to find
+  // the same text, and the place in it
+  if SameFileName(Target, FSession.Book.Path) then
+  begin
+    FLibrary.SetEncoding(FSession.Book, EncodingToName(beUTF8));
+    SaveNow;   // a failure is a notice; the encoding stays in this run's library
+  end;
+  ShowStatus(Format(rsSavedAs, [ExtractFileName(Target)]));
 end;
 
 end.

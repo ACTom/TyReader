@@ -609,9 +609,11 @@ object MainForm: TMainForm
     end
     object actSaveAs: TAction
       Caption = '另存为 UTF-8…'
+      OnExecute = actSaveAsExecute
     end
     object actCopyPage: TAction
       Caption = '复制当前页…'
+      OnExecute = actCopyPageExecute
     end
     object actNextLine: TAction
       Caption = '下一行'
@@ -652,6 +654,9 @@ object MainForm: TMainForm
     object MenuCloseBook: TMenuItem
       Action = actCloseBook
     end
+    object MenuSaveAs: TMenuItem
+      Action = actSaveAs
+    end
     object MenuToggleSidebar: TMenuItem
       Action = actToggleSidebar
     end
@@ -669,6 +674,9 @@ object MainForm: TMainForm
     end
     object MenuFindPrev: TMenuItem
       Action = actFindPrev
+    end
+    object MenuCopyPage: TMenuItem
+      Action = actCopyPage
     end
     object MenuTocRules: TMenuItem
       Action = actTocRules
@@ -767,6 +775,12 @@ object MainForm: TMainForm
     Options = [ofFileMustExist, ofEnableSizing]
     Left = 360
     Top = 120
+  end
+  object SaveDlg: TTySaveDialog
+    DefaultExt = 'txt'
+    Options = [ofOverwritePrompt, ofEnableSizing]
+    Left = 360
+    Top = 180
   end
   object SaveTimer: TTimer
     Interval = 10000

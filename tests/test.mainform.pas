@@ -6,11 +6,11 @@ interface
 
 uses
   Classes, SysUtils, Types, Math, Controls, StdCtrls, Graphics, LCLType, LMessages, Menus, Forms,
-  ActnList, FileUtil,
+  ActnList, Dialogs, FileUtil,
   fpcunit, testregistry,
   tyControls.Controller, tyControls.Base, tyControls.Form, tyControls.ScrollBar,
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
-  tyreader.commands, tyreader.view,
+  tyreader.commands, tyreader.view, tyreader.copyform,
   test.view, test.support;
 
 type
@@ -23,8 +23,11 @@ type
     FAsked: string;       // the text it was last asked
     FAskCount: Integer;
     FInFront: Boolean;    // what the window-in-front stub says
+    FCopied: string;      // what the clipboard stub was given last
+    FCopyCount: Integer;
     function Confirm(const AText: string): Boolean;
     function InFront: Boolean;
+    procedure Copied(const AText: string);
     procedure WriteFile(const AName: string; const ABytes: RawByteString);
     function PressOnPage(AKey: Word; AShift: TShiftState): Word;
     procedure SetShortcuts(ACommand: TCommand; const AKeys: array of Word);
@@ -159,11 +162,18 @@ type
     procedure DragDoesNotTurn;
     procedure LongHoldDoesNotTurn;
     procedure ActivatingClickDoesNotTurn;
+    procedure CopyPageUsesThePageText;
+    procedure SaveAsWritesUtf8;
+    procedure SaveAsOverTheOpenBookKeepsThePlace;
+    procedure SaveAsFailureIsANotice;
+    procedure CopyAndSaveNeedABook;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
   touch it puts it back. }
 procedure RestoreGlobalTheme;
+{ The window as it would be on screen, laid out and drawn off-screen, into LookSampleDir + AName. }
+procedure SaveWindowSample(AForm: TTyForm; const AName: string);
 
 implementation
 
@@ -224,6 +234,12 @@ end;
 function TMainFormTest.InFront: Boolean;
 begin
   Result := FInFront;
+end;
+
+procedure TMainFormTest.Copied(const AText: string);
+begin
+  FCopied := AText;
+  Inc(FCopyCount);
 end;
 
 procedure TMainFormTest.WriteFile(const AName: string; const ABytes: RawByteString);
@@ -926,7 +942,6 @@ begin
       RenderTree(ACanvas, TWinControl(AControl).Controls[I], R.Left, R.Top);
 end;
 
-{ The window as it would be on screen, off-screen, into LookSampleDir + AName. }
 procedure SaveWindowSample(AForm: TTyForm; const AName: string);
 var
   Bmp: TBitmap;
@@ -3080,6 +3095,163 @@ begin
   Expected := PageAfter(Before, cmNextPage);
   ClickPage(50);
   AssertEquals('the next click turns', Expected, F.View.Position);
+end;
+
+{ --- Phase-3 Task 9: copy the page in view; save the book as UTF-8. The copy window is made as
+  the command makes it, never shown; the clipboard is a stub. --- }
+
+type
+  TMainFormAccess = class(TMainForm);
+
+{ The text of a file, as UTF-8. }
+function Utf8FileText(const AFileName: string): RawByteString;
+begin
+  Result := ReadFileToString(AFileName);
+  SetCodePage(Result, CP_UTF8, False);
+end;
+
+procedure TMainFormTest.CopyPageUsesThePageText;
+var
+  Dlg: TCopyPageForm;
+  Page: UnicodeString;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  Page := F.View.PageText;
+  AssertTrue('a page of several paragraphs', Pos(#10, Page) > 0);
+  Dlg := TMainFormAccess(F).CreateCopyPageDialog;
+  try
+    AssertTrue('the page''s text, with the platform''s line breaks',
+      UTF8Decode(Dlg.PageMemo.Text) = UnicodeStringReplace(Page, #10, LineEnding, [rfReplaceAll]));
+    AssertEquals('nothing selected: all of it is copied', Dlg.PageMemo.Text, Dlg.TextToCopy);
+    // what 复制并关闭 has done once the window is closed
+    F.OnCopyText := @Copied;
+    Dlg.PageMemo.SelStart := 2;
+    Dlg.PageMemo.SelLength := 6;
+    F.CopyText(Dlg.TextToCopy);
+    AssertEquals('once', 1, FCopyCount);
+    AssertEquals('the selection', Dlg.PageMemo.SelText, FCopied);
+  finally
+    Dlg.Free;
+  end;
+  F.View.NextPage;
+  Dlg := TMainFormAccess(F).CreateCopyPageDialog;
+  try
+    AssertTrue('the next page''s',
+      UTF8Decode(Dlg.TextToCopy) = UnicodeStringReplace(F.View.PageText, #10, LineEnding,
+        [rfReplaceAll]));
+    AssertTrue(F.View.PageText <> Page);
+  finally
+    Dlg.Free;
+  end;
+end;
+
+procedure TMainFormTest.SaveAsWritesUtf8;
+const
+  Bom = #$EF#$BB#$BF;
+var
+  Target: string;
+  Bytes, Expected: RawByteString;
+begin
+  // a BOM, CR LF, a lone CR, a tab: what the reader normalizes, and so what it saves
+  WriteFile(FDir + 'mixed.txt', Bom + UTF8Encode(UnicodeString('甲'#13#10'乙'#13'丙'#9'丁')));
+  AssertTrue(F.OpenBookFile(FDir + 'mixed.txt'));
+  Target := FDir + 'saved.txt';
+  AssertTrue(F.SaveBookAs(Target));
+  Bytes := Utf8FileText(Target);
+  AssertTrue('no byte order mark', Copy(Bytes, 1, 3) <> Bom);
+  Expected := UTF8Encode(UnicodeString('甲' + LineEnding + '乙' + LineEnding + '丙 丁'));
+  AssertTrue('the normalized text, the platform''s line breaks', Bytes = Expected);
+  AssertEquals('said in the status line', Format(rsSavedAs, ['saved.txt']), F.StatusLabel.Caption);
+  AssertFalse('no notice', F.NoticeBar.Visible);
+  AssertFalse('no temporary file left', FileExists(Target + '.tmp'));
+  AssertFalse('nor a backup', FileExists(Target + '.bak'));
+  // a whole book
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.SaveBookAs(Target));
+  AssertTrue('the book''s text as UTF-8',
+    UTF8Decode(Utf8FileText(Target)) = UnicodeStringReplace(F.Session.Doc.Text, #10, LineEnding,
+      [rfReplaceAll]));
+  AssertEquals('the book''s own file is untouched', BookText(300), ReadFileToString(FBook));
+end;
+
+{ Saved over the file being read: the next open knows it by its path, reads it as UTF-8, and has
+  the same text, the place and the bookmarks where they were. }
+procedure TMainFormTest.SaveAsOverTheOpenBookKeepsThePlace;
+var
+  Place: Integer;
+  Text: UnicodeString;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  Place := F.View.Position;
+  AssertTrue(F.AddBookmarkHere);
+  AssertTrue(F.SaveBookAs(FBook));
+  AssertTrue('the file is the saved text', UTF8Decode(Utf8FileText(FBook))
+    = UnicodeStringReplace(F.Session.Doc.Text, #10, LineEnding, [rfReplaceAll]));
+  F.CloseBook;
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals('the place, after closing and opening again', Place, F.View.Position);
+  AssertEquals('the bookmark', 1, Length(F.Session.Bookmarks));
+  AssertEquals(Place, F.Session.Bookmarks[0].Position);
+  F.CloseBook;
+  AssertEquals('one book in the library', 1, F.RecentList.Count);
+  // read in another encoding and saved over itself: UTF-8 from then on, the same text
+  AssertTrue(F.OpenBookFile(FBook));
+  F.EncGBK.Click;   // UTF-8 bytes read as GBK: another text
+  AssertEquals('gbk', F.Session.Book.Encoding);
+  F.View.GotoPos(3000);
+  Place := F.View.Position;
+  Text := F.Session.Doc.Text;
+  AssertTrue(F.SaveBookAs(FBook));
+  AssertEquals('the book is UTF-8 now', 'utf-8', F.Session.Book.Encoding);
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertTrue('and its menu says so', F.EncUTF8.Checked);
+  F.CloseBook;
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue('the same text', F.Session.Doc.Text = Text);
+  AssertEquals('the same place', Place, F.View.Position);
+end;
+
+procedure TMainFormTest.SaveAsFailureIsANotice;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertFalse(F.SaveBookAs(FDir + 'missing' + PathDelim + 'saved.txt'));
+  AssertTrue('a notice', F.NoticeBar.Visible);
+  AssertEquals('it says the save failed', 1,
+    Pos(Format(rsSaveFailed, ['']), F.NoticeBar.Message));
+  AssertFalse('no folder made', DirectoryExists(FDir + 'missing'));
+  AssertEquals('the book is as it was', BookText(300), ReadFileToString(FBook));
+  AssertTrue('still reading', F.View.HasDoc);
+end;
+
+procedure TMainFormTest.CopyAndSaveNeedABook;
+begin
+  AssertTrue('the page menu has them', F.MenuCopyPage.Action = F.actCopyPage);
+  AssertTrue(F.MenuSaveAs.Action = F.actSaveAs);
+  AssertEquals('复制当前页…', F.MenuCopyPage.Caption);
+  AssertEquals('另存为 UTF-8…', F.MenuSaveAs.Caption);
+  AssertTrue('they do something', Assigned(F.actCopyPage.OnExecute)
+    and Assigned(F.actSaveAs.OnExecute));
+  AssertFalse('the recent page: no copy', F.actCopyPage.Enabled);
+  AssertFalse('nor save as', F.actSaveAs.Enabled);
+  AssertFalse(F.MenuCopyPage.Enabled);
+  AssertFalse(F.MenuSaveAs.Enabled);
+  AssertFalse('nothing to save', F.SaveBookAs(FDir + 'x.txt'));
+  AssertFalse(FileExists(FDir + 'x.txt'));
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.actCopyPage.Enabled);
+  AssertTrue(F.actSaveAs.Enabled);
+  AssertTrue(F.MenuCopyPage.Enabled);
+  AssertTrue(F.MenuSaveAs.Enabled);
+  F.CloseBook;
+  AssertFalse(F.actCopyPage.Enabled);
+  AssertFalse(F.actSaveAs.Enabled);
+  // the save dialog
+  AssertEquals(rsSaveAsTitle, F.SaveDlg.Title);
+  AssertEquals(rsSaveAsFilter, F.SaveDlg.Filter);
+  AssertEquals('txt', F.SaveDlg.DefaultExt);
+  AssertTrue('asks before replacing a file', ofOverwritePrompt in F.SaveDlg.Options);
 end;
 
 initialization
