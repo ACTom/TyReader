@@ -47,6 +47,7 @@ type
     procedure BakThatCannotBeRestoredIsUnreadable;
     procedure TmpThatCannotBeReadIsUnreadable;
     procedure ByteOrderMarkIsSkipped;
+    procedure SidebarFieldsRoundTripAndClamp;
   end;
 
 implementation
@@ -401,6 +402,28 @@ begin
   AssertTrue(LoadSettings(FFile, S) = jlOk);
   AssertEquals(19, S.FontSize);
   AssertEquals('not set aside', 0, CountFiles(FDir, 'settings.json.corrupt-*'));
+end;
+
+procedure TSettingsTest.SidebarFieldsRoundTripAndClamp;
+begin
+  S := DefaultSettings;
+  AssertTrue('shown by default', S.SidebarVisible);
+  AssertEquals(260, S.SidebarWidth);
+  AssertEquals(0, S.SidebarTab);
+  S.SidebarVisible := False;  S.SidebarWidth := 320;  S.SidebarTab := 2;
+  SaveSettings(FFile, S);
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertFalse(T.SidebarVisible);
+  AssertEquals(320, T.SidebarWidth);
+  AssertEquals(2, T.SidebarTab);
+  WriteFixture('{"sidebarWidth": 100, "sidebarTab": 7}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('narrower than the floor', 180, T.SidebarWidth);
+  AssertEquals('a tab there is not is the first', 0, T.SidebarTab);
+  WriteFixture('{"sidebarWidth": 900, "sidebarTab": -1}');
+  AssertTrue(LoadSettings(FFile, T) = jlOk);
+  AssertEquals('wider than the ceiling', 600, T.SidebarWidth);
+  AssertEquals(0, T.SidebarTab);
 end;
 
 procedure TSettingsTest.UnreadableFileIsLeftAlone;

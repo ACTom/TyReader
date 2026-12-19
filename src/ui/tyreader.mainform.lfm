@@ -64,12 +64,12 @@ object MainForm: TMainForm
       GlyphSize = 16
       ShowCaption = False
     end
-    object OpenButton: TTyGlyphButton
+    object SidebarButton: TTyGlyphButton
       Left = 714
       Top = 4
       Width = 34
       Height = 28
-      Action = actOpen
+      Action = actToggleSidebar
       Align = alRight
       BorderSpacing.Top = 4
       BorderSpacing.Right = 2
@@ -80,10 +80,43 @@ object MainForm: TMainForm
       StyleClass = 'ghost'
       StyleOverride = 'border-width: 0; padding: 0;'
       IconFont = LucideIcons
+      GlyphName = 'panel-left'
+      GlyphSize = 16
+      ShowCaption = False
+    end
+    object OpenButton: TTyGlyphButton
+      Left = 678
+      Top = 4
+      Width = 34
+      Height = 28
+      Action = actOpen
+      Align = alRight
+      BorderSpacing.Top = 4
+      BorderSpacing.Right = 2
+      BorderSpacing.Bottom = 4
+      ShowHint = True
+      TabStop = False
+      TabOrder = 3
+      StyleClass = 'ghost'
+      StyleOverride = 'border-width: 0; padding: 0;'
+      IconFont = LucideIcons
       GlyphName = 'folder-open'
       GlyphSize = 16
       ShowCaption = False
     end
+  end
+  object NoticeBar: TTyAlert
+    Left = 0
+    Top = 36
+    Width = 960
+    Height = 34
+    Align = alTop
+    AutoSize = True
+    Visible = False
+    ShowHint = True
+    StyleOverride = 'border-width: 0; border-radius: 0;'
+    AlertType = atWarning
+    Closable = True
   end
   object BottomBar: TTyPanel
     Left = 0
@@ -127,8 +160,20 @@ object MainForm: TMainForm
       Alignment = taRightJustify
       ShowAccelChar = False
     end
+    object ReadTimeLabel: TTyLabel
+      Left = 784
+      Top = 1
+      Width = 110
+      Height = 27
+      Align = alRight
+      AutoSize = False
+      BorderSpacing.Right = 8
+      StyleOverride = 'color: var(--muted);'
+      Alignment = taRightJustify
+      ShowAccelChar = False
+    end
     object PercentLabel: TTyLabel
-      Left = 830
+      Left = 712
       Top = 1
       Width = 64
       Height = 27
@@ -142,7 +187,7 @@ object MainForm: TMainForm
     object ProgressTrack: TTyTrackBar
       Left = 330
       Top = 1
-      Width = 484
+      Width = 366
       Height = 27
       Align = alClient
       BorderSpacing.Left = 16
@@ -155,6 +200,77 @@ object MainForm: TMainForm
       OnChange = ProgressTrackChange
       OnMouseUp = ProgressTrackMouseUp
     end
+  end
+  object SidePanel: TTyPanel
+    Left = 0
+    Top = 36
+    Width = 260
+    Height = 576
+    Align = alLeft
+    TabOrder = 2
+    StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; padding: 0;'
+    object SideTabs: TTyTabSet
+      Left = 0
+      Top = 0
+      Width = 260
+      Height = 32
+      Align = alTop
+      AutoSize = True
+      TabStop = False
+      TabOrder = 0
+      OnChange = SideTabsChange
+      Tabs.Strings = (
+        '目录'
+        '书签'
+        '搜索'
+      )
+      TabIndex = 0
+    end
+    object TocList: TTyListBox
+      Left = 0
+      Top = 32
+      Width = 260
+      Height = 544
+      Align = alClient
+      TabOrder = 1
+      OnKeyDown = TocListKeyDown
+      OnMouseUp = TocListMouseUp
+      StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; outline: 0px transparent;'
+      ItemHeight = 30
+    end
+    object BookmarkList: TTyListBox
+      Left = 0
+      Top = 32
+      Width = 260
+      Height = 544
+      Align = alClient
+      TabOrder = 2
+      Visible = False
+      StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; outline: 0px transparent;'
+      ItemHeight = 30
+    end
+    object SearchList: TTyListBox
+      Left = 0
+      Top = 32
+      Width = 260
+      Height = 544
+      Align = alClient
+      TabOrder = 3
+      Visible = False
+      StyleOverride = 'background: var(--form-bg); border-width: 0; border-radius: 0; outline: 0px transparent;'
+      ItemHeight = 30
+    end
+  end
+  object SideSplitter: TTySplitter
+    Left = 260
+    Top = 36
+    Width = 5
+    Height = 576
+    TabStop = False
+    TabOrder = 3
+    AutoSnap = False
+    MinSize = 180
+    OnMoved = SideSplitterMoved
   end
   object ReadScroll: TTyScrollBar
     Left = 948
@@ -169,45 +285,54 @@ object MainForm: TMainForm
     OnChange = ReadScrollChange
     OnScroll = ReadScrollScroll
   end
-  object ReadHost: TTyPanel
-    Left = 0
+  object ReadColumn: TTyPanel
+    Left = 265
     Top = 36
-    Width = 948
+    Width = 683
     Height = 576
     Align = alClient
-    PopupMenu = ViewMenu
-    TabOrder = 2
+    TabOrder = 4
     StyleOverride = 'background: var(--input-bg); border-width: 0; border-radius: 0; padding: 0;'
-    object RecentTitle: TTyLabel
-      Left = 28
-      Top = 22
-      Width = 892
-      Height = 30
-      Align = alTop
-      AutoSize = False
-      BorderSpacing.Left = 28
-      BorderSpacing.Top = 22
-      BorderSpacing.Right = 28
-      Caption = '最近阅读'
-      StyleOverride = 'font-size: 15px; font-weight: 600;'
-      ShowAccelChar = False
-    end
-    object RecentList: TTyListBox
-      Left = 22
-      Top = 60
-      Width = 904
-      Height = 500
+    object ReadHost: TTyPanel
+      Left = 0
+      Top = 0
+      Width = 683
+      Height = 576
       Align = alClient
-      BorderSpacing.Left = 22
-      BorderSpacing.Top = 8
-      BorderSpacing.Right = 22
-      BorderSpacing.Bottom = 16
       PopupMenu = ViewMenu
       TabOrder = 0
-      OnDblClick = RecentListDblClick
-      OnKeyDown = RecentListKeyDown
-      StyleOverride = 'background: var(--input-bg); border-width: 0; border-radius: 0; outline: 0px transparent;'
-      ItemHeight = 34
+      StyleOverride = 'background: var(--input-bg); border-width: 0; border-radius: 0; padding: 0;'
+      object RecentTitle: TTyLabel
+        Left = 28
+        Top = 22
+        Width = 627
+        Height = 30
+        Align = alTop
+        AutoSize = False
+        BorderSpacing.Left = 28
+        BorderSpacing.Top = 22
+        BorderSpacing.Right = 28
+        Caption = '最近阅读'
+        StyleOverride = 'font-size: 15px; font-weight: 600;'
+        ShowAccelChar = False
+      end
+      object RecentList: TTyListBox
+        Left = 22
+        Top = 60
+        Width = 639
+        Height = 500
+        Align = alClient
+        BorderSpacing.Left = 22
+        BorderSpacing.Top = 8
+        BorderSpacing.Right = 22
+        BorderSpacing.Bottom = 16
+        PopupMenu = ViewMenu
+        TabOrder = 0
+        OnDblClick = RecentListDblClick
+        OnKeyDown = RecentListKeyDown
+        StyleOverride = 'background: var(--input-bg); border-width: 0; border-radius: 0; outline: 0px transparent;'
+        ItemHeight = 34
+      end
     end
   end
   object LucideIcons: TTyLucideIconFont
@@ -231,6 +356,11 @@ object MainForm: TMainForm
       ShortCut = 16471
       OnExecute = actCloseBookExecute
     end
+    object actToggleSidebar: TAction
+      Caption = '侧栏'
+      ShortCut = 16468
+      OnExecute = actToggleSidebarExecute
+    end
     object actToggleMode: TAction
       Caption = '切换明暗'
       OnExecute = actToggleModeExecute
@@ -253,6 +383,9 @@ object MainForm: TMainForm
     end
     object MenuCloseBook: TMenuItem
       Action = actCloseBook
+    end
+    object MenuToggleSidebar: TMenuItem
+      Action = actToggleSidebar
     end
     object EncodingMenu: TMenuItem
       Caption = '编码'
@@ -323,6 +456,13 @@ object MainForm: TMainForm
   object ClockTimer: TTimer
     OnTimer = ClockTimerTimer
     Left = 520
+    Top = 120
+  end
+  object StatusTimer: TTimer
+    Enabled = False
+    Interval = 5000
+    OnTimer = StatusTimerTimer
+    Left = 600
     Top = 120
   end
 end

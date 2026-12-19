@@ -7,6 +7,11 @@ interface
 uses
   tyreader.jsonfile;
 
+const
+  SidebarMinWidth = 180;   // logical px
+  SidebarMaxWidth = 600;
+  SidebarTabCount = 3;     // chapters, bookmarks, search
+
 type
   TReaderSettings = record
     ThemeName: string;
@@ -24,6 +29,10 @@ type
     RestoreLastBook: Boolean;
     WindowLeft, WindowTop, WindowWidth, WindowHeight: Integer;  // 0 = let the form decide
     WindowMaximized: Boolean;
+    // the main window's sidebar; not in the settings dialog, so its defaults leave them alone
+    SidebarVisible: Boolean;
+    SidebarWidth: Integer;    // logical px, SidebarMinWidth..SidebarMaxWidth
+    SidebarTab: Integer;      // 0..SidebarTabCount - 1
   end;
 
 function DefaultSettings: TReaderSettings;
@@ -58,6 +67,9 @@ begin
   Result.WindowWidth := 0;
   Result.WindowHeight := 0;
   Result.WindowMaximized := False;
+  Result.SidebarVisible := True;
+  Result.SidebarWidth := 260;
+  Result.SidebarTab := 0;
 end;
 
 function LoadSettings(const AFileName: string; out ASettings: TReaderSettings): TJsonLoadResult;
@@ -94,6 +106,13 @@ begin
     ASettings.WindowWidth := JsonInt(O, 'windowWidth', D.WindowWidth, 0, 32767);
     ASettings.WindowHeight := JsonInt(O, 'windowHeight', D.WindowHeight, 0, 32767);
     ASettings.WindowMaximized := JsonBool(O, 'windowMaximized', D.WindowMaximized);
+    ASettings.SidebarVisible := JsonBool(O, 'sidebarVisible', D.SidebarVisible);
+    ASettings.SidebarWidth := JsonInt(O, 'sidebarWidth', D.SidebarWidth, SidebarMinWidth,
+      SidebarMaxWidth);
+    // a tab that does not exist is the first one, not the nearest
+    ASettings.SidebarTab := JsonInt(O, 'sidebarTab', D.SidebarTab, Low(Integer), High(Integer));
+    if (ASettings.SidebarTab < 0) or (ASettings.SidebarTab >= SidebarTabCount) then
+      ASettings.SidebarTab := D.SidebarTab;
   finally
     O.Free;
   end;
@@ -125,6 +144,9 @@ begin
     O.Add('windowWidth', ASettings.WindowWidth);
     O.Add('windowHeight', ASettings.WindowHeight);
     O.Add('windowMaximized', ASettings.WindowMaximized);
+    O.Add('sidebarVisible', ASettings.SidebarVisible);
+    O.Add('sidebarWidth', ASettings.SidebarWidth);
+    O.Add('sidebarTab', ASettings.SidebarTab);
     SaveJsonObjectAtomic(AFileName, O);
   finally
     O.Free;

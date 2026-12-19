@@ -9,7 +9,8 @@ uses
   Dialogs,
   tyControls.Form, tyControls.GlyphButtons, tyControls.Icons.Lucide, tyControls.Panel,
   tyControls.TyLabel, tyControls.TrackBar, tyControls.ScrollBar, tyControls.ListBox,
-  tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint,
+  tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint, tyControls.Alert,
+  tyControls.TabSet, tyControls.Splitter,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
   tyreader.settingsform;
 
@@ -18,14 +19,24 @@ type
     WindowBar: TTyTitleBar;
     SettingsButton: TTyGlyphButton;
     ModeButton: TTyGlyphButton;
+    SidebarButton: TTyGlyphButton;
     OpenButton: TTyGlyphButton;
+    NoticeBar: TTyAlert;
     BottomBar: TTyPanel;
     BottomRule: TTyPanel;
     StatusLabel: TTyLabel;
     ClockLabel: TTyLabel;
+    ReadTimeLabel: TTyLabel;
     PercentLabel: TTyLabel;
     ProgressTrack: TTyTrackBar;
+    SidePanel: TTyPanel;
+    SideTabs: TTyTabSet;
+    TocList: TTyListBox;
+    BookmarkList: TTyListBox;
+    SearchList: TTyListBox;
+    SideSplitter: TTySplitter;
     ReadScroll: TTyScrollBar;
+    ReadColumn: TTyPanel;
     ReadHost: TTyPanel;
     RecentTitle: TTyLabel;
     RecentList: TTyListBox;
@@ -34,12 +45,14 @@ type
     Actions: TActionList;
     actOpen: TAction;
     actCloseBook: TAction;
+    actToggleSidebar: TAction;
     actToggleMode: TAction;
     actSettings: TAction;
     actExit: TAction;
     ViewMenu: TTyPopupMenu;
     MenuOpen: TMenuItem;
     MenuCloseBook: TMenuItem;
+    MenuToggleSidebar: TMenuItem;
     EncodingMenu: TMenuItem;
     EncAuto: TMenuItem;
     EncUTF8: TMenuItem;
@@ -53,6 +66,7 @@ type
     OpenDlg: TTyOpenDialog;
     SaveTimer: TTimer;
     ClockTimer: TTimer;
+    StatusTimer: TTimer;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
@@ -75,6 +89,13 @@ type
     procedure RecentListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure SaveTimerTimer(Sender: TObject);
     procedure ClockTimerTimer(Sender: TObject);
+    procedure StatusTimerTimer(Sender: TObject);
+    procedure actToggleSidebarExecute(Sender: TObject);
+    procedure SideTabsChange(Sender: TObject);
+    procedure SideSplitterMoved(Sender: TObject);
+    procedure TocListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure TocListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+      X, Y: Integer);
   private
     FSettings: TReaderSettings;
     FLibrary: TLibrary;
@@ -83,11 +104,28 @@ type
     FRecent: TBookRecords;     // the books behind RecentList's rows; empty for the hint row
     FUpdatingProgress: Boolean;
     FSettingsReadOnly: Boolean;   // settings.json could not be read: never write it this run
+    FChapter: Integer;            // the TOC entry the view's place is in; -1 none
+    FLastActivity: TDateTime;     // the last reading done in the view; 0 never
+    FNewerReported: Boolean;      // rsLibraryNewer has been said
+    FSetAsideSeen: Integer;       // the library's SetAsideCount already reported
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
+    procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure ViewMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
+      MousePos: TPoint; var Handled: Boolean);
     procedure SyncProgress;
-    procedure ShowStatus(const AText: string);
+    function IdleStatusText: string;
+    procedure SetStatusText(const AText: string);
     procedure ShowIdleStatus;
+    procedure RefreshIdleStatus;
+    procedure ReportLibraryState;
+    procedure StoreSettings;
+    procedure UpdateSidebar;
+    procedure SelectSideList(AIndex: Integer);
+    procedure FillTocList;
+    procedure UpdateChapter;
+    procedure GoToChapter(AIndex: Integer);
+    procedure UpdateReadTime;
     procedure ShowReadingPage(AReading: Boolean);
     procedure RefreshRecentList;
     procedure RefreshEncodingMenu;
@@ -107,6 +145,17 @@ type
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
   public
+    { The warning strip above the page; it stays until the user closes it. Text said while
+      it shows is added to it, once. '' says nothing. }
+    procedure ShowNotice(const AText: string);
+    { A message in the status line; the idle text comes back after five seconds. }
+    procedure ShowStatus(const AText: string);
+    { 0 the chapters, 1 the bookmarks, 2 the search results; shows the sidebar. }
+    procedure ShowSideTab(AIndex: Integer);
+    { One second of reading, counted when a book is open, AActive (the application has the
+      focus), the window is not minimized and the last reading in the view was at most five
+      minutes before ANow. }
+    procedure AccrueReading(AActive: Boolean; ANow: TDateTime);
     function OpenBookFile(const APath: string): Boolean;   // False + status text on failure; never a dialog
     procedure CloseBook;                                    // back to the recent-books page
     procedure ApplySettings(const ASettings: TReaderSettings);  // to controller, view, scroll bar; saves
@@ -114,6 +163,9 @@ type
     property View: TTyReaderView read FView;
     property Session: TReaderSession read FSession;
   end;
+
+{ How long a book has been read, for the status bar. }
+function ReadTimeText(ASeconds: Integer): string;
 
 var
   MainForm: TMainForm;
@@ -125,13 +177,14 @@ implementation
 
 uses
   tyControls.Controller,
-  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.strings;
+  tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.strings;
 
 {$R *.lfm}
 
 const
   ProgressScale = 10000;
   MaxRecent = 50;
+  ReadingIdleSeconds = 300;   // longer without reading in the view counts as away
 
 function PercentText(AProgress: Double): string;
 var
@@ -142,12 +195,22 @@ begin
   Result := FormatFloat('0.00', AProgress * 100, Fmt) + '%';
 end;
 
+function ReadTimeText(ASeconds: Integer): string;
+begin
+  if ASeconds < 60 then
+    Result := rsReadLessThanAMinute
+  else if ASeconds < 3600 then
+    Result := Format(rsReadMinutes, [ASeconds div 60])
+  else
+    Result := Format(rsReadHours, [ASeconds div 3600, ASeconds mod 3600 div 60]);
+end;
+
 { TMainForm }
 
 procedure TMainForm.FormCreate(Sender: TObject);
 var
   SettingsResult: TJsonLoadResult;
-  Notice, Book: string;
+  Book: string;
   Last: TBookRecords;
 begin
   SettingsResult := LoadSettings(SettingsFileName, FSettings);
@@ -155,6 +218,7 @@ begin
   FSettingsReadOnly := SettingsResult = jlUnreadable;
   FLibrary := TLibrary.Create(LibraryFileName);
   FSession := TReaderSession.Create(FLibrary);
+  FChapter := -1;
 
   FView := TTyReaderView.Create(Self);
   FView.Visible := False;
@@ -165,11 +229,14 @@ begin
   FView.PopupMenu := ViewMenu;
   FView.OnPositionChanged := @ViewPositionChanged;
   FView.OnResize := @ViewResized;
+  FView.OnKeyDown := @ViewKeyDown;
+  FView.OnMouseWheel := @ViewMouseWheel;
 
   OpenDlg.Filter := BookFileFilter;
   OpenDlg.Title := rsOpenDialogTitle;
   actOpen.Hint := rsHintOpen;
   actSettings.Hint := rsHintSettings;
+  actToggleSidebar.Hint := rsHintSidebar;
 
   RestoreWindowPlacement;
   ApplyLook(FSettings);
@@ -178,8 +245,10 @@ begin
   ShowReadingPage(False);
   ShowIdleStatus;
 
-  // said once, here: what went wrong loading or saving, then why a start-up book did not open
-  Notice := Trim(LoadWarning(SettingsResult, FLibrary.LoadResult) + ' ' + WriteSettings);
+  // said once, here: what went wrong loading or saving
+  ShowNotice(LoadWarning(SettingsResult, FLibrary.LoadResult));
+  ReportLibraryState;
+  StoreSettings;
   Book := StartupBookPath;
   if (Book = '') and FSettings.RestoreLastBook then
   begin
@@ -187,10 +256,8 @@ begin
     if Length(Last) > 0 then
       Book := Last[0].Path;
   end;
-  if (Book <> '') and not OpenBookFile(Book) then
-    Notice := Trim(Notice + ' ' + StatusLabel.Caption);
-  if Notice <> '' then
-    ShowStatus(Notice);
+  if Book <> '' then
+    OpenBookFile(Book);   // a failure says why in the status line
 end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
@@ -198,24 +265,23 @@ begin
   // nothing may reach the session once it is gone
   SaveTimer.Enabled := False;
   ClockTimer.Enabled := False;
+  StatusTimer.Enabled := False;
   if FSession <> nil then
     PersistState;   // a failure has nobody left to tell
   if FView <> nil then
   begin
     FView.OnResize := nil;
     FView.OnPositionChanged := nil;
+    FView.OnKeyDown := nil;
+    FView.OnMouseWheel := nil;
   end;
   FreeAndNil(FSession);
   FreeAndNil(FLibrary);
 end;
 
 procedure TMainForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
-var
-  Failure: string;
 begin
-  Failure := PersistState;
-  if Failure <> '' then
-    ShowStatus(Failure);
+  ShowNotice(PersistState);
 end;
 
 procedure TMainForm.FormResize(Sender: TObject);
@@ -253,12 +319,16 @@ begin
   FView.SetDoc(nil, 0);
   // the library keeps the path; a relative one would not be found from elsewhere
   Result := FSession.Open(ExpandFileName(APath), Now, Error);
+  ReportLibraryState;   // the open read the library and saved it
   if Result then
   begin
     FView.SetDoc(FSession.Doc, FSession.StartPos);
+    FillTocList;
     ShowReadingPage(True);
     Caption := Format(rsTitleWithBook, [FSession.Book.Title]);
-    ShowStatus(FSession.Book.Title);
+    FLastActivity := Now;
+    ShowIdleStatus;
+    UpdateReadTime;
     FocusView;
   end
   else if FSession.IsOpen then
@@ -288,22 +358,19 @@ begin
     on E: Exception do
       Failure := Format(rsSaveFailed, [E.Message]);
   end;
+  ReportLibraryState;
+  FillTocList;
   Caption := rsAppTitle;
   ShowReadingPage(False);
-  if Failure <> '' then
-    ShowStatus(Failure)
-  else
-    ShowIdleStatus;
+  ShowNotice(Failure);
+  ShowIdleStatus;
+  UpdateReadTime;
 end;
 
 procedure TMainForm.ApplySettings(const ASettings: TReaderSettings);
-var
-  Failure: string;
 begin
   ApplyLook(ASettings);
-  Failure := WriteSettings;
-  if Failure <> '' then
-    ShowStatus(Failure);
+  StoreSettings;
 end;
 
 { Everything ApplySettings does but the save. }
@@ -315,6 +382,10 @@ begin
   FView.ApplySettings(FSettings);
   ReadScroll.Visible := FSettings.ShowScrollBar and FView.HasDoc;
   UpdateModeButton;
+  SidePanel.Width := Scale96ToFont(FSettings.SidebarWidth);
+  SideTabs.TabIndex := FSettings.SidebarTab;
+  SelectSideList(FSettings.SidebarTab);
+  UpdateSidebar;
   SyncProgress;
 end;
 
@@ -336,11 +407,26 @@ end;
 procedure TMainForm.ViewPositionChanged(Sender: TObject);
 begin
   SyncProgress;
+  if FView.HasDoc then
+    FLastActivity := Now;
+  UpdateChapter;
 end;
 
 procedure TMainForm.ViewResized(Sender: TObject);
 begin
   SyncProgress;
+end;
+
+{ A key or the wheel in the view is reading, even where it does not move the page. }
+procedure TMainForm.ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  FLastActivity := Now;
+end;
+
+procedure TMainForm.ViewMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
+  MousePos: TPoint; var Handled: Boolean);
+begin
+  FLastActivity := Now;   // Handled stays False: the view scrolls
 end;
 
 { Brings the session and the progress controls to where the view is. Setting the two
@@ -409,18 +495,82 @@ begin
   ScrollPos := ReadScroll.Position;
 end;
 
+procedure TMainForm.ShowNotice(const AText: string);
+begin
+  if AText = '' then
+    Exit;
+  if not NoticeBar.Visible or (NoticeBar.Message = '') then
+    NoticeBar.Message := AText
+  else if Pos(AText, NoticeBar.Message) = 0 then
+    NoticeBar.Message := NoticeBar.Message + ' ' + AText;
+  NoticeBar.Hint := NoticeBar.Message;   // the strip cuts a long text short
+  NoticeBar.Visible := True;
+end;
+
 procedure TMainForm.ShowStatus(const AText: string);
+begin
+  SetStatusText(AText);
+  StatusTimer.Enabled := False;   // the five seconds start again
+  StatusTimer.Enabled := True;
+end;
+
+procedure TMainForm.StatusTimerTimer(Sender: TObject);
+begin
+  ShowIdleStatus;
+end;
+
+procedure TMainForm.SetStatusText(const AText: string);
 begin
   StatusLabel.Caption := AText;
   StatusLabel.Hint := AText;
 end;
 
+{ What the status line says when nothing else is to be said: the chapter the view is in,
+  the book, or how many books the library has. }
+function TMainForm.IdleStatusText: string;
+begin
+  if not FSession.IsOpen then
+    Result := Format(rsLibraryCount, [FLibrary.Count])
+  else if (FChapter >= 0) and (FChapter <= High(FSession.Toc)) then
+    Result := UTF8Encode(FSession.Toc[FChapter].Title)
+  else
+    Result := FSession.Book.Title;
+end;
+
+{ The idle text now; a message still showing is cut short. }
 procedure TMainForm.ShowIdleStatus;
 begin
-  if FSession.IsOpen then
-    ShowStatus(FSession.Book.Title)
-  else
-    ShowStatus(Format(rsLibraryCount, [FLibrary.Count]));
+  StatusTimer.Enabled := False;
+  SetStatusText(IdleStatusText);
+end;
+
+{ The idle text changed: shown, unless a message is showing, which brings it back itself. }
+procedure TMainForm.RefreshIdleStatus;
+begin
+  if not StatusTimer.Enabled then
+    SetStatusText(IdleStatusText);
+end;
+
+{ What a read of the library found out since the last call, as notices: a file from a newer
+  build (said once a run), a file found damaged and set aside. }
+procedure TMainForm.ReportLibraryState;
+begin
+  if FLibrary.NewerFormat and not FNewerReported then
+  begin
+    FNewerReported := True;
+    ShowNotice(rsLibraryNewer);
+  end;
+  if FLibrary.SetAsideCount > FSetAsideSeen then
+  begin
+    FSetAsideSeen := FLibrary.SetAsideCount;
+    ShowNotice(rsLibrarySetAside);
+  end;
+end;
+
+{ WriteSettings, with a failure as a notice. }
+procedure TMainForm.StoreSettings;
+begin
+  ShowNotice(WriteSettings);
 end;
 
 procedure TMainForm.ShowReadingPage(AReading: Boolean);
@@ -433,10 +583,183 @@ begin
   ReadScroll.Visible := AReading and FSettings.ShowScrollBar;
   ProgressTrack.Enabled := AReading;
   actCloseBook.Enabled := AReading;
+  actToggleSidebar.Enabled := AReading;
+  UpdateSidebar;
   RefreshEncodingMenu;
   SyncProgress;
   if not AReading and RecentList.CanSetFocus then
     RecentList.SetFocus;
+end;
+
+{ The sidebar and its splitter show while a book is open and the setting says so; the
+  recent-books page has the whole width. }
+procedure TMainForm.UpdateSidebar;
+var
+  Shown: Boolean;
+begin
+  actToggleSidebar.Checked := FSettings.SidebarVisible;
+  Shown := FSession.IsOpen and FSettings.SidebarVisible;
+  if (SidePanel.Visible = Shown) and (SideSplitter.Visible = Shown) then
+    Exit;
+  DisableAlign;
+  try
+    SidePanel.Visible := Shown;
+    // both are aligned left in the order of their Left: the splitter must come after the panel
+    SideSplitter.Left := SidePanel.Left + SidePanel.Width;
+    SideSplitter.Visible := Shown;
+  finally
+    EnableAlign;
+  end;
+end;
+
+{ One list at a time under the tabs: 0 the chapters, 1 the bookmarks, 2 the search results. }
+procedure TMainForm.SelectSideList(AIndex: Integer);
+begin
+  TocList.Visible := AIndex = 0;
+  BookmarkList.Visible := AIndex = 1;
+  SearchList.Visible := AIndex = 2;
+end;
+
+procedure TMainForm.ShowSideTab(AIndex: Integer);
+begin
+  if (AIndex < 0) or (AIndex >= SidebarTabCount) then
+    Exit;
+  SideTabs.TabIndex := AIndex;   // OnChange stores it
+  SelectSideList(AIndex);
+  if FSettings.SidebarVisible then
+    Exit;
+  FSettings.SidebarVisible := True;
+  UpdateSidebar;
+  StoreSettings;
+end;
+
+procedure TMainForm.actToggleSidebarExecute(Sender: TObject);
+begin
+  FSettings.SidebarVisible := not FSettings.SidebarVisible;
+  UpdateSidebar;
+  if not FSettings.SidebarVisible then
+    FocusView;   // the keys may have been in the sidebar
+  StoreSettings;
+end;
+
+procedure TMainForm.SideTabsChange(Sender: TObject);
+var
+  Tab: Integer;
+begin
+  if FSession = nil then
+    Exit;   // the form file is still being read
+  Tab := SideTabs.TabIndex;
+  SelectSideList(Tab);
+  if (Tab < 0) or (Tab >= SidebarTabCount) or (Tab = FSettings.SidebarTab) then
+    Exit;
+  FSettings.SidebarTab := Tab;
+  StoreSettings;
+end;
+
+{ The width is kept in logical px, so it means the same on a screen of another scale. }
+procedure TMainForm.SideSplitterMoved(Sender: TObject);
+var
+  W: Integer;
+begin
+  W := EnsureRange(ScaleFontTo96(SidePanel.Width), SidebarMinWidth, SidebarMaxWidth);
+  if W = FSettings.SidebarWidth then
+    Exit;
+  FSettings.SidebarWidth := W;
+  StoreSettings;
+end;
+
+{ The chapters of the open book, a hint when it has none, and a last row when there are more
+  than the list holds. }
+procedure TMainForm.FillTocList;
+var
+  Toc: TTocEntries;
+  I: Integer;
+begin
+  Toc := FSession.Toc;
+  TocList.Items.BeginUpdate;
+  try
+    TocList.Items.Clear;
+    if FSession.IsOpen then
+    begin
+      for I := 0 to High(Toc) do
+        TocList.Items.Add(UTF8Encode(Toc[I].Title));
+      if Length(Toc) = 0 then
+        TocList.Items.Add(rsTocEmpty)
+      else if FSession.TocTruncated then
+        TocList.Items.Add(rsTocTruncated);
+    end;
+  finally
+    TocList.Items.EndUpdate;
+  end;
+  FChapter := -2;   // new rows: select the chapter again
+  UpdateChapter;
+end;
+
+{ The chapter the view is in, after every move: the list follows it unless the user is
+  moving through the list, and the status line names it. }
+procedure TMainForm.UpdateChapter;
+var
+  Index: Integer;
+begin
+  if FView.HasDoc then
+    Index := TocIndexAt(FSession.Toc, FView.Position)
+  else
+    Index := -1;
+  if Index = FChapter then
+    Exit;
+  FChapter := Index;
+  if not TocList.Focused then
+    TocList.ItemIndex := Index;
+  RefreshIdleStatus;
+end;
+
+{ A row of the chapters list that is a chapter: the view goes there and takes the keys. The
+  hint rows go nowhere. }
+procedure TMainForm.GoToChapter(AIndex: Integer);
+begin
+  if not FView.HasDoc or (AIndex < 0) or (AIndex > High(FSession.Toc)) then
+    Exit;
+  FView.GotoPos(FSession.Toc[AIndex].Position);
+  FocusView;
+end;
+
+procedure TMainForm.TocListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key <> VK_RETURN) or (Shift <> []) then
+    Exit;   // the arrows only move the selection
+  GoToChapter(TocList.ItemIndex);
+  Key := 0;
+end;
+
+{ A left click: the press selected the row, the release goes there. }
+procedure TMainForm.TocListMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+  X, Y: Integer);
+var
+  Row: Integer;
+begin
+  if Button <> mbLeft then
+    Exit;
+  Row := TocList.ItemAtPos(Point(X, Y), True);
+  if (Row >= 0) and (Row = TocList.ItemIndex) then
+    GoToChapter(Row);
+end;
+
+procedure TMainForm.AccrueReading(AActive: Boolean; ANow: TDateTime);
+begin
+  if not FSession.IsOpen then
+    Exit;
+  if AActive and (WindowState <> wsMinimized) and (FLastActivity > 0)
+    and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000) then
+    FSession.AddReadingTime(1);
+  UpdateReadTime;   // another copy's time comes in with a save, too
+end;
+
+procedure TMainForm.UpdateReadTime;
+begin
+  if FSession.IsOpen then
+    ReadTimeLabel.Caption := ReadTimeText(FSession.ReadSeconds)
+  else
+    ReadTimeLabel.Caption := '';
 end;
 
 procedure TMainForm.RefreshRecentList;
@@ -536,11 +859,12 @@ begin
     RecentList.ItemIndex := Min(AIndex, RecentList.Count - 1);
   try
     FLibrary.Save;
-    ShowIdleStatus;
   except
     on E: Exception do
-      ShowStatus(Format(rsSaveFailed, [E.Message]));
+      ShowNotice(Format(rsSaveFailed, [E.Message]));
   end;
+  ReportLibraryState;
+  ShowIdleStatus;
 end;
 
 procedure TMainForm.RecentListDblClick(Sender: TObject);
@@ -577,7 +901,10 @@ begin
   Place := FView.Position;
   FView.SetDoc(nil, 0);
   if FSession.ChangeEncoding(TBookEncoding((Sender as TMenuItem).Tag), Error) then
-    FView.SetDoc(FSession.Doc, FSession.StartPos)
+  begin
+    FView.SetDoc(FSession.Doc, FSession.StartPos);
+    FillTocList;   // the session built the chapters of the new text
+  end
   else
   begin
     FView.SetDoc(FSession.Doc, Place);
@@ -645,13 +972,15 @@ begin
     FSession.Flush;
   except
     on E: Exception do
-      ShowStatus(Format(rsSaveFailed, [E.Message]));
+      ShowNotice(Format(rsSaveFailed, [E.Message]));
   end;
+  ReportLibraryState;
 end;
 
 procedure TMainForm.ClockTimerTimer(Sender: TObject);
 begin
   UpdateClock;
+  AccrueReading(Application.Active, Now);
 end;
 
 procedure TMainForm.RestoreWindowPlacement;

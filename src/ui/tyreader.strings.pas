@@ -24,6 +24,14 @@ resourcestring
   rsLibraryReset = '书库文件已损坏，已另存一份并新建书库。';
   rsLibraryUnreadable = '书库文件读不出来，本次的阅读进度不会保存。';
   rsSaveFailed = '保存失败：%s';
+  rsLibraryNewer = '书库文件来自更新版本的 TyReader，本次的改动不会保存。';
+  rsLibrarySetAside = '书库文件在运行中损坏了，已另存一份，并用本窗口里的书库重写。';
+  rsHintSidebar = '侧栏 (Ctrl+T)';
+  rsTocEmpty = '没有找到章节。右键可以换目录规则。';
+  rsTocTruncated = '只列出了前 5000 章';
+  rsReadLessThanAMinute = '已读不到 1 分钟';
+  rsReadMinutes = '已读 %d 分钟';
+  rsReadHours = '已读 %d 小时 %d 分';
 
   // settings dialog
   rsDefaultFont = '默认字体';

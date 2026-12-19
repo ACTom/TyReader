@@ -5,9 +5,9 @@ unit test.mainform;
 interface
 
 uses
-  Classes, SysUtils, Types, Controls, StdCtrls, Graphics, LCLType, FileUtil, fpcunit, testregistry,
-  tyControls.Controller, tyControls.Panel, tyControls.TyLabel, tyControls.TrackBar,
-  tyControls.ScrollBar, tyControls.ListBox, tyControls.Button, tyControls.Form,
+  Classes, SysUtils, Types, Controls, StdCtrls, Graphics, LCLType, Menus, FileUtil, fpcunit,
+  testregistry,
+  tyControls.Controller, tyControls.Base, tyControls.Form,
   tyreader.paths, tyreader.settings, tyreader.strings, tyreader.mainform, test.view,
   test.support;
 
@@ -49,6 +49,24 @@ type
     procedure StartupBookPathIsOpened;
     procedure RelativePathIsStoredAbsolute;
     procedure LeavesTheGlobalThemeAsTheRunnerSetIt;
+    procedure SidebarShowsTheTocOfTheOpenBook;
+    procedure SidebarIsHiddenOnTheRecentPage;
+    procedure ToggleSidebarPersists;
+    procedure SidebarWidthPersists;
+    procedure SideTabPersists;
+    procedure ClickingAChapterGoesThere;
+    procedure ChapterFollowsTheView;
+    procedure TransientStatusReturnsToTheChapter;
+    procedure BookWithoutChaptersShowsAHint;
+    procedure TruncatedTocSaysSo;
+    procedure EncodingChangeRebuildsTheToc;
+    procedure ReadingTimeCountsOnlyWhileReading;
+    procedure ReadTimeLabelFormats;
+    procedure NewerLibraryIsReported;
+    procedure DamagedLibraryIsReportedAfterASave;
+    procedure SaveFailureIsANotice;
+    procedure TwoNoticesAreJoined;
+    procedure WritesSidebarSamples;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -62,16 +80,29 @@ const
   ParagraphMark = '段';
   Paragraph ='　　雨是从傍晚开始下的。起初只是零星的几点，打在青石板上，洇出一个个铜钱大小的深色圆斑；' +
     '到了掌灯时分，便连成了线，顺着屋檐淌下来，在门前积成一汪浅浅的水。';
+  ChapterEvery = 30;   // paragraphs per chapter
 
-{ UTF-8 bytes of a book of AParagraphs paragraphs. }
-function BookText(AParagraphs: Integer): RawByteString;
+{ The heading line of chapter AN, as the TOC lists it. }
+function ChapterLine(AN: Integer): UnicodeString;
+begin
+  Result := '第' + UnicodeString(IntToStr(AN)) + '章　夜行';
+end;
+
+{ UTF-8 bytes of a book of AParagraphs paragraphs. With AChapters a chapter heading comes
+  every ChapterEvery paragraphs, the first after a short preface, so the start of the book
+  is in no chapter: 300 paragraphs hold 10 chapters. }
+function BookText(AParagraphs: Integer; AChapters: Boolean = True): RawByteString;
 var
   I: Integer;
   Text: UnicodeString;
 begin
   Text := '';
   for I := 1 to AParagraphs do
+  begin
+    if AChapters and (I mod ChapterEvery = ChapterEvery div 2) then
+      Text := Text + ChapterLine(I div ChapterEvery + 1) + #10;
     Text := Text + ParagraphHead + UnicodeString(IntToStr(I)) + ParagraphMark + Paragraph + #10;
+  end;
   Result := UTF8Encode(Text);
 end;
 
@@ -118,10 +149,12 @@ begin
   OverrideDataDir(FDir);
   FBook := FDir + 'book.txt';
   WriteFile(FBook, BookText(300));
-  if TestName = 'CorruptSettingsStillStart' then
+  if (TestName = 'CorruptSettingsStillStart') or (TestName = 'TwoNoticesAreJoined') then
     WriteFile(FDir + 'settings.json', '{{{');
-  if TestName = 'CorruptLibraryIsReported' then
+  if (TestName = 'CorruptLibraryIsReported') or (TestName = 'TwoNoticesAreJoined') then
     WriteFile(FDir + 'library.json', '{{{');
+  if TestName = 'NewerLibraryIsReported' then
+    WriteFile(FDir + 'library.json', '{"version": 99, "books": []}');
   if (TestName <> 'UnreadableLibraryIsReported') and
     (TestName <> 'UnreadableSettingsAreNotOverwritten') and
     (TestName <> 'StartupBookPathIsOpened') then
@@ -271,12 +304,14 @@ end;
 procedure TMainFormTest.CorruptSettingsStillStart;   // settings.json contains '{{{'
 begin
   AssertEquals(14, F.Settings.FontSize);
-  AssertEquals(rsSettingsReset, F.StatusLabel.Caption);
+  AssertTrue('a notice', F.NoticeBar.Visible);
+  AssertEquals(rsSettingsReset, F.NoticeBar.Message);
 end;
 
 procedure TMainFormTest.CorruptLibraryIsReported;    // library.json contains '{{{'
 begin
-  AssertEquals(rsLibraryReset, F.StatusLabel.Caption);
+  AssertTrue('a notice', F.NoticeBar.Visible);
+  AssertEquals(rsLibraryReset, F.NoticeBar.Message);
 end;
 
 { Never written while it cannot be read; merged into once it can. }
@@ -293,7 +328,8 @@ begin
     if not LockIsEnforced(FDir + 'library.json') then
       Exit;   // nothing to test where the platform does not enforce the lock
     F := TMainForm.Create(nil);
-    AssertEquals(rsLibraryUnreadable, F.StatusLabel.Caption);
+    AssertTrue('a notice', F.NoticeBar.Visible);
+    AssertEquals(rsLibraryUnreadable, F.NoticeBar.Message);
     AssertTrue('a book still opens', F.OpenBookFile(FBook));
     F.View.NextPage;
     F.SaveTimerTimer(F.SaveTimer);   // a periodic save while the file is locked
@@ -447,75 +483,107 @@ begin
 end;
 
 type
-  TPanelAccess = class(TTyPanel);
-  TLabelAccess = class(TTyLabel);
-  TTrackAccess = class(TTyTrackBar);
-  TScrollAccess = class(TTyScrollBar);
-  TListAccess = class(TTyListBox);
-  TButtonAccess = class(TTyCustomButton);
-  TBarAccess = class(TTyTitleBar);
+  TWinControlAccess = class(TWinControl);
+  TCustomControlAccess = class(TCustomControl);
+  TGraphicControlAccess = class(TGraphicControl);
+
+{ What the align engine does once a window is shown. A form that is never shown is never laid
+  out, so the samples lay it out themselves, each parent before its children. }
+procedure LayOut(AControl: TWinControl);
+var
+  R: TRect;
+  I: Integer;
+begin
+  R := TWinControlAccess(AControl).GetLogicalClientRect;
+  TWinControlAccess(AControl).AlignControls(nil, R);
+  for I := 0 to AControl.ControlCount - 1 do
+    if AControl.Controls[I] is TWinControl then
+      LayOut(TWinControl(AControl.Controls[I]));
+end;
+
+{ AControl drawn by its own Paint over what is already at R on ACanvas: Paint goes to a layer
+  holding that part of ACanvas, as a window keeps its parent's pixels under a control that
+  leaves them, and the layer goes back. Every TyControls control paints through its RenderTo
+  there, so no control class has to be named here. }
+procedure PaintControl(ACanvas: TCanvas; AControl: TControl; const R: TRect);
+var
+  Layer: TBitmap;
+  W, H: Integer;
+begin
+  W := R.Right - R.Left;
+  H := R.Bottom - R.Top;
+  if (W <= 0) or (H <= 0) then
+    Exit;
+  Layer := TBitmap.Create;
+  try
+    Layer.PixelFormat := pf24bit;
+    Layer.SetSize(W, H);
+    Layer.Canvas.CopyRect(Rect(0, 0, W, H), ACanvas, R);
+    if AControl is TCustomControl then
+      TCustomControlAccess(AControl).PaintWindow(Layer.Canvas.Handle)
+    else
+    begin
+      TGraphicControlAccess(AControl).Canvas.Handle := Layer.Canvas.Handle;
+      try
+        TGraphicControlAccess(AControl).Paint;
+      finally
+        TGraphicControlAccess(AControl).Canvas.Handle := 0;
+      end;
+    end;
+    ACanvas.Draw(R.Left, R.Top, Layer);
+  finally
+    Layer.Free;
+  end;
+end;
+
+{ AControl and what is on it, at (AX, AY) + its place in its parent. }
+procedure RenderTree(ACanvas: TCanvas; AControl: TControl; AX, AY: Integer);
+var
+  R: TRect;
+  I: Integer;
+begin
+  if not AControl.Visible then
+    Exit;
+  R := Bounds(AX + AControl.Left, AY + AControl.Top, AControl.Width, AControl.Height);
+  if (AControl is TTyCustomControl) or (AControl is TTyGraphicControl) then
+    PaintControl(ACanvas, AControl, R);
+  if AControl is TWinControl then
+    for I := 0 to TWinControl(AControl).ControlCount - 1 do
+      RenderTree(ACanvas, TWinControl(AControl).Controls[I], R.Left, R.Top);
+end;
+
+{ The window as it would be on screen, off-screen, into LookSampleDir + AName. }
+procedure SaveWindowSample(AForm: TTyForm; const AName: string);
+var
+  Bmp: TBitmap;
+  Png: TPortableNetworkGraphic;
+  I: Integer;
+begin
+  LayOut(AForm);
+  Bmp := TBitmap.Create;
+  Png := TPortableNetworkGraphic.Create;
+  try
+    Bmp.PixelFormat := pf24bit;
+    Bmp.SetSize(AForm.ClientWidth, AForm.ClientHeight);
+    AForm.RenderBackgroundTo(Bmp.Canvas, Rect(0, 0, Bmp.Width, Bmp.Height));
+    for I := 0 to AForm.ControlCount - 1 do
+      RenderTree(Bmp.Canvas, AForm.Controls[I], 0, 0);
+    Png.Assign(Bmp);
+    Png.SaveToFile(LookSampleDir + AName);
+  finally
+    Png.Free;
+    Bmp.Free;
+  end;
+end;
 
 procedure TMainFormTest.WritesWindowSample;
-
-  procedure RenderTree(ACanvas: TCanvas; AControl: TControl; AX, AY: Integer);
-  var
-    R: TRect;
-    I: Integer;
-  begin
-    if not AControl.Visible then
-      Exit;
-    R := Bounds(AX + AControl.Left, AY + AControl.Top, AControl.Width, AControl.Height);
-    if AControl is TTyTitleBar then
-      TBarAccess(AControl).RenderTo(ACanvas, R, 96)
-    else if AControl is TTyPanel then
-      TPanelAccess(AControl).RenderTo(ACanvas, R, 96)
-    else if AControl is TTyLabel then
-      TLabelAccess(AControl).RenderTo(ACanvas, R, 96)
-    else if AControl is TTyTrackBar then
-      TTrackAccess(AControl).RenderTo(ACanvas, R, 96)
-    else if AControl is TTyScrollBar then
-      TScrollAccess(AControl).RenderTo(ACanvas, R, 96)
-    else if AControl is TTyListBox then
-      TListAccess(AControl).RenderTo(ACanvas, R, 96)
-    else if AControl is TTyCustomButton then
-      TButtonAccess(AControl).RenderTo(ACanvas, R, 96)
-    else if AControl = F.View then
-      F.View.RenderTo(ACanvas, R, 96);
-    if AControl is TWinControl then
-      for I := 0 to TWinControl(AControl).ControlCount - 1 do
-        RenderTree(ACanvas, TWinControl(AControl).Controls[I], R.Left, R.Top);
-  end;
-
-  procedure Save(const AName: string);
-  var
-    Bmp: TBitmap;
-    Png: TPortableNetworkGraphic;
-    I: Integer;
-  begin
-    Bmp := TBitmap.Create;
-    Png := TPortableNetworkGraphic.Create;
-    try
-      Bmp.PixelFormat := pf24bit;
-      Bmp.SetSize(F.ClientWidth, F.ClientHeight);
-      Bmp.Canvas.Brush.Color := clFuchsia;
-      Bmp.Canvas.FillRect(0, 0, Bmp.Width, Bmp.Height);
-      for I := 0 to F.ControlCount - 1 do
-        RenderTree(Bmp.Canvas, F.Controls[I], 0, 0);
-      Png.Assign(Bmp);
-      Png.SaveToFile(LookSampleDir + AName);
-    finally
-      Png.Free;
-      Bmp.Free;
-    end;
-  end;
-
 begin
-  Save('window-recent-light.png');
+  SaveWindowSample(F, 'window-recent-light.png');
   AssertTrue(F.OpenBookFile(FBook));
   F.View.GotoProgress(0.234);
-  Save('window-book-light.png');
+  SaveWindowSample(F, 'window-book-light.png');
   F.actToggleMode.Execute;
-  Save('window-book-dark.png');
+  SaveWindowSample(F, 'window-book-dark.png');
   AssertTrue(FileExists(LookSampleDir + 'window-book-dark.png'));
 end;
 
@@ -535,7 +603,8 @@ begin
     if not LockIsEnforced(FDir + 'settings.json') then
       Exit;   // nothing to test where the platform does not enforce the lock
     F := TMainForm.Create(nil);
-    AssertEquals(rsSettingsUnreadable, F.StatusLabel.Caption);
+    AssertTrue('a notice', F.NoticeBar.Visible);
+    AssertEquals(rsSettingsUnreadable, F.NoticeBar.Message);
     F.actToggleMode.Execute;
     FreeAndNil(F);
   finally
@@ -574,6 +643,286 @@ begin
   RestoreGlobalTheme;
   AssertEquals('default', TyDefaultController.ThemeName);
   AssertEquals('light', TyDefaultController.Mode);
+end;
+
+procedure TMainFormTest.SidebarShowsTheTocOfTheOpenBook;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.SidePanel.Visible);
+  AssertTrue(F.SideSplitter.Visible);
+  AssertEquals(3, F.SideTabs.Tabs.Count);
+  AssertEquals('the chapters tab', 0, F.SideTabs.TabIndex);
+  AssertTrue(F.TocList.Visible);
+  AssertFalse(F.BookmarkList.Visible);
+  AssertFalse(F.SearchList.Visible);
+  AssertEquals(10, F.TocList.Count);
+  AssertEquals(UTF8Encode(ChapterLine(1)), F.TocList.Items[0]);
+  AssertEquals(UTF8Encode(ChapterLine(10)), F.TocList.Items[9]);
+end;
+
+procedure TMainFormTest.SidebarIsHiddenOnTheRecentPage;
+begin
+  AssertFalse(F.SidePanel.Visible);
+  AssertFalse(F.SideSplitter.Visible);
+  AssertTrue('the setting stays on', F.Settings.SidebarVisible);
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.SidePanel.Visible);
+  F.CloseBook;
+  AssertFalse(F.SidePanel.Visible);
+  AssertFalse(F.SideSplitter.Visible);
+  AssertEquals('no book, no chapters', 0, F.TocList.Count);
+end;
+
+procedure TMainFormTest.ToggleSidebarPersists;
+begin
+  AssertEquals('Ctrl+T', ShortCut(VK_T, [ssCtrl]), F.actToggleSidebar.ShortCut);
+  AssertTrue('the title bar button', F.SidebarButton.Action = F.actToggleSidebar);
+  AssertTrue('the view menu', F.MenuToggleSidebar.Action = F.actToggleSidebar);
+  AssertTrue(F.actToggleSidebar.Checked);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actToggleSidebar.Execute;
+  AssertFalse(F.SidePanel.Visible);
+  AssertFalse(F.SideSplitter.Visible);
+  AssertFalse(F.actToggleSidebar.Checked);
+  AssertFalse(F.Settings.SidebarVisible);
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);   // opens the book again
+  AssertTrue(F.View.HasDoc);
+  AssertFalse('still hidden', F.SidePanel.Visible);
+  AssertFalse(F.actToggleSidebar.Checked);
+  F.actToggleSidebar.Execute;
+  AssertTrue(F.SidePanel.Visible);
+  AssertTrue(F.SideSplitter.Visible);
+end;
+
+procedure TMainFormTest.SidebarWidthPersists;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals('the designed width', 260, F.SidePanel.Width);
+  F.SidePanel.Width := 320;
+  F.SideSplitter.OnMoved(F.SideSplitter);
+  AssertEquals(320, F.Settings.SidebarWidth);
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);
+  AssertEquals(320, F.SidePanel.Width);
+end;
+
+procedure TMainFormTest.SideTabPersists;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actToggleSidebar.Execute;
+  F.ShowSideTab(1);
+  AssertTrue('showing a tab shows the sidebar', F.SidePanel.Visible);
+  AssertTrue(F.Settings.SidebarVisible);
+  AssertTrue(F.actToggleSidebar.Checked);
+  AssertEquals(1, F.SideTabs.TabIndex);
+  AssertTrue(F.BookmarkList.Visible);
+  AssertFalse(F.TocList.Visible);
+  AssertFalse(F.SearchList.Visible);
+  F.SideTabs.TabIndex := 2;   // what a click on the tab does
+  AssertTrue(F.SearchList.Visible);
+  AssertFalse(F.BookmarkList.Visible);
+  AssertEquals(2, F.Settings.SidebarTab);
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);
+  AssertEquals(2, F.SideTabs.TabIndex);
+  AssertTrue(F.SearchList.Visible);
+  AssertFalse(F.TocList.Visible);
+end;
+
+procedure TMainFormTest.ClickingAChapterGoesThere;
+var
+  Key: Word;
+  R: TRect;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.TocList.ItemIndex := 2;
+  Key := VK_DOWN;
+  F.TocListKeyDown(F.TocList, Key, []);
+  AssertEquals('an arrow only moves the selection', 0, F.View.Position);
+  Key := VK_RETURN;
+  F.TocListKeyDown(F.TocList, Key, []);
+  AssertEquals(F.Session.Toc[2].Position, F.View.Position);
+  AssertEquals('the key is taken', 0, Key);
+  // a left click: the row under the pointer is the one the press selected
+  R := F.TocList.ItemRect(5);
+  AssertTrue('row 5 is in view', R.Bottom > R.Top);
+  F.TocList.ItemIndex := 5;
+  F.TocListMouseUp(F.TocList, mbRight, [], (R.Left + R.Right) div 2, (R.Top + R.Bottom) div 2);
+  AssertEquals('not the right button', F.Session.Toc[2].Position, F.View.Position);
+  F.TocListMouseUp(F.TocList, mbLeft, [], (R.Left + R.Right) div 2, (R.Top + R.Bottom) div 2);
+  AssertEquals(F.Session.Toc[5].Position, F.View.Position);
+end;
+
+procedure TMainFormTest.ChapterFollowsTheView;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals('before the first chapter: the book', 'book', F.StatusLabel.Caption);
+  AssertEquals(-1, F.TocList.ItemIndex);
+  F.View.GotoPos(F.Session.Toc[3].Position + 10);
+  AssertEquals(UTF8Encode(ChapterLine(4)), F.StatusLabel.Caption);
+  AssertEquals(3, F.TocList.ItemIndex);
+end;
+
+procedure TMainFormTest.TransientStatusReturnsToTheChapter;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertFalse('opening the book says nothing that passes', F.StatusTimer.Enabled);
+  F.View.GotoPos(F.Session.Toc[3].Position + 10);
+  F.ShowStatus('x');
+  AssertEquals('x', F.StatusLabel.Caption);
+  AssertTrue(F.StatusTimer.Enabled);
+  AssertEquals(5000, F.StatusTimer.Interval);
+  F.View.GotoPos(F.Session.Toc[4].Position + 10);
+  AssertEquals('a new chapter waits for the message', 'x', F.StatusLabel.Caption);
+  AssertEquals('the list follows at once', 4, F.TocList.ItemIndex);
+  F.StatusTimer.OnTimer(F.StatusTimer);
+  AssertEquals(UTF8Encode(ChapterLine(5)), F.StatusLabel.Caption);
+  AssertFalse('one shot', F.StatusTimer.Enabled);
+end;
+
+procedure TMainFormTest.BookWithoutChaptersShowsAHint;
+var
+  Key: Word;
+begin
+  WriteFile(FDir + 'plain.txt', BookText(300, False));
+  AssertTrue(F.OpenBookFile(FDir + 'plain.txt'));
+  AssertEquals(1, F.TocList.Count);
+  AssertEquals(rsTocEmpty, F.TocList.Items[0]);
+  AssertEquals('plain', F.StatusLabel.Caption);
+  F.View.GotoPos(5000);
+  F.TocList.ItemIndex := 0;
+  Key := VK_RETURN;
+  F.TocListKeyDown(F.TocList, Key, []);
+  AssertEquals('the hint row goes nowhere', 5000, F.View.Position);
+end;
+
+procedure TMainFormTest.TruncatedTocSaysSo;
+var
+  Text: UnicodeString;
+  I: Integer;
+  Key: Word;
+begin
+  Text := '';
+  for I := 1 to 5001 do
+    Text := Text + ChapterLine(I) + #10 + Paragraph + #10;
+  WriteFile(FDir + 'long.txt', UTF8Encode(Text));
+  AssertTrue(F.OpenBookFile(FDir + 'long.txt'));
+  AssertEquals('5000 chapters and a last row', 5001, F.TocList.Count);
+  AssertEquals(rsTocTruncated, F.TocList.Items[5000]);
+  F.View.GotoPos(F.Session.Toc[10].Position);
+  F.TocList.ItemIndex := 5000;
+  Key := VK_RETURN;
+  F.TocListKeyDown(F.TocList, Key, []);
+  AssertEquals('the last row goes nowhere', F.Session.Toc[10].Position, F.View.Position);
+end;
+
+procedure TMainFormTest.EncodingChangeRebuildsTheToc;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals(10, F.TocList.Count);
+  F.EncGBK.Click;   // the UTF-8 bytes read as GBK: no heading is left
+  AssertEquals(1, F.TocList.Count);
+  AssertEquals(rsTocEmpty, F.TocList.Items[0]);
+  F.EncUTF8.Click;
+  AssertEquals(10, F.TocList.Count);
+end;
+
+procedure TMainFormTest.ReadingTimeCountsOnlyWhileReading;
+var
+  T: TDateTime;
+begin
+  F.AccrueReading(True, Now);
+  AssertEquals('no book, nothing to count', '', F.ReadTimeLabel.Caption);
+  AssertTrue(F.OpenBookFile(FBook));
+  T := Now;
+  F.AccrueReading(True, T);
+  F.AccrueReading(True, T);
+  F.AccrueReading(True, T);
+  AssertEquals(3, F.Session.ReadSeconds);
+  F.AccrueReading(False, T);
+  AssertEquals('another application is active', 3, F.Session.ReadSeconds);
+  F.AccrueReading(True, T + 301 / SecsPerDay);
+  AssertEquals('nothing read for over five minutes', 3, F.Session.ReadSeconds);
+  F.View.NextPage;   // reading again
+  F.AccrueReading(True, Now);
+  AssertEquals(4, F.Session.ReadSeconds);
+  AssertEquals(rsReadLessThanAMinute, F.ReadTimeLabel.Caption);
+end;
+
+procedure TMainFormTest.ReadTimeLabelFormats;
+begin
+  AssertEquals(rsReadLessThanAMinute, ReadTimeText(0));
+  AssertEquals(rsReadLessThanAMinute, ReadTimeText(59));
+  AssertEquals('已读 1 分钟', ReadTimeText(60));
+  AssertEquals('已读 2 分钟', ReadTimeText(125));
+  AssertEquals('已读 1 小时 2 分', ReadTimeText(3725));
+  AssertEquals('no book, no time', '', F.ReadTimeLabel.Caption);
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals(rsReadLessThanAMinute, F.ReadTimeLabel.Caption);
+  F.CloseBook;
+  AssertEquals('', F.ReadTimeLabel.Caption);
+end;
+
+procedure TMainFormTest.NewerLibraryIsReported;   // library.json has "version": 99
+begin
+  AssertTrue('a notice', F.NoticeBar.Visible);
+  AssertEquals(rsLibraryNewer, F.NoticeBar.Message);
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals('said once', rsLibraryNewer, F.NoticeBar.Message);
+end;
+
+procedure TMainFormTest.DamagedLibraryIsReportedAfterASave;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertFalse('nothing to say yet', F.NoticeBar.Visible);
+  WriteFile(FDir + 'library.json', '{{{');
+  F.View.NextPage;
+  F.SaveTimerTimer(F.SaveTimer);
+  AssertTrue('a notice', F.NoticeBar.Visible);
+  AssertEquals(rsLibrarySetAside, F.NoticeBar.Message);
+  AssertEquals('the status line is left alone', 'book', F.StatusLabel.Caption);
+end;
+
+procedure TMainFormTest.SaveFailureIsANotice;
+var
+  Said: string;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  // a folder where the save puts its backup: the save cannot finish
+  ForceDirectories(FDir + 'library.json.bak');
+  WriteFile(FDir + 'library.json.bak' + PathDelim + 'x.txt', 'x');
+  F.View.NextPage;
+  F.SaveTimerTimer(F.SaveTimer);
+  AssertTrue('a notice', F.NoticeBar.Visible);
+  Said := F.NoticeBar.Message;
+  AssertEquals('why', 1, Pos(Format(rsSaveFailed, ['']), Said));
+  F.View.NextPage;
+  F.SaveTimerTimer(F.SaveTimer);
+  AssertEquals('the same failure is said once', Said, F.NoticeBar.Message);
+  F.NoticeBar.Close;
+  AssertFalse('closed', F.NoticeBar.Visible);
+  DeleteFile(FDir + 'library.json.bak' + PathDelim + 'x.txt');
+  RemoveDir(FDir + 'library.json.bak');
+end;
+
+procedure TMainFormTest.TwoNoticesAreJoined;   // settings.json and library.json contain '{{{'
+begin
+  AssertTrue(F.NoticeBar.Visible);
+  AssertEquals(rsSettingsReset + ' ' + rsLibraryReset, F.NoticeBar.Message);
+end;
+
+procedure TMainFormTest.WritesSidebarSamples;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(F.Session.Toc[3].Position + 10);
+  SaveWindowSample(F, 'window-sidebar-light.png');
+  F.actToggleMode.Execute;
+  SaveWindowSample(F, 'window-sidebar-dark.png');
+  F.actToggleMode.Execute;
+  F.ShowNotice(rsLibraryNewer);
+  SaveWindowSample(F, 'window-notice-light.png');
+  AssertTrue(FileExists(LookSampleDir + 'window-notice-light.png'));
 end;
 
 initialization
