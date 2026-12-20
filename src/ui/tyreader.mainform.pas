@@ -174,7 +174,6 @@ type
     procedure ReadScrollChange(Sender: TObject);
     procedure ReadScrollScroll(Sender: TObject; ScrollCode: TScrollCode;
       var ScrollPos: Integer);
-    procedure ReadScrollMouseEnter(Sender: TObject);
     procedure RecentListDblClick(Sender: TObject);
     procedure RecentListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure RecentListMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
@@ -316,7 +315,6 @@ type
     function BookmarksEmptyText: string;
     procedure SyncProgress(AAutoMove: Boolean = False);
     function ProgressValue: Integer;
-    procedure SyncScrollThumb;
     function IdleStatusText: string;
     procedure SetStatusText(const AText: string);
     procedure ShowIdleStatus;
@@ -1205,13 +1203,10 @@ begin
 end;
 
 { Brings the session and the progress controls to where the view is. Setting the two
-  controls does not move the view back. AAutoMove: for a move auto turning made, which leaves the
-  thumb of a scroll bar that fades while idle where it is, unless the pointer is on the bar:
-  TTyScrollBar takes every change of its Position for use, comes back if it had faded out and
-  starts its idle time again if not, and a page turning by itself must neither bring it nor keep
-  it (a thumb moving more often than the idle time would). The thumb catches up when the user
-  moves, when auto turning starts or stops, and when the pointer comes onto the bar
-  (SyncScrollThumb). }
+  controls does not move the view back. AAutoMove: for a move auto turning or the reading aloud
+  made, which is nobody's use of the scroll bar: its thumb follows without bringing back a bar
+  that faded out or starting a shown one's idle time again (SetPositionSnapped, AWake False). A
+  move the user made sets Position, which does both. }
 procedure TMainForm.SyncProgress(AAutoMove: Boolean);
 var
   Value: Integer;
@@ -1229,7 +1224,9 @@ begin
   FUpdatingProgress := True;
   try
     ProgressTrack.Position := Value;
-    if not AAutoMove or (ReadScroll.EffectiveAutoHideMs < 0) or ReadScroll.MouseInClient then
+    if AAutoMove then
+      ReadScroll.SetPositionSnapped(Value, False)
+    else
       ReadScroll.Position := Value;
   finally
     FUpdatingProgress := False;
@@ -1243,20 +1240,6 @@ begin
     Result := Round(FView.Progress * ProgressScale)
   else
     Result := 0;
-end;
-
-{ The scroll bar's thumb at the view's place, where an auto turning move may have left it
-  behind (SyncProgress). }
-procedure TMainForm.SyncScrollThumb;
-begin
-  if FView = nil then
-    Exit;
-  FUpdatingProgress := True;
-  try
-    ReadScroll.Position := ProgressValue;
-  finally
-    FUpdatingProgress := False;
-  end;
 end;
 
 procedure TMainForm.ProgressTrackChange(Sender: TObject);
@@ -1322,13 +1305,6 @@ begin
     Exit;
   end;
   ScrollPos := ReadScroll.Position;
-end;
-
-{ A bar coming back under the pointer shows the place the page is at, not one auto turning left
-  behind. }
-procedure TMainForm.ReadScrollMouseEnter(Sender: TObject);
-begin
-  SyncScrollThumb;
 end;
 
 procedure TMainForm.ShowNotice(const AText: string);
@@ -3015,14 +2991,12 @@ begin
     FView.StartAutoTurn;   // nothing at the end of the book
   end;
   UpdateAutoTurnButton;
-  SyncScrollThumb;   // where auto turning left it behind
 end;
 
 { It reached the end of the book. }
 procedure TMainForm.ViewAutoTurnStopped(Sender: TObject);
 begin
   UpdateAutoTurnButton;
-  SyncScrollThumb;
   ShowStatus(rsAutoTurnEnded);
 end;
 
@@ -3101,7 +3075,6 @@ begin
   FSpeechRestart := False;
   FSpeech.Start(FSession.Doc, FView.Position);
   UpdateSpeechButton;
-  SyncScrollThumb;   // where auto turning left it behind
 end;
 
 { Also what the settings dialog's sample is still saying. The engine is asked only when there is
@@ -3188,7 +3161,6 @@ procedure TMainForm.SpeechFinished(Sender: TObject);
 begin
   SpeechTimer.Enabled := False;
   UpdateSpeechButton;
-  SyncScrollThumb;
   ShowStatus(rsSpeechEnded);
 end;
 
@@ -3197,7 +3169,6 @@ procedure TMainForm.SpeechFailed(Sender: TObject);
 begin
   SpeechTimer.Enabled := False;
   UpdateSpeechButton;
-  SyncScrollThumb;
   ShowStatus(rsSpeechFailed);
 end;
 
@@ -3314,7 +3285,6 @@ begin
   begin
     FView.StopAutoTurn;
     UpdateAutoTurnButton;
-    SyncScrollThumb;
   end;
   StopSpeech;
   HideWindow;
@@ -3328,7 +3298,6 @@ begin
   begin
     FView.StopAutoTurn;
     UpdateAutoTurnButton;
-    SyncScrollThumb;
   end;
   if FSession.IsOpen then
   begin

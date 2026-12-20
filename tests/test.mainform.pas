@@ -3989,9 +3989,9 @@ begin
   Result := Round(AForm.View.Progress * 10000);
 end;
 
-{ I1: a scroll bar that has faded out stays out while the page turns itself -- moving its thumb
-  would bring it back, TTyScrollBar taking every change of its Position for use -- and the thumb
-  catches up when the pointer comes onto the bar, and when auto turning stops. }
+{ I1: a scroll bar that has faded out stays out while the page turns itself, its thumb going with
+  the page all the while (SetPositionSnapped without waking it); the pointer on the bar brings it
+  and keeps it, and once the pointer is gone it fades and stays out again. }
 procedure TMainFormTest.AutoTurnLeavesAFadedScrollBarFaded;
 var
   I, Moves, Before: Integer;
@@ -4010,15 +4010,15 @@ begin
     F.View.AutoTurnStep(4000);
     if ThumbAtPage(F) <> Before then
       Inc(Moves);
+    AssertEquals('the thumb with the page, step ' + IntToStr(I), ThumbAtPage(F),
+      F.ReadScroll.Position);
     F.ReadScroll.AutoHideTick(100);
   end;
   AssertTrue('the thumb had somewhere to go (' + IntToStr(Moves) + ' moves)', Moves >= 4);
   AssertEquals('still faded out', 0, F.ReadScroll.FadeLevel, 0);
-  AssertTrue('the thumb stayed', F.ReadScroll.Position <> ThumbAtPage(F));
-  // the pointer on the bar: the thumb at the page's place as the bar comes, and going with it
+  // the pointer on the bar: it comes, and stays while the page goes on turning
   F.ReadScroll.Perform(CM_MOUSEENTER, 0, 0);
   try
-    AssertEquals('caught up as the pointer comes', ThumbAtPage(F), F.ReadScroll.Position);
     for I := 1 to 3 do
     begin
       F.View.AutoTurnStep(4000);
@@ -4038,9 +4038,11 @@ begin
     F.ReadScroll.AutoHideTick(100);
   end;
   AssertEquals('and stays out', 0, F.ReadScroll.FadeLevel, 0);
+  AssertEquals('its thumb still with the page', ThumbAtPage(F), F.ReadScroll.Position);
   F.actAutoTurn.Execute;
   AssertFalse(F.View.AutoTurning);
   AssertEquals('stopped: the thumb at the page''s place', ThumbAtPage(F), F.ReadScroll.Position);
+  AssertEquals('stopping is no use of the bar', 0, F.ReadScroll.FadeLevel, 0);
 end;
 
 { I1: a bar showing when auto turning starts -- a key turned the page just before -- fades as it
@@ -4063,6 +4065,7 @@ begin
   end;
   AssertTrue('still turning', F.View.AutoTurning);
   AssertEquals('faded out while the page turned itself', 0, F.ReadScroll.FadeLevel, 0);
+  AssertEquals('its thumb with the page all the same', ThumbAtPage(F), F.ReadScroll.Position);
   S := F.Settings;
   S.ScrollBarMode := 'always';
   F.ApplySettings(S);
