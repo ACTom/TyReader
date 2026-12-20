@@ -31,12 +31,31 @@ const
   VK_DELETE = 46;
   VK_0 = $30;
   VK_A = $41;
+  VK_NUMPAD0 = $60;   // .. $69 Num9
+  VK_MULTIPLY = $6A;
+  VK_ADD = $6B;
+  VK_SUBTRACT = $6D;
+  VK_DECIMAL = $6E;
+  VK_DIVIDE = $6F;
   VK_F1 = 112;
+  // the punctuation keys, by their place on a US keyboard
+  VK_OEM_1 = $BA;       // ;
+  VK_OEM_PLUS = $BB;    // =
+  VK_OEM_COMMA = $BC;
+  VK_OEM_MINUS = $BD;
+  VK_OEM_PERIOD = $BE;
+  VK_OEM_2 = $BF;       // /
+  VK_OEM_3 = $C0;       // `
+  VK_OEM_4 = $DB;       // [
+  VK_OEM_5 = $DC;       // \
+  VK_OEM_6 = $DD;       // ]
+  VK_OEM_7 = $DE;       // '
 
 type
   TCommand = (cmOpen, cmCloseBook, cmToggleSidebar, cmToggleMode, cmSettings, cmAddBookmark,
     cmJump, cmFind, cmFindNext, cmFindPrev, cmTocRules, cmFullScreen, cmAutoTurn, cmSaveAs,
-    cmExit, cmCopyPage, cmNextLine, cmPrevLine, cmNextPage, cmPrevPage, cmNextParagraph,
+    cmExit, cmSpeak, cmConvertNone, cmConvertSimplified, cmConvertTraditional, cmAbout,
+    cmCopyPage, cmNextLine, cmPrevLine, cmNextPage, cmPrevPage, cmNextParagraph,
     cmGotoStart, cmGotoEnd);
   TShortcuts = array of Word;           // TShortCut values
   TShortcutMap = array[TCommand] of TShortcuts;
@@ -48,7 +67,10 @@ const
 function CommandKey(ACommand: TCommand): string;
 function CommandFromKey(const AKey: string; out ACommand: TCommand): Boolean;
 function DefaultShortcuts(ACommand: TCommand): TShortcuts;
-{ 'Ctrl+Shift+F3', 'PgDn', 'Space', 'Right', 'Alt+Enter', 'F11'; '' for a key without a name }
+{ 'Ctrl+Shift+F3', 'PgDn', 'Space', 'Right', 'Alt+Enter', 'F11', 'Ctrl+Comma', 'Num5'; '' for a key
+  without a name. The punctuation keys are named by their place on a US keyboard (Semicolon Equals
+  Comma Minus Period Slash Backquote LBracket Backslash RBracket Quote), whatever the layout
+  types there; the numeric keypad's are Num0-Num9 NumMul NumAdd NumSub NumDecimal NumDiv. }
 function ShortcutToText(AShortcut: Word): string;
 { The form ShortcutToText writes, case-insensitive, modifiers in any order; nothing else. }
 function TextToShortcut(const AText: string; out AShortcut: Word): Boolean;
@@ -68,8 +90,13 @@ function EffectiveShortcuts(const AMap: TShortcutMap): TShortcutMap;
   field. Such a key has Ctrl or Alt, or is a function key (F1-F24), or is Ins alone (Shift+Ins
   pastes). Every other key is refused, alone, with Shift or with Meta: letters, digits, Space,
   punctuation, the numeric keypad; Del, Backspace, Home, End, the arrows, PgUp, PgDn, Enter,
-  Tab, Esc. False for 0 and for modifiers without a key. }
+  Tab, Esc. So are the editing chords, which edit a field though they have Ctrl: Ctrl+A, C, V,
+  X, Z, Y, Ctrl+Ins, Ctrl+Left/Right, Ctrl+Shift+Left/Right, Ctrl+Backspace, Ctrl+Del,
+  Ctrl+Home/End and Ctrl+Shift+Home/End. False for 0 and for modifiers without a key. }
 function ShortcutAllowedFor(ACommand: TCommand; AShortcut: Word): Boolean;
+{ One of the editing chords ShortcutAllowedFor lists, which edit a text field though they have
+  Ctrl. }
+function IsEditingChord(AShortcut: Word): Boolean;
 
 implementation
 
@@ -80,7 +107,8 @@ const
   CommandKeys: array[TCommand] of string = (
     'open', 'closeBook', 'toggleSidebar', 'toggleMode', 'settings', 'addBookmark',
     'jump', 'find', 'findNext', 'findPrev', 'tocRules', 'fullScreen', 'autoTurn', 'saveAs',
-    'exit', 'copyPage', 'nextLine', 'prevLine', 'nextPage', 'prevPage', 'nextParagraph',
+    'exit', 'speak', 'convertNone', 'convertSimplified', 'convertTraditional', 'about',
+    'copyPage', 'nextLine', 'prevLine', 'nextPage', 'prevPage', 'nextParagraph',
     'gotoStart', 'gotoEnd');
 
 type
@@ -90,7 +118,7 @@ type
   end;
 
 const
-  NamedKeys: array[0..14] of TKeyName = (
+  NamedKeys: array[0..30] of TKeyName = (
     (Key: VK_BACK; Name: 'Backspace'), (Key: VK_TAB; Name: 'Tab'),
     (Key: VK_RETURN; Name: 'Enter'), (Key: VK_ESCAPE; Name: 'Esc'),
     (Key: VK_SPACE; Name: 'Space'), (Key: VK_PRIOR; Name: 'PgUp'),
@@ -98,7 +126,17 @@ const
     (Key: VK_HOME; Name: 'Home'), (Key: VK_LEFT; Name: 'Left'),
     (Key: VK_UP; Name: 'Up'), (Key: VK_RIGHT; Name: 'Right'),
     (Key: VK_DOWN; Name: 'Down'), (Key: VK_INSERT; Name: 'Ins'),
-    (Key: VK_DELETE; Name: 'Del'));
+    (Key: VK_DELETE; Name: 'Del'),
+    (Key: VK_OEM_1; Name: 'Semicolon'), (Key: VK_OEM_PLUS; Name: 'Equals'),
+    (Key: VK_OEM_COMMA; Name: 'Comma'), (Key: VK_OEM_MINUS; Name: 'Minus'),
+    (Key: VK_OEM_PERIOD; Name: 'Period'), (Key: VK_OEM_2; Name: 'Slash'),
+    (Key: VK_OEM_3; Name: 'Backquote'), (Key: VK_OEM_4; Name: 'LBracket'),
+    (Key: VK_OEM_5; Name: 'Backslash'), (Key: VK_OEM_6; Name: 'RBracket'),
+    (Key: VK_OEM_7; Name: 'Quote'),
+    (Key: VK_MULTIPLY; Name: 'NumMul'), (Key: VK_ADD; Name: 'NumAdd'),
+    (Key: VK_SUBTRACT; Name: 'NumSub'), (Key: VK_DECIMAL; Name: 'NumDecimal'),
+    (Key: VK_DIVIDE; Name: 'NumDiv'));
+  NumPrefix = 'Num';   // Num0 .. Num9: the keypad's digits
 
 function CommandKey(ACommand: TCommand): string;
 begin
@@ -149,6 +187,7 @@ begin
     cmFullScreen: Result := Shortcuts2(VK_F1 + 10, scAlt or VK_RETURN);
     cmAutoTurn: Result := Shortcuts1(VK_F1 + 4);
     cmSaveAs: Result := Shortcuts1(scCtrl or (VK_A + 18));         // S
+    cmSpeak: Result := Shortcuts1(VK_F1 + 7);
     cmCopyPage: Result := Shortcuts1(scCtrl or (VK_A + 2));        // C
     cmNextLine: Result := Shortcuts1(VK_DOWN);
     cmPrevLine: Result := Shortcuts1(VK_UP);
@@ -164,7 +203,7 @@ begin
     cmGotoStart: Result := Shortcuts1(scCtrl or VK_HOME);
     cmGotoEnd: Result := Shortcuts1(scCtrl or VK_END);
   else
-    SetLength(Result, 0);   // toggleMode, settings, tocRules, exit: none by default
+    SetLength(Result, 0);   // toggleMode, settings, tocRules, exit, convert*, about: none
   end;
 end;
 
@@ -180,6 +219,8 @@ begin
     Result := Chr(Ord('A') + AKey - VK_A)
   else if (AKey >= VK_0) and (AKey <= VK_0 + 9) then
     Result := Chr(Ord('0') + AKey - VK_0)
+  else if (AKey >= VK_NUMPAD0) and (AKey <= VK_NUMPAD0 + 9) then
+    Result := NumPrefix + Chr(Ord('0') + AKey - VK_NUMPAD0)
   else if (AKey >= VK_F1) and (AKey <= VK_F1 + 23) then
     Result := 'F' + IntToStr(AKey - VK_F1 + 1);
 end;
@@ -200,6 +241,12 @@ begin
       AKey := NamedKeys[I].Key;
       Exit(True);
     end;
+  if (Length(U) = Length(NumPrefix) + 1) and (Copy(U, 1, Length(NumPrefix)) = UpperCase(NumPrefix))
+    and (U[Length(U)] in ['0'..'9']) then
+  begin
+    AKey := VK_NUMPAD0 + Ord(U[Length(U)]) - Ord('0');
+    Exit(True);
+  end;
   if Length(U) = 1 then
   begin
     if U[1] in ['A'..'Z'] then
@@ -353,6 +400,24 @@ begin
   Result := Map;
 end;
 
+function IsEditingChord(AShortcut: Word): Boolean;
+var
+  Key: Word;
+begin
+  Key := AShortcut and $0FFF;
+  case AShortcut and $F000 of
+    scCtrl:
+      Result := (Key = VK_A) or (Key = VK_A + 2) or (Key = VK_A + 21) or (Key = VK_A + 23)
+        or (Key = VK_A + 25) or (Key = VK_A + 24)   // A, C, V, X, Z, Y
+        or (Key = VK_INSERT) or (Key = VK_LEFT) or (Key = VK_RIGHT) or (Key = VK_BACK)
+        or (Key = VK_DELETE) or (Key = VK_HOME) or (Key = VK_END);
+    scCtrl or scShift:
+      Result := (Key = VK_LEFT) or (Key = VK_RIGHT) or (Key = VK_HOME) or (Key = VK_END);
+  else
+    Result := False;
+  end;
+end;
+
 function ShortcutAllowedFor(ACommand: TCommand; AShortcut: Word): Boolean;
 var
   Key: Word;
@@ -362,7 +427,7 @@ begin
     Exit(False);
   if ACommand in ReadingCommands then
     Exit(True);
-  Result := (AShortcut and (scCtrl or scAlt) <> 0)
+  Result := ((AShortcut and (scCtrl or scAlt) <> 0) and not IsEditingChord(AShortcut))
     or ((Key >= VK_F1) and (Key <= VK_F1 + 23))
     or (AShortcut = VK_INSERT);   // TTyEdit does nothing with Ins alone
 end;

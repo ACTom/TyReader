@@ -374,10 +374,11 @@ begin
 end;
 
 { Decodes double-byte text. Damaged input stays visible and never eats its
-  neighbours: a lead byte followed by a byte below $40 (no GBK/Big5 trail is that
-  low) or by nothing becomes U+FFFD on its own, and an unmapped pair becomes one
-  U+FFFD. Every case emits at most one unit per byte consumed, so the buffer
-  sized to the input length is always large enough. }
+  neighbours: $80 and $FF (they lead nothing in GBK or Big5), and a lead byte
+  followed by a byte below $40 (no GBK/Big5 trail is that low) or by nothing,
+  become U+FFFD on their own; an unmapped pair becomes one U+FFFD. Every case
+  emits at most one unit per byte consumed, so the buffer sized to the input
+  length is always large enough. }
 function DecodeDbcs(const B: RawByteString; ATable: PDbcsTable): UnicodeString;
 var
   I, N, O, Len: Integer;
@@ -397,7 +398,7 @@ begin
       Result[O] := WideChar(C);
       Inc(I);
     end
-    else if I = Len then
+    else if (I = Len) or (C = $80) or (C = $FF) then
     begin
       Result[O] := #$FFFD;
       Inc(I);

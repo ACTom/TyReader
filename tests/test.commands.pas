@@ -5,7 +5,7 @@ unit test.commands;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, tyreader.commands;
+  Classes, SysUtils, fpcunit, testregistry, tyreader.commands, tyreader.settings;
 
 type
   TCommandsTest = class(TTestCase)
@@ -23,6 +23,11 @@ type
     procedure TypingKeysOnlyForReadingCommands;
     procedure DefaultsPassTheTypingRule;
     procedure EffectiveShortcutsDropTypingKeys;
+    procedure SpeechAndConversionCommands;
+    procedure OldSettingsFileGetsTheNewDefaults;
+    procedure AboutCommand;
+    procedure EditingChordsAreNoGlobalKeys;
+    procedure PunctuationAndKeypadHaveNames;
   end;
 
 implementation
@@ -167,7 +172,10 @@ begin
   Check(cmFindNext, 'F3');          Check(cmFindPrev, 'Shift+F3');
   Check(cmTocRules, '');            Check(cmFullScreen, 'F11,Alt+Enter');
   Check(cmAutoTurn, 'F5');          Check(cmSaveAs, 'Ctrl+S');
-  Check(cmExit, '');                Check(cmCopyPage, 'Ctrl+C');
+  Check(cmExit, '');                Check(cmSpeak, 'F8');
+  Check(cmConvertNone, '');         Check(cmConvertSimplified, '');
+  Check(cmConvertTraditional, '');  Check(cmAbout, '');
+  Check(cmCopyPage, 'Ctrl+C');
   Check(cmNextLine, 'Down');        Check(cmPrevLine, 'Up');
   Check(cmNextPage, 'PgDn,Right,Space');
   Check(cmPrevPage, 'PgUp,Left');   Check(cmNextParagraph, 'Ctrl+Down');
@@ -271,8 +279,8 @@ const
     VK_ESCAPE, scShift or VK_DELETE, scShift or VK_INSERT, scShift or VK_HOME,
     scShift or VK_LEFT, scShift or VK_NEXT, scShift or VK_RETURN, scMeta or VK_A);
   Global: array[0..13] of Word = (
-    scCtrl or VK_A, scAlt or VK_A, scCtrl or scShift or VK_A, scCtrl or VK_0,
-    scAlt or VK_RETURN, scCtrl or VK_SPACE, scCtrl or VK_DELETE, scAlt or VK_LEFT,
+    scCtrl or (VK_A + 1), scAlt or VK_A, scCtrl or scShift or VK_A, scCtrl or VK_0,
+    scAlt or VK_RETURN, scCtrl or VK_SPACE, scAlt or VK_DELETE, scAlt or VK_LEFT,
     scCtrl or VK_OEM_1, VK_F1, VK_F1 + 23, scShift or (VK_F1 + 2), scMeta or (VK_F1 + 4),
     VK_INSERT);
 var
@@ -337,6 +345,140 @@ begin
   AssertEquals('the page takes K and Space', 'K,Space', KeysText(Got[cmNextPage]));
   AssertEquals('and Shift+K', 'Shift+K', KeysText(Got[cmCopyPage]));
   AssertEquals('the map given is left alone', 'K,Ctrl+F,Shift+K,Del', KeysText(Map[cmFind]));
+end;
+
+{ Task 7: four global commands before the reading ones. }
+procedure TCommandsTest.SpeechAndConversionCommands;
+const
+  Names: array[0..3] of string = ('speak', 'convertNone', 'convertSimplified',
+    'convertTraditional');
+  Commands: array[0..3] of TCommand = (cmSpeak, cmConvertNone, cmConvertSimplified,
+    cmConvertTraditional);
+var
+  Map: TShortcutMap;
+  C, Owner: TCommand;
+  I: Integer;
+begin
+  for I := 0 to High(Names) do
+  begin
+    AssertEquals(Names[I], CommandKey(Commands[I]));
+    AssertTrue(Names[I], CommandFromKey(Names[I], C));
+    AssertTrue(Names[I] + ' reads back', C = Commands[I]);
+    AssertFalse(Names[I] + ' is global', Commands[I] in ReadingCommands);
+    AssertTrue(Names[I] + ' comes before the reading commands', Commands[I] < cmCopyPage);
+  end;
+  for C := Low(TCommand) to High(TCommand) do
+    Map[C] := DefaultShortcuts(C);
+  AssertTrue('F8 is someone''s', FindShortcutOwner(Map, VK_F1 + 7, Owner));
+  AssertTrue('the speak command''s', Owner = cmSpeak);
+  AssertTrue('and stays so in effect', SameShortcuts([VK_F1 + 7],
+    EffectiveShortcuts(Map)[cmSpeak]));
+  AssertTrue('the reading commands are where they were',
+    ReadingCommands = [cmCopyPage .. cmGotoEnd]);
+end;
+
+{ A settings file written before these commands lists keys for others only: the new commands
+  get their default keys. }
+procedure TCommandsTest.OldSettingsFileGetsTheNewDefaults;
+var
+  FileName: string;
+  L: TStringList;
+  S: TReaderSettings;
+begin
+  FileName := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    Format('tyreader-commands-%d-%d.json', [GetProcessID, GetTickCount64]);
+  L := TStringList.Create;
+  try
+    L.Text := '{"fontSize": 16, "shortcuts": {"find": ["Ctrl+K"], "autoTurn": ["F6"]}}';
+    L.SaveToFile(FileName);
+  finally
+    L.Free;
+  end;
+  try
+    LoadSettings(FileName, S);
+    AssertEquals('the file was read', 16, S.FontSize);
+    AssertEquals('Ctrl+K', ShortcutToText(S.Shortcuts[cmFind][0]));
+    AssertTrue('speak has F8', SameShortcuts([VK_F1 + 7], S.Shortcuts[cmSpeak]));
+    AssertEquals(0, Length(S.Shortcuts[cmConvertNone]));
+    AssertEquals(0, Length(S.Shortcuts[cmConvertSimplified]));
+    AssertEquals(0, Length(S.Shortcuts[cmConvertTraditional]));
+  finally
+    DeleteFile(FileName);
+  end;
+end;
+
+{ Task 9: 关于 is a global command with no key of its own; a settings file without it gives it
+  none. }
+procedure TCommandsTest.AboutCommand;
+var
+  C: TCommand;
+begin
+  AssertEquals('about', CommandKey(cmAbout));
+  AssertTrue(CommandFromKey('about', C));
+  AssertTrue('reads back', C = cmAbout);
+  AssertFalse('global', cmAbout in ReadingCommands);
+  AssertTrue('before the reading commands', cmAbout < cmCopyPage);
+  AssertEquals('no key by default', 0, Length(DefaultShortcuts(cmAbout)));
+  AssertTrue('the reading commands are where they were',
+    ReadingCommands = [cmCopyPage .. cmGotoEnd]);
+end;
+
+{ Phase 3 Minor 10: a global command acts wherever the focus is, the find box included, so it
+  gets none of the standard editing chords either; a reading command, whose keys act on the page
+  only, may have them. }
+procedure TCommandsTest.EditingChordsAreNoGlobalKeys;
+const
+  VK_C = VK_A + 2;  VK_V = VK_A + 21;  VK_X = VK_A + 23;  VK_Y = VK_A + 24;  VK_Z = VK_A + 25;
+  Chords: array[0..16] of Word = (
+    scCtrl or VK_A, scCtrl or VK_C, scCtrl or VK_V, scCtrl or VK_X, scCtrl or VK_Z,
+    scCtrl or VK_Y, scCtrl or VK_INSERT, scCtrl or VK_LEFT, scCtrl or VK_RIGHT,
+    scCtrl or scShift or VK_LEFT, scCtrl or scShift or VK_RIGHT, scCtrl or VK_BACK,
+    scCtrl or VK_DELETE, scCtrl or VK_HOME, scCtrl or VK_END, scCtrl or scShift or VK_HOME,
+    scCtrl or scShift or VK_END);
+  Others: array[0..6] of Word = (
+    scCtrl or (VK_A + 1), scCtrl or scShift or VK_C, scCtrl or scAlt or VK_V, scAlt or VK_LEFT,
+    scCtrl or VK_UP, scAlt or VK_BACK, scCtrl or scShift or VK_DELETE);
+var
+  I: Integer;
+  C: TCommand;
+begin
+  for I := 0 to High(Chords) do
+    for C := Low(TCommand) to High(TCommand) do
+      AssertEquals(CommandKey(C) + ': ' + ShortcutToText(Chords[I]), C in ReadingCommands,
+        ShortcutAllowedFor(C, Chords[I]));
+  for I := 0 to High(Others) do
+    for C := Low(TCommand) to High(TCommand) do
+      AssertTrue(CommandKey(C) + ': ' + ShortcutToText(Others[I]),
+        ShortcutAllowedFor(C, Others[I]));
+end;
+
+{ Phase 3 Minor 11: the punctuation keys (US layout positions) and the numeric keypad have
+  names the settings file can hold. }
+procedure TCommandsTest.PunctuationAndKeypadHaveNames;
+const
+  Names: array[0..26] of string = ('Semicolon', 'Equals', 'Comma', 'Minus', 'Period', 'Slash',
+    'Backquote', 'LBracket', 'Backslash', 'RBracket', 'Quote', 'Num0', 'Num1', 'Num2', 'Num3',
+    'Num4', 'Num5', 'Num6', 'Num7', 'Num8', 'Num9', 'NumMul', 'NumAdd', 'NumSub', 'NumDecimal',
+    'NumDiv', 'Ctrl+Shift+Comma');
+  Keys: array[0..26] of Word = ($BA, $BB, $BC, $BD, $BE, $BF, $C0, $DB, $DC, $DD, $DE,
+    $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $6A, $6B, $6D, $6E, $6F,
+    scCtrl or scShift or $BC);
+var
+  I: Integer;
+  V: Word;
+begin
+  for I := 0 to High(Names) do
+  begin
+    AssertEquals(Names[I], ShortcutToText(Keys[I]));
+    AssertTrue(Names[I], TextToShortcut(Names[I], V));
+    AssertEquals(Names[I], Keys[I], V);
+    AssertTrue('any case: ' + Names[I], TextToShortcut(LowerCase(Names[I]), V));
+    AssertEquals(Keys[I], V);
+  end;
+  AssertEquals('the keypad''s separator has none', '', ShortcutToText($6C));
+  AssertFalse(TextToShortcut('Num10', V));
+  AssertFalse(TextToShortcut('Num', V));
+  AssertFalse(TextToShortcut(';', V));
 end;
 
 initialization

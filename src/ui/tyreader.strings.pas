@@ -27,6 +27,11 @@ resourcestring
   rsCmdAutoTurn = '自动翻页';
   rsCmdSaveAs = '另存为 UTF-8';
   rsCmdExit = '退出';
+  rsCmdSpeak = '朗读';
+  rsCmdConvertNone = '不转换';
+  rsCmdConvertSimplified = '转为简体';
+  rsCmdConvertTraditional = '转为繁体';
+  rsCmdAbout = '关于';
   rsCmdCopyPage = '复制当前页';
   rsCmdNextLine = '下一行';
   rsCmdPrevLine = '上一行';
@@ -41,11 +46,20 @@ resourcestring
   rsRecentRow = '%s · %d%% · %s';
   rsRecentFileMissing = '（文件不在了）';
   rsRemoveBookConfirm = '从列表中移除“%s”？它的阅读位置和 %d 个书签都会删除，书的文件不受影响。';
-  rsRecentEmpty = '把 txt 文件拖进来，或按 %s 打开';   // %s: the open command's shortcut
-  rsRecentEmptyNoKey = '把 txt 文件拖进来，或点标题栏上的打开按钮';
+  rsListJoin = '%s、%s';   // a list in a sentence, one item more: the list so far, the item
+  // the first %s: the formats the reader opens, joined with rsListJoin ('TXT、UMD、EPUB')
+  rsRecentEmpty = '把 %s 文件拖进来，或按 %s 打开';   // then the open command's shortcut
+  rsRecentEmptyNoKey = '把 %s 文件拖进来，或点标题栏上的打开按钮';
   rsLibraryCount = '书库里有 %d 本书';
   rsOpenDialogTitle = '打开书籍';
+  rsBookFilter = '电子书 (*.txt;*.umd;*.epub)|*.txt;*.umd;*.epub|文本文件 (*.txt)|*.txt|' +
+    'UMD 电子书 (*.umd)|*.umd|EPUB 电子书 (*.epub)|*.epub|所有文件 (*.*)|*.*';
   rsOpenFailed = '打不开这本书：%s';   // %s: what went wrong (out of memory on a very large file)
+  // %s: the file's name
+  rsFileMissing = '文件不存在：%s';
+  rsFileUnreadable = '无法读取文件：%s';
+  rsFileBadFormat = '文件格式不对或已损坏：%s';
+  rsNoBookOpen = '没有打开的书。';
   rsHintWithShortcut = '%s (%s)';   // a button's hint, its command's first shortcut
   rsHintOpen = '打开书籍';
   rsHintSettings = '设置';
@@ -96,6 +110,16 @@ resourcestring
   rsSaveAsTitle = '另存为 UTF-8 文本';
   rsSaveAsFilter = '文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*';
   rsSavedAs = '已另存为 %s';
+  rsSaveReadOnly = '“%s”是只读文件，没有保存。';   // %s: the file's name
+  rsHintSpeakStart = '开始朗读';
+  rsHintSpeakStop = '停止朗读';
+  rsSpeechEnded = '朗读到了书末。';
+  rsSpeechFailed = '朗读没有出声，已停止。';
+  rsSpeechSample = '这是朗读的试听。';
+  rsBossKeyTaken = '老板键 %s 已被别的程序占用，没有生效。';   // %s: the key
+  rsBossKeyUsedByCommand = '%s 已经用于“%s”，不能当老板键。';   // the key, the command that has it
+  rsAboutDescription = '本地小说阅读器，AwayReader 的新版。';
+  rsRestReminder = '已经读了 %d 小时，休息一下眼睛吧。';   // %d: the settings' hours
 
   // TOC rules dialog
   rsTocPresetAuto = '自动识别';
@@ -126,15 +150,18 @@ resourcestring
   rsAutoTurnPage = '按页';
   rsAutoTurnScroll = '平滑滚动';
   rsScrollSpeed = '%d 像素/秒';
+  rsVoiceDefault = '默认';
   rsShortcutTaken = '%s 已经用于“%s”。改给现在这个命令吗？';   // the key, the command that has it
   // one character alone would be a Char constant, which a resourcestring cannot be
   rsShortcutNone = '—' + '';
   rsShortcutSeparator = '、' + '';   // between a command's keys in the list
   // the second sentence: tyreader.commands.ShortcutAllowedFor
   rsShortcutHelp = '在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。' +
-    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24。';
+    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24，' +
+    '但不能用 Ctrl+C、Ctrl+V 这类编辑键。';
 
-{ The command's name: rsCmdOpen ... rsCmdGotoEnd. }
+{ The command's name: rsCmdOpen ... rsCmdGotoEnd; the simplified/traditional settings combo
+  box's rows are the three conversion commands' names. }
 function CommandName(ACommand: TCommand): string;
 
 implementation
@@ -157,6 +184,11 @@ begin
     cmAutoTurn: Result := rsCmdAutoTurn;
     cmSaveAs: Result := rsCmdSaveAs;
     cmExit: Result := rsCmdExit;
+    cmSpeak: Result := rsCmdSpeak;
+    cmConvertNone: Result := rsCmdConvertNone;
+    cmConvertSimplified: Result := rsCmdConvertSimplified;
+    cmConvertTraditional: Result := rsCmdConvertTraditional;
+    cmAbout: Result := rsCmdAbout;
     cmCopyPage: Result := rsCmdCopyPage;
     cmNextLine: Result := rsCmdNextLine;
     cmPrevLine: Result := rsCmdPrevLine;

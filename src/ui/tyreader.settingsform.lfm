@@ -333,6 +333,24 @@ object SettingsForm: TSettingsForm
         StyleOverride = 'color: var(--muted);'
         ShowAccelChar = False
       end
+      object HanLabel: TTyLabel
+        Left = 16
+        Top = 256
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '简繁转换'
+        FocusControl = HanCombo
+        ShowAccelChar = False
+      end
+      object HanCombo: TTyComboBox
+        Left = 84
+        Top = 256
+        Width = 140
+        Height = 28
+        TabOrder = 11
+        OnChange = ControlChanged
+      end
     end
     object SchemePage: TTyTabSheet
       Caption = '配色'
@@ -638,13 +656,103 @@ object SettingsForm: TSettingsForm
         ShowAccelChar = False
       end
     end
+    object SpeechPage: TTyTabSheet
+      Caption = '朗读'
+      object VoiceLabel: TTyLabel
+        Left = 16
+        Top = 16
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '声音'
+        FocusControl = VoiceCombo
+        ShowAccelChar = False
+      end
+      object VoiceCombo: TTyComboBox
+        Left = 84
+        Top = 16
+        Width = 412
+        Height = 28
+        TabOrder = 0
+        OnChange = ControlChanged
+      end
+      object RateLabel: TTyLabel
+        Left = 16
+        Top = 56
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '语速'
+        FocusControl = RateTrack
+        ShowAccelChar = False
+      end
+      object RateTrack: TTyTrackBar
+        Left = 84
+        Top = 56
+        Width = 238
+        Height = 28
+        TabOrder = 1
+        Min = -10
+        Max = 10
+        Frequency = 0
+        OnChange = ControlChanged
+      end
+      object RateValue: TTyLabel
+        Left = 334
+        Top = 56
+        Width = 60
+        Height = 28
+        AutoSize = False
+        StyleOverride = 'color: var(--muted);'
+        ShowAccelChar = False
+      end
+      object VolumeLabel: TTyLabel
+        Left = 16
+        Top = 96
+        Width = 64
+        Height = 28
+        AutoSize = False
+        Caption = '音量'
+        FocusControl = VolumeTrack
+        ShowAccelChar = False
+      end
+      object VolumeTrack: TTyTrackBar
+        Left = 84
+        Top = 96
+        Width = 238
+        Height = 28
+        TabOrder = 2
+        Max = 100
+        Position = 100
+        Frequency = 0
+        OnChange = ControlChanged
+      end
+      object VolumeValue: TTyLabel
+        Left = 334
+        Top = 96
+        Width = 60
+        Height = 28
+        AutoSize = False
+        StyleOverride = 'color: var(--muted);'
+        ShowAccelChar = False
+      end
+      object SampleButton: TTyButton
+        Left = 84
+        Top = 136
+        Width = 96
+        Height = 28
+        Caption = '试听'
+        TabOrder = 3
+        OnClick = SampleButtonClick
+      end
+    end
     object ShortcutsPage: TTyTabSheet
       Caption = '快捷键'
       object ShortcutList: TTyListView
         Left = 16
         Top = 16
         Width = 496
-        Height = 176
+        Height = 160
         TabOrder = 0
         AutoSort = False
         Header.Columns = <
@@ -660,7 +768,7 @@ object SettingsForm: TSettingsForm
       end
       object ShortcutKeys: TTyListBox
         Left = 16
-        Top = 204
+        Top = 188
         Width = 200
         Height = 100
         TabOrder = 1
@@ -668,7 +776,7 @@ object SettingsForm: TSettingsForm
       end
       object HotKeyEdit: TTyHotKey
         Left = 228
-        Top = 204
+        Top = 188
         Width = 180
         Height = 28
         TabOrder = 2
@@ -677,7 +785,7 @@ object SettingsForm: TSettingsForm
       end
       object AddKeyButton: TTyButton
         Left = 416
-        Top = 204
+        Top = 188
         Width = 96
         Height = 28
         Caption = '添加'
@@ -686,7 +794,7 @@ object SettingsForm: TSettingsForm
       end
       object RemoveKeyButton: TTyButton
         Left = 228
-        Top = 240
+        Top = 224
         Width = 136
         Height = 28
         Caption = '删除这个键'
@@ -695,7 +803,7 @@ object SettingsForm: TSettingsForm
       end
       object ResetCommandButton: TTyButton
         Left = 372
-        Top = 240
+        Top = 224
         Width = 140
         Height = 28
         Caption = '恢复这一项'
@@ -704,7 +812,7 @@ object SettingsForm: TSettingsForm
       end
       object ResetAllKeysButton: TTyButton
         Left = 228
-        Top = 276
+        Top = 260
         Width = 136
         Height = 28
         Caption = '全部恢复默认'
@@ -713,9 +821,9 @@ object SettingsForm: TSettingsForm
       end
       object ShortcutHelp: TTyLabel
         Left = 16
-        Top = 316
+        Top = 298
         Width = 496
-        Height = 40
+        Height = 60
         AutoSize = False
         WordWrap = True
         ShowAccelChar = False
@@ -773,6 +881,104 @@ object SettingsForm: TSettingsForm
         Caption = '启动时继续上次阅读'
         TabOrder = 2
         OnChange = ControlChanged
+      end
+      object ShowTrayCheck: TTyCheckBox
+        Left = 84
+        Top = 136
+        Width = 240
+        Height = 28
+        Caption = '显示托盘图标'
+        TabOrder = 3
+        OnChange = ControlChanged
+      end
+      object CloseToTrayCheck: TTyCheckBox
+        Left = 84
+        Top = 176
+        Width = 240
+        Height = 28
+        Caption = '关闭时最小化到托盘'
+        TabOrder = 4
+        OnChange = ControlChanged
+      end
+      object BossKeyCheck: TTyCheckBox
+        Left = 84
+        Top = 216
+        Width = 96
+        Height = 28
+        Caption = '老板键'
+        TabOrder = 5
+        OnChange = ControlChanged
+      end
+      object BossKeyEdit: TTyHotKey
+        Left = 188
+        Top = 216
+        Width = 160
+        Height = 28
+        TabOrder = 6
+        Modifiers = [hkCtrl]
+        OnChange = BossKeyEditChange
+      end
+      object BossKeyHelp: TTyLabel
+        Left = 84
+        Top = 252
+        Width = 412
+        Height = 40
+        AutoSize = False
+        Caption = '老板键在任何程序里都能隐藏或恢复窗口，要带 Ctrl、Alt 或 Win 键。'
+        WordWrap = True
+        ShowAccelChar = False
+        StyleOverride = 'color: var(--muted);'
+      end
+      object BossKeyNote: TTyLabel
+        Left = 84
+        Top = 252
+        Width = 412
+        Height = 40
+        AutoSize = False
+        Visible = False
+        WordWrap = True
+        ShowAccelChar = False
+        StyleOverride = 'color: var(--danger);'
+      end
+      object RestReminderCheck: TTyCheckBox
+        Left = 84
+        Top = 300
+        Width = 96
+        Height = 28
+        Caption = '休息提醒'
+        TabOrder = 7
+        OnChange = ControlChanged
+      end
+      object RestHoursLabel: TTyLabel
+        Left = 188
+        Top = 300
+        Width = 20
+        Height = 28
+        AutoSize = False
+        Caption = '每'
+        FocusControl = RestHoursEdit
+        ShowAccelChar = False
+      end
+      object RestHoursEdit: TTySpinEdit
+        Left = 212
+        Top = 300
+        Width = 72
+        Height = 28
+        TabOrder = 8
+        MinValue = 1
+        MaxValue = 8
+        Value = 1
+        OnValueChange = ControlChanged
+      end
+      object RestHoursUnit: TTyLabel
+        Left = 290
+        Top = 300
+        Width = 40
+        Height = 28
+        AutoSize = False
+        Caption = '小时'
+        StyleOverride = 'color: var(--muted);'
+        ShowAccelChar = False
       end
     end
   end

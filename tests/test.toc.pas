@@ -30,6 +30,15 @@ type
     procedure EmptyDocHasNoToc;
     procedure TocIndexAtFindsTheChapter;
     procedure LargeBookTocIsQuick;
+    procedure PrefixBeforeTheChapterIsKept;
+    procedure YearsAreNotNumberTitles;
+    procedure RoundAndLessonAreNotChapters;
+    procedure EnglishNeedsARealNumeral;
+    procedure DecimalIsNotANumberTitle;
+    procedure FortyCharsIsTheLongestTitle;
+    procedure TieGoesToTheEarlierPreset;
+    procedure PresetAccessors;
+    procedure TraditionalHeadings;
   end;
 
 implementation
@@ -46,6 +55,19 @@ begin
     Result := Result + ALines[I];
   end;
 end;
+
+{ N times C. StringOfChar('字', N) would give question marks: it takes a single-byte Char. }
+function Repeated(C: WideChar; N: Integer): UnicodeString;
+var
+  I: Integer;
+begin
+  SetLength(Result, N);
+  for I := 1 to N do
+    Result[I] := C;
+end;
+
+const
+  CharZi = WideChar($5B57);   // 字
 
 function TTocTest.Titles(const AToc: TTocEntries): UnicodeString;
 var
@@ -122,7 +144,7 @@ var
   T: TTocEntries;
   L: UnicodeString;
 begin
-  L := UnicodeString('第一章') + UnicodeString(StringOfChar('字', 45));
+  L := UnicodeString('第一章') + Repeated(CharZi, 45);
   D := BuildFrom([L], '', T);
   try
     AssertEquals(0, Length(T));
@@ -327,6 +349,175 @@ begin
     AssertTrue('took ' + IntToStr(Ms) + ' ms', Ms < 500);
     AssertEquals(Heads, Length(T));
     AssertFalse(Trunc);
+  finally
+    D.Free;
+  end;
+end;
+
+{ Phase-2 M4: a short prefix (正文, a volume) before 第N章; the title is the whole line. }
+procedure TTocTest.PrefixBeforeTheChapterIsKept;
+var
+  D: TTextDoc;
+  T: TTocEntries;
+begin
+  D := BuildFrom(['正文 第一章 风雨', '正文。', '第一卷 第一章 风雨', '正文。'], '', T);
+  try
+    AssertEquals('found ' + string(UTF8Encode(Titles(T))), 2, Length(T));
+    AssertTrue(T[0].Title = UnicodeString('正文 第一章 风雨'));
+    AssertTrue(T[1].Title = UnicodeString('第一卷 第一章 风雨'));
+    AssertEquals(D.ParaStart(2), T[1].Position);
+  finally
+    D.Free;
+  end;
+end;
+
+{ Phase-2 M4: years are no chapter numbers, and a preset with one match wins when none has two. }
+procedure TTocTest.YearsAreNotNumberTitles;
+var
+  D: TTextDoc;
+  T: TTocEntries;
+begin
+  D := BuildFrom(['第一章', '正文。', '1998', '正文。', '2003', '正文。', '1949', '正文。'], '', T);
+  try
+    AssertTrue('found ' + string(UTF8Encode(Titles(T))), Titles(T) = UnicodeString('第一章'));
+  finally
+    D.Free;
+  end;
+  // just outside 1900..2099 a four-digit line is still a number title
+  D := BuildFrom(['1899', 'x', '2100', 'x', '0999', 'x', '１９９８'], TocPresetPattern(2), T);
+  try
+    AssertTrue('found ' + string(UTF8Encode(Titles(T))), Titles(T) = '1899|2100|0999');
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TTocTest.RoundAndLessonAreNotChapters;
+var
+  D: TTextDoc;
+  T: TTocEntries;
+begin
+  D := BuildFrom(['第一回合他输了', '正文。', '第三节课', '正文。', '第一回 开端', '正文。', '第三节',
+    '第二回'], '', T);
+  try
+    AssertTrue('found ' + string(UTF8Encode(Titles(T))),
+      Titles(T) = UnicodeString('第一回 开端|第三节|第二回'));
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TTocTest.EnglishNeedsARealNumeral;
+var
+  D: TTextDoc;
+  T: TTocEntries;
+begin
+  D := BuildFrom(['Chapter Mix', 'text', 'Chapter 12', 'text', 'CHAPTER IV', 'text', 'chapter ix',
+    'Chapter Dim lights'], '', T);
+  try
+    AssertTrue('found ' + string(UTF8Encode(Titles(T))),
+      Titles(T) = 'Chapter 12|CHAPTER IV|chapter ix');
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TTocTest.DecimalIsNotANumberTitle;
+var
+  D: TTextDoc;
+  T: TTocEntries;
+begin
+  D := BuildFrom(['3.14', 'x', '12', 'x', '13. 归来', 'x', '12:30', 'x', '１．５'], '', T);
+  try
+    AssertTrue('found ' + string(UTF8Encode(Titles(T))),
+      Titles(T) = UnicodeString('12|13. 归来'));
+  finally
+    D.Free;
+  end;
+end;
+
+{ MaxTitleChars counts the trimmed paragraph: 40 is a title, 41 is not. }
+procedure TTocTest.FortyCharsIsTheLongestTitle;
+var
+  D: TTextDoc;
+  T: TTocEntries;
+  L40, L41: UnicodeString;
+begin
+  L40 := UnicodeString('第一章') + Repeated(CharZi, 37);
+  L41 := UnicodeString('第二章') + Repeated(CharZi, 38);
+  AssertEquals(40, Length(L40));
+  AssertEquals(41, Length(L41));
+  D := BuildFrom([L40, 'x', L41, 'x', UnicodeString('　　') + L40 + UnicodeString('　')], '', T);
+  try
+    AssertEquals(2, Length(T));
+    AssertTrue(T[0].Title = L40);
+    AssertTrue('blanks around do not count', T[1].Title = L40);
+    AssertEquals(D.ParaStart(4), T[1].Position);
+  finally
+    D.Free;
+  end;
+end;
+
+{ Automatic: the first preset with two matches; else the most matches, a tie to the earlier. }
+procedure TTocTest.TieGoesToTheEarlierPreset;
+var
+  D: TTextDoc;
+  T: TTocEntries;
+begin
+  D := BuildFrom(['Chapter 1', 'text', '第一章 开始', 'text'], '', T);
+  try
+    AssertTrue('chinese before english', Titles(T) = UnicodeString('第一章 开始'));
+  finally
+    D.Free;
+  end;
+  D := BuildFrom(['7', 'text', 'Chapter 1', 'text'], '', T);
+  try
+    AssertTrue('english before number', Titles(T) = 'Chapter 1');
+  finally
+    D.Free;
+  end;
+  D := BuildFrom(['甲', '5', '乙'], '', T);
+  try
+    AssertTrue('one match beats none', Titles(T) = '5');
+  finally
+    D.Free;
+  end;
+  D := BuildFrom(['Chapter 1', 'x', 'Chapter 2', 'x', '1', 'x', '2', 'x', '3'], '', T);
+  try
+    AssertTrue('the first with two, not the most', Titles(T) = 'Chapter 1|Chapter 2');
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TTocTest.PresetAccessors;
+var
+  I: Integer;
+begin
+  AssertEquals(3, TocPresetCount);
+  AssertEquals('chinese', TocPresetKey(0));
+  AssertEquals('english', TocPresetKey(1));
+  AssertEquals('number', TocPresetKey(2));
+  for I := 0 to TocPresetCount - 1 do
+    AssertTrue(TocPresetPattern(I) <> '');
+  AssertEquals('', TocPresetKey(-1));
+  AssertEquals('', TocPresetKey(TocPresetCount));
+  AssertTrue(TocPresetPattern(-1) = '');
+  AssertTrue(TocPresetPattern(TocPresetCount) = '');
+end;
+
+{ The chinese preset also reads the traditional forms, as a book converted to traditional (or
+  one written in it) shows them: 節 兩 萬 課 後記/后記 尾聲 終章. }
+procedure TTocTest.TraditionalHeadings;
+var
+  D: TTextDoc;
+  T: TTocEntries;
+begin
+  D := BuildFrom(['第一節 風雨', '正文。', '第三節課', '第兩千章', '第一萬章', '後記', '后記 一',
+    '尾聲', '終章'], '', T);
+  try
+    AssertTrue('found ' + string(UTF8Encode(Titles(T))),
+      Titles(T) = UnicodeString('第一節 風雨|第兩千章|第一萬章|後記|后記 一|尾聲|終章'));
   finally
     D.Free;
   end;

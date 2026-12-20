@@ -9,9 +9,12 @@ uses
   ActnList, Dialogs, FileUtil,
   fpcunit, testregistry,
   tyControls.Controller, tyControls.Base, tyControls.Form, tyControls.ScrollBar, tyControls.ListBox,
+  tyControls.Menu, tyControls.Dialogs.About,
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
-  tyreader.commands, tyreader.view, tyreader.copyform,
-  test.view, test.support;
+  tyreader.commands, tyreader.view, tyreader.copyform, tyreader.encoding, tyreader.formats, tyreader.session,
+  tyreader.textdoc, tyreader.speech, tyreader.hanconv, tyreader.settingsform,
+  tyreader.platform.speech, tyreader.platform.hotkey, tyreader.version,
+  test.view, test.support, test.speech;
 
 type
   TMainFormTest = class(TTestCase)
@@ -25,7 +28,10 @@ type
     FInFront: Boolean;    // what the window-in-front stub says
     FCopied: string;      // what the clipboard stub was given last
     FCopyCount: Integer;
+    FFake: TFakeSpeech;   // the speech engine of a form made by UseFakeSpeech; the form owns it
+    FConfirmWaited: Boolean;   // auto turning waited while ConfirmWhileTurning was asked
     function Confirm(const AText: string): Boolean;
+    function ConfirmWhileTurning(const AText: string): Boolean;
     function InFront: Boolean;
     procedure Copied(const AText: string);
     procedure WriteFile(const AName: string; const ABytes: RawByteString);
@@ -33,6 +39,12 @@ type
     procedure SetShortcuts(ACommand: TCommand; const AKeys: array of Word);
     function PageAfter(AFrom: Integer; ACommand: TCommand): Integer;
     procedure ClickPage(APercent: Integer; AOffset: Integer = 0);
+    { F made again with a fake speech engine (FFake) that has AVoices; unavailable without
+      AAvailable. }
+    procedure UseFakeSpeech(AAvailable: Boolean; const AVoices: array of string);
+    { The engine is done with the chunk it was given, after a tick while it spoke: the reader
+      goes on to the next one. }
+    procedure SpeakNextChunk;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -185,6 +197,55 @@ type
     procedure CloseDoesNotWaitTwice;
     procedure SkippedSaveKeepsTheDismissedNotice;
     procedure SaveAsOffersANameOfItsOwn;
+    procedure BadFormatBookSaysSo;
+    procedure OpenDialogListsEveryFormat;
+    procedure FixedEncodingBookHasNoEncodingMenu;
+    procedure SpeakButtonSitsAfterAutoTurn;
+    procedure PlatformEngineDecidesTheSpeechCommand;
+    procedure SpeakReadsFromTheTopOfThePage;
+    procedure SpeechTurnsThePages;
+    procedure SpeechFollowsTheReader;
+    procedure SpeechAndAutoTurnExcludeEachOther;
+    procedure SwitchingTheTextStopsSpeech;
+    procedure NoEngineNoSpeech;
+    procedure SpeechEndSaysSo;
+    procedure SilentEngineSaysSo;
+    procedure SpeechCountsAsReading;
+    procedure ClosingTheWindowStopsSpeech;
+    procedure SpeechSettingsReachTheEngine;
+    procedure ConvertingKeepsThePlace;
+    procedure BookmarkExcerptsFollowTheConversion;
+    procedure WritesSpeakingSample;
+    procedure CloseToTrayKeepsTheBookOpen;
+    procedure ReadingGoesOnInTheTray;
+    procedure RealExitStopsEverythingBeforeTheSave;
+    procedure ExitCommandIsARealExit;
+    procedure EndOfSessionIsARealExit;
+    procedure TrayIconFollowsTheSettings;
+    procedure TrayMenuHasItsThreeCommands;
+    procedure BossKeyHidesAndRestores;
+    procedure BossKeyIsRegisteredAsTheSettingsSay;
+    procedure TakenBossKeySaysSo;
+    procedure BossKeyWaitsForTheDialog;
+    procedure NoGlobalKeysNoBossKey;
+    procedure PageMenuIsLikeTheOldOne;
+    procedure RecentSubmenuFollowsTheLibrary;
+    procedure BookmarkSubmenuGoesThere;
+    procedure ReadingCommandItemShowsItsKey;
+    procedure AboutShowsTheVersion;
+    procedure LicenseTextComesFromTheFile;
+    procedure RestReminderAfterTheHours;
+    procedure WritesMenuSamples;
+    procedure WritesAboutSample;
+    procedure SaveAsOverAReadOnlyFileIsRefused;
+    procedure DialogsPauseAutoTurn;
+    procedure DragsPauseAutoTurn;
+    procedure EdgesWaitForADialog;
+    procedure SidebarKeyAtTheLeftEdgeWaitsForThePointer;
+    procedure SpeechEngineWaitsForTheWindow;
+    procedure ListeningCountsAsReadingAnywhere;
+    procedure EndOfSessionWaitsLess;
+    procedure BossKeyUsedByACommandIsNotRegistered;
   end;
 
 { The global theme the test runner sets up for the whole run; every test that lets a form
@@ -194,6 +255,231 @@ procedure RestoreGlobalTheme;
 procedure SaveWindowSample(AForm: TTyForm; const AName: string);
 
 implementation
+
+type
+  { A global hot key that registers nothing: it says what it was asked, in Log, and holds a key
+    unless Refuse (another program has it) or NotSupported. Press does what the key's press
+    does. }
+  TFakeHotKey = class(TGlobalHotKey)
+  public
+    NotSupported: Boolean;
+    Refuse: Boolean;
+    Held: Word;
+    Log: string;   // 'register Ctrl+Q;unregister;'
+    function Supported: Boolean; override;
+    function Register(AShortCut: Word): Boolean; override;
+    procedure Unregister; override;
+    procedure Press;
+  end;
+
+  { The main form with a fake speech engine: NextFakeEngine, which it then owns; never the
+    platform's. Every test of the suite makes this one but PlatformEngineDecidesTheSpeechCommand.
+    Nor does it show or hide a window, put an icon in the tray or register a global key: it
+    notes what it would have done (Events, WindowGone, TrayIconOn) and its hot key is a
+    TFakeHotKey (NextFakeHotKey, else a new one). ModalOpen says FakeModal. }
+  TSpeechMainForm = class(TMainForm)
+  private
+    FPendingEngine: TSpeechEngine;   // NextFakeEngine when the form was made, until asked for
+  protected
+    function CreateSpeechEngine: TSpeechEngine; override;
+    function CreateGlobalHotKey(AOnFire: TNotifyEvent): TGlobalHotKey; override;
+    procedure SetWindowShown(AShown: Boolean); override;
+    procedure SetTrayIconShown(AShown: Boolean); override;
+    function ModalOpen: Boolean; override;
+    function PersistState: string; override;
+    procedure ExecuteAboutDialog; override;
+    function RunModal(ADialog: TCustomForm): Integer; override;
+    function AskText(const ATitle, APrompt: string; var AValue: string): Boolean; override;
+    function ChooseOpenFile(out AFileName: string): Boolean; override;
+    function ChooseSaveFile(var AFileName: string): Boolean; override;
+  public
+    { 'TCopyPageForm paused;ask paused;': the dialogs asked for, which none shows (each is
+      cancelled), and whether auto turning waited while each was open. }
+    DialogLog: string;
+    EnginesMade: Integer;   // CreateSpeechEngine's calls
+    AboutShown: Integer;   // ExecuteAboutDialog's calls; what the dialog had, the last time:
+    AboutAppName, AboutVersion, AboutDescription, AboutLicense, AboutLicenseText: string;
+    AboutCopyright, AboutHomepage: string;
+    Events: string;        // 'hide;tray on;save;' in the order they happened
+    WindowGone: Boolean;   // the window was hidden and not shown since
+    TrayIconOn: Boolean;
+    FakeModal: Boolean;
+    RunningAtSave: string; // the timers (and auto turning, reading aloud) going at the last save
+    constructor Create(TheOwner: TComponent); override;
+    destructor Destroy; override;
+    function SettingsDialog: TSettingsForm;
+    function FakeHotKey: TFakeHotKey;
+    { Auto turning, on, moves the page in a long step: False; it waits (paused): True. }
+    function AutoTurnWaits: Boolean;
+    procedure NoteDialog(const AName: string);
+  end;
+
+var
+  NextFakeEngine: TFakeSpeech = nil;
+  NextFakeHotKey: TFakeHotKey = nil;
+
+function TFakeHotKey.Supported: Boolean;
+begin
+  Result := not NotSupported;
+end;
+
+function TFakeHotKey.Register(AShortCut: Word): Boolean;
+begin
+  Unregister;
+  Log := Log + 'register ' + ShortcutToText(AShortCut) + ';';
+  Result := Supported and not Refuse and (AShortCut and $FF <> 0);
+  if Result then
+    Held := AShortCut;
+end;
+
+procedure TFakeHotKey.Unregister;
+begin
+  if Held = 0 then
+    Exit;
+  Log := Log + 'unregister;';
+  Held := 0;
+end;
+
+procedure TFakeHotKey.Press;
+begin
+  Fire;
+end;
+
+{ The engine is made when the window first shows, or when speech needs it: the one the test
+  made before the form is kept until then. }
+constructor TSpeechMainForm.Create(TheOwner: TComponent);
+begin
+  FPendingEngine := NextFakeEngine;
+  NextFakeEngine := nil;
+  inherited Create(TheOwner);
+end;
+
+destructor TSpeechMainForm.Destroy;
+begin
+  FreeAndNil(FPendingEngine);   // never asked for
+  inherited Destroy;
+end;
+
+function TSpeechMainForm.CreateSpeechEngine: TSpeechEngine;
+begin
+  Inc(EnginesMade);
+  Result := FPendingEngine;
+  FPendingEngine := nil;
+  if Result = nil then
+    Result := TFakeSpeech.Create;
+end;
+
+function TSpeechMainForm.CreateGlobalHotKey(AOnFire: TNotifyEvent): TGlobalHotKey;
+begin
+  // one the test made before the form has no event: the test calls BossKeyPressed itself
+  Result := NextFakeHotKey;
+  NextFakeHotKey := nil;
+  if Result = nil then
+    Result := TFakeHotKey.Create(AOnFire);
+end;
+
+procedure TSpeechMainForm.SetWindowShown(AShown: Boolean);
+begin
+  WindowGone := not AShown;
+  if AShown then
+    Events := Events + 'show;'
+  else
+    Events := Events + 'hide;';
+end;
+
+procedure TSpeechMainForm.SetTrayIconShown(AShown: Boolean);
+begin
+  TrayIconOn := AShown;
+  if AShown then
+    Events := Events + 'tray on;'
+  else
+    Events := Events + 'tray off;';
+end;
+
+function TSpeechMainForm.ModalOpen: Boolean;
+begin
+  Result := FakeModal;
+end;
+
+function TSpeechMainForm.PersistState: string;
+begin
+  Events := Events + 'save;';
+  RunningAtSave := '';
+  if SaveTimer.Enabled then RunningAtSave := RunningAtSave + 'SaveTimer ';
+  if ClockTimer.Enabled then RunningAtSave := RunningAtSave + 'ClockTimer ';
+  if EdgeTimer.Enabled then RunningAtSave := RunningAtSave + 'EdgeTimer ';
+  if StatusTimer.Enabled then RunningAtSave := RunningAtSave + 'StatusTimer ';
+  if SpeechTimer.Enabled then RunningAtSave := RunningAtSave + 'SpeechTimer ';
+  if (View <> nil) and View.AutoTurning then RunningAtSave := RunningAtSave + 'auto turning ';
+  if (Speech <> nil) and Speech.Active then RunningAtSave := RunningAtSave + 'reading aloud ';
+  Result := inherited PersistState;
+end;
+
+function TSpeechMainForm.AutoTurnWaits: Boolean;
+var
+  Before: Integer;
+begin
+  Before := View.Position;
+  View.AutoTurnStep(100000);
+  Result := View.Position = Before;
+end;
+
+procedure TSpeechMainForm.NoteDialog(const AName: string);
+begin
+  if AutoTurnWaits then
+    DialogLog := DialogLog + AName + ' paused;'
+  else
+    DialogLog := DialogLog + AName + ' running;';
+end;
+
+function TSpeechMainForm.RunModal(ADialog: TCustomForm): Integer;
+begin
+  NoteDialog(ADialog.ClassName);
+  Result := mrCancel;
+end;
+
+function TSpeechMainForm.AskText(const ATitle, APrompt: string; var AValue: string): Boolean;
+begin
+  NoteDialog('ask');
+  Result := False;
+end;
+
+function TSpeechMainForm.ChooseOpenFile(out AFileName: string): Boolean;
+begin
+  NoteDialog('open');
+  AFileName := '';
+  Result := False;
+end;
+
+function TSpeechMainForm.ChooseSaveFile(var AFileName: string): Boolean;
+begin
+  NoteDialog('save');
+  Result := False;
+end;
+
+procedure TSpeechMainForm.ExecuteAboutDialog;
+begin
+  NoteDialog('about');
+  Inc(AboutShown);
+  AboutAppName := AboutDialog.AppName;
+  AboutVersion := AboutDialog.Version;
+  AboutDescription := AboutDialog.Description;
+  AboutLicense := AboutDialog.License;
+  AboutLicenseText := AboutDialog.LicenseText;
+  AboutCopyright := AboutDialog.Copyright;
+  AboutHomepage := AboutDialog.Homepage;
+end;
+
+function TSpeechMainForm.FakeHotKey: TFakeHotKey;
+begin
+  Result := GlobalHotKey as TFakeHotKey;
+end;
+
+{ The part of actSettings before ShowModal. }
+function TSpeechMainForm.SettingsDialog: TSettingsForm;
+begin
+  Result := CreateSettingsDialog;
+end;
 
 const
   ParagraphHead = '　　第';
@@ -231,10 +517,16 @@ begin
   TyDefaultController.Mode := 'light';
 end;
 
+{ The formats an empty recent list names: every one the reader opens (review M5). }
+function BookFormatsText: string;
+begin
+  Result := Format(rsListJoin, [Format(rsListJoin, ['TXT', 'UMD']), 'EPUB']);
+end;
+
 { The rows an empty recent list and an empty bookmark list show with the default shortcuts. }
 function RecentEmptyRow: string;
 begin
-  Result := Format(rsRecentEmpty, ['Ctrl+O']);
+  Result := Format(rsRecentEmpty, [BookFormatsText, 'Ctrl+O']);
 end;
 
 function BookmarksEmptyRow: string;
@@ -247,6 +539,12 @@ begin
   FAsked := AText;
   Inc(FAskCount);
   Result := FAnswer;
+end;
+
+function TMainFormTest.ConfirmWhileTurning(const AText: string): Boolean;
+begin
+  FConfirmWaited := (F as TSpeechMainForm).AutoTurnWaits;
+  Result := False;
 end;
 
 function TMainFormTest.InFront: Boolean;
@@ -336,7 +634,7 @@ begin
     (TestName <> 'StartupWithABookDoesNotBuildTheList') and
     (TestName <> 'StartupBookHasTheKeys') and
     (TestName <> 'StartupWithAFailedBookBuildsTheList') then
-    F := TMainForm.Create(nil);
+    F := TSpeechMainForm.Create(nil);
 end;
 
 procedure TMainFormTest.TearDown;
@@ -392,7 +690,8 @@ procedure TMainFormTest.MissingBookStaysOnTheRecentPage;
 begin
   AssertFalse(F.OpenBookFile(FDir + 'nope.txt'));
   AssertTrue(F.RecentList.Visible);
-  AssertTrue(F.StatusLabel.Caption <> '');
+  AssertEquals('the reason, with the file', Format(rsFileMissing, ['nope.txt']),
+    F.StatusLabel.Caption);
   AssertFalse(F.View.HasDoc);
 end;
 
@@ -403,7 +702,7 @@ begin
   F.OpenBookFile(FBook);  F.View.NextPage;  Pos := F.View.Position;
   AssertTrue('the page moved', Pos > 0);
   FreeAndNil(F);
-  F := TMainForm.Create(nil);          // RestoreLastBook is on by default
+  F := TSpeechMainForm.Create(nil);          // RestoreLastBook is on by default
   AssertTrue(F.View.HasDoc);
   AssertEquals(Pos, F.View.Position);
 end;
@@ -429,7 +728,7 @@ begin
   FreeAndNil(F);
   for Launch := 1 to 5 do
   begin
-    F := TMainForm.Create(nil);
+    F := TSpeechMainForm.Create(nil);
     F.View.SetBounds(0, 0, 1800, 900);
     F.FormResize(F);
     AssertEquals('position after launch ' + IntToStr(Launch), First, F.View.Position);
@@ -440,7 +739,7 @@ end;
 procedure TMainFormTest.DeletedLastBookDoesNotBlockStartup;
 begin
   F.OpenBookFile(FBook);  FreeAndNil(F);  DeleteFile(FBook);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertFalse(F.View.HasDoc);  AssertTrue(F.RecentList.Visible);
   AssertTrue('the reason is shown', F.StatusLabel.Caption <> '');
   AssertTrue('the missing file is marked',
@@ -466,7 +765,7 @@ begin
   AssertEquals('default', TyDefaultController.ThemeName);
   AssertEquals('the button offers the way back', 'sun', F.ModeButton.GlyphName);
   FreeAndNil(F);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertEquals('dark', F.Settings.ThemeMode);
 end;
 
@@ -505,7 +804,7 @@ begin
   try
     if not LockIsEnforced(FDir + 'library.json') then
       Exit;   // nothing to test where the platform does not enforce the lock
-    F := TMainForm.Create(nil);
+    F := TSpeechMainForm.Create(nil);
     AssertTrue('a notice', F.NoticeBar.Visible);
     AssertEquals(rsLibraryUnreadable, F.NoticeBar.Message);
     // final review Minor 5: every later save tries again, as the skipped-save notice says
@@ -622,7 +921,7 @@ end;
 { A failed open leaves the book being read on screen, at its place. }
 procedure TMainFormTest.FailedOpenKeepsTheBookOnScreen;
 var
-  Error: string;
+  Error: TSessionError;
 begin
   AssertTrue(F.OpenBookFile(FBook));
   F.View.GotoPos(5000);
@@ -634,8 +933,10 @@ begin
   AssertEquals('the caption still names the book', 'book · TyReader', F.Caption);
   // a failed open changes nothing, so asking again gives the same reason
   AssertFalse(F.Session.Open(ExpandFileName(FDir), Now, Error));
-  AssertTrue(Error <> '');
-  AssertEquals('the status is the reason', Error, F.StatusLabel.Caption);
+  AssertTrue('no file by that name', Error = seMissing);
+  AssertEquals('the status is the reason',
+    Format(rsFileMissing, [ExtractFileName(ExcludeTrailingPathDelimiter(FDir))]),
+    F.StatusLabel.Caption);
 end;
 
 procedure TMainFormTest.DestroyStopsTimersFirst;
@@ -687,6 +988,8 @@ procedure TMainFormTest.EmptyLibraryShowsAHint;
 begin
   AssertEquals(1, F.RecentList.Count);
   AssertEquals(RecentEmptyRow, F.RecentList.Items[0]);
+  AssertTrue('names every format', (Pos('TXT', F.RecentList.Items[0]) > 0)
+    and (Pos('UMD', F.RecentList.Items[0]) > 0) and (Pos('EPUB', F.RecentList.Items[0]) > 0));
 end;
 
 procedure TMainFormTest.DeleteKeyRemovesTheOpenBook;
@@ -775,7 +1078,7 @@ procedure TMainFormTest.StartupWithABookDoesNotBuildTheList;
 begin
   StartupBookPath := FBook;
   try
-    F := TMainForm.Create(nil);
+    F := TSpeechMainForm.Create(nil);
     AssertTrue(F.View.HasDoc);
     AssertEquals(0, F.RecentRefreshes);
     F.CloseBook;
@@ -792,7 +1095,7 @@ procedure TMainFormTest.StartupBookHasTheKeys;
 begin
   StartupBookPath := FBook;
   try
-    F := TMainForm.Create(nil);
+    F := TSpeechMainForm.Create(nil);
     AssertTrue(F.View.HasDoc);
     AssertTrue('the sidebar shows', F.SidePanel.Visible);
     AssertTrue('the page has the keys', F.ActiveControl = F.View);
@@ -1012,7 +1315,7 @@ begin
   try
     if not LockIsEnforced(FDir + 'settings.json') then
       Exit;   // nothing to test where the platform does not enforce the lock
-    F := TMainForm.Create(nil);
+    F := TSpeechMainForm.Create(nil);
     AssertTrue('a notice', F.NoticeBar.Visible);
     AssertEquals(rsSettingsUnreadable, F.NoticeBar.Message);
     F.actToggleMode.Execute;
@@ -1027,7 +1330,7 @@ procedure TMainFormTest.StartupBookPathIsOpened;
 begin
   StartupBookPath := FBook;
   try
-    F := TMainForm.Create(nil);
+    F := TSpeechMainForm.Create(nil);
     AssertTrue(F.View.HasDoc);
     AssertEquals('book · TyReader', F.Caption);
   finally
@@ -1096,7 +1399,7 @@ begin
   AssertFalse(F.actToggleSidebar.Checked);
   AssertFalse(F.Settings.SidebarVisible);
   FreeAndNil(F);
-  F := TMainForm.Create(nil);   // opens the book again
+  F := TSpeechMainForm.Create(nil);   // opens the book again
   AssertTrue(F.View.HasDoc);
   AssertFalse('still hidden', F.SidePanel.Visible);
   AssertFalse(F.actToggleSidebar.Checked);
@@ -1113,7 +1416,7 @@ begin
   F.SideSplitter.OnMoved(F.SideSplitter);
   AssertEquals(320, F.Settings.SidebarWidth);
   FreeAndNil(F);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertEquals(320, F.SidePanel.Width);
 end;
 
@@ -1135,7 +1438,7 @@ begin
   AssertFalse(F.BookmarkList.Visible);
   AssertEquals('the search results are not kept (phase-2 M5)', 1, F.Settings.SidebarTab);
   FreeAndNil(F);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertEquals(1, F.SideTabs.TabIndex);
   AssertTrue(F.BookmarkList.Visible);
   AssertFalse(F.TocList.Visible);
@@ -1378,7 +1681,7 @@ begin
   F.View.GotoPos(5000);
   AssertTrue(F.AddBookmarkHere);
   FreeAndNil(F);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertTrue(F.View.HasDoc);
   AssertEquals(1, F.BookmarkList.Count);
   AssertTrue(F.BookmarkList.Items[0] <> BookmarksEmptyRow);
@@ -1966,8 +2269,6 @@ begin
   AssertTrue('between the sidebar and bookmark buttons',
     (F.SidebarButton.Left < F.FindButton.Left) and (F.FindButton.Left < F.BookmarkButton.Left));
   AssertTrue('the view menu', F.MenuFind.Action = F.actFind);
-  AssertTrue(F.MenuFindNext.Action = F.actFindNext);
-  AssertTrue(F.MenuFindPrev.Action = F.actFindPrev);
   AssertFalse(F.RunSearch('x', False));
   AssertTrue(F.OpenBookFile(FBook));
   AssertTrue(F.actFind.Enabled);
@@ -2033,7 +2334,7 @@ begin
   AssertTrue(F.OpenBookFile(FDir + 'part.txt'));
   AssertTrue(F.ApplyTocPattern('^Part \d+'));
   FreeAndNil(F);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertTrue(F.View.HasDoc);
   AssertEquals(3, F.TocList.Count);
   AssertEquals('Part 2', F.TocList.Items[1]);
@@ -2209,7 +2510,7 @@ begin
   AssertTrue(F.FindBar.Visible);
   // what the settings file keeps comes back with the next run
   FreeAndNil(F);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertEquals(ShortCut(VK_K, [ssCtrl]), F.actFind.ShortCut);
   AssertEquals(VK_F6, F.actFind.SecondaryShortCuts.ShortCuts[0]);
   F.View.GotoPos(5000);
@@ -2220,7 +2521,7 @@ end;
 procedure TMainFormTest.HintsFollowShortcuts;
 begin
   // the defaults say what the old fixed texts said
-  AssertEquals(Format(rsRecentEmpty, ['Ctrl+O']), F.RecentList.Items[0]);
+  AssertEquals(RecentEmptyRow, F.RecentList.Items[0]);
   AssertEquals('打开书籍 (Ctrl+O)', F.OpenButton.Hint);
   AssertEquals('侧栏 (Ctrl+T)', F.SidebarButton.Hint);
   AssertEquals('查找 (Ctrl+F)', F.FindButton.Hint);
@@ -2231,7 +2532,8 @@ begin
   AssertEquals(rsHintDarkMode, F.ModeButton.Hint);
   SetShortcuts(cmOpen, []);
   AssertEquals('the open hint without its key', rsHintOpen, F.OpenButton.Hint);
-  AssertEquals('the empty library''s row', rsRecentEmptyNoKey, F.RecentList.Items[0]);
+  AssertEquals('the empty library''s row', Format(rsRecentEmptyNoKey, [BookFormatsText]),
+    F.RecentList.Items[0]);
   AssertEquals(0, Pos('Ctrl+O', F.RecentList.Items[0]));
   AssertTrue(F.OpenBookFile(FBook));
   AssertEquals(Format(rsBookmarksEmpty, ['Ctrl+B']), F.BookmarkList.Items[0]);
@@ -2255,7 +2557,7 @@ end;
 procedure TMainFormTest.DuplicateKeysAreResolved;
 var
   S: TReaderSettings;
-  CtrlK, CtrlO, CtrlC: Word;
+  CtrlK, CtrlO, CtrlDown: Word;
   C: TCommand;
   All: array of Word;
   I, J: Integer;
@@ -2274,10 +2576,10 @@ var
     AssertEquals(AWhen + ': and loses Ctrl+O', 0, F.actFindPrev.SecondaryShortCuts.Count);
     AssertEquals(AWhen + ': jump keeps F5', VK_F5, F.actJump.SecondaryShortCuts.ShortCuts[0]);
     AssertEquals(AWhen + ': auto turn loses it', 0, F.actAutoTurn.ShortCut);
-    AssertEquals(AWhen + ': save as keeps Ctrl+C', CtrlC,
+    AssertEquals(AWhen + ': save as keeps Ctrl+Down', CtrlDown,
       F.actSaveAs.SecondaryShortCuts.ShortCuts[0]);
-    AssertEquals(AWhen + ': copy page has no key left', rsCmdCopyPage,
-      F.ShortcutHint(cmCopyPage));
+    AssertEquals(AWhen + ': next paragraph has no key left', rsCmdNextParagraph,
+      F.ShortcutHint(cmNextParagraph));
     AssertEquals(AWhen + ': auto turn''s hint has no key', rsHintAutoTurnStart,
       F.ShortcutHint(cmAutoTurn));
   end;
@@ -2285,12 +2587,13 @@ var
 begin
   CtrlK := ShortCut(VK_K, [ssCtrl]);
   CtrlO := ShortCut(VK_O, [ssCtrl]);
-  CtrlC := ShortCut(VK_C, [ssCtrl]);
+  CtrlDown := ShortCut(VK_DOWN, [ssCtrl]);
   S := F.Settings;
   S.Shortcuts[cmFind] := Keys([CtrlK, CtrlK, VK_F3]);            // F3 is find next's, later
   S.Shortcuts[cmFindPrev] := Keys([ShortCut(VK_F3, [ssShift]), CtrlO]);   // open's, earlier
   S.Shortcuts[cmJump] := Keys([ShortCut(VK_G, [ssCtrl]), VK_F5]);   // auto turn's, later
-  S.Shortcuts[cmSaveAs] := Keys([ShortCut(VK_S, [ssCtrl]), CtrlC]); // copy page's, a page key
+  // next paragraph's, a page key (Ctrl+C, the copy's, is an editing chord no global command takes)
+  S.Shortcuts[cmSaveAs] := Keys([ShortCut(VK_S, [ssCtrl]), CtrlDown]);
   S.Shortcuts[cmPrevPage] := Keys([VK_SPACE, VK_PRIOR, VK_PRIOR]);  // next page's, earlier
   F.ApplySettings(S);
   CheckActions('applied');
@@ -2321,7 +2624,7 @@ begin
   AssertEquals(0, PressOnPage(VK_PRIOR, []));
   AssertEquals('PgUp, listed twice, is the previous page''s', Expected, F.View.Position);
   F.View.GotoPos(5000);
-  AssertEquals('Ctrl+C is not the page''s any more', VK_C, PressOnPage(VK_C, [ssCtrl]));
+  AssertEquals('Ctrl+Down is not the page''s any more', VK_DOWN, PressOnPage(VK_DOWN, [ssCtrl]));
   // the same settings, the same keys
   F.ApplyShortcuts;
   CheckActions('again');
@@ -2831,7 +3134,7 @@ begin
   AssertEquals('height', 560, F.Settings.WindowHeight);
   AssertFalse('not maximized before full screen', F.Settings.WindowMaximized);
   FreeAndNil(F);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertFalse('the next run is not full screen', F.IsFullScreen);
   AssertTrue(F.WindowState = wsNormal);
   AssertTrue(F.WindowBar.Visible);
@@ -2847,7 +3150,7 @@ begin
   AssertTrue('maximized before full screen', F.Settings.WindowMaximized);
   AssertEquals('the normal width still', 820, F.Settings.WindowWidth);
   FreeAndNil(F);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertFalse(F.IsFullScreen);
   AssertTrue('maximized', F.WindowState = wsMaximized);
 end;
@@ -2877,7 +3180,7 @@ begin
   AssertEquals('height', 580, F.Settings.WindowHeight);
   AssertTrue(F.Settings.WindowMaximized);
   FreeAndNil(F);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertTrue('maximized again', F.WindowState = wsMaximized);
   AssertEquals('over the normal bounds', 840, F.RestoredWidth);
   AssertEquals(580, F.RestoredHeight);
@@ -3291,7 +3594,7 @@ type
     it as offered, with no dialog. }
   TProbedMainForm = class(TMainForm)
   protected
-    function OpenInSession(const APath: string; out AError: string): Boolean; override;
+    function OpenInSession(const APath: string; out AError: TSessionError): Boolean; override;
     function FindHits(const AQuery: UnicodeString; ARegex: Boolean; out AHits: TSearchHits;
       out ATruncated: Boolean; out AError: string): Boolean; override;
     function ChooseSaveFile(var AFileName: string): Boolean; override;
@@ -3303,7 +3606,7 @@ type
     SaveAnswer: Boolean;
   end;
 
-function TProbedMainForm.OpenInSession(const APath: string; out AError: string): Boolean;
+function TProbedMainForm.OpenInSession(const APath: string; out AError: TSessionError): Boolean;
 begin
   if RaiseOnOpen then
     raise Exception.Create(ProbeFailure);
@@ -3350,7 +3653,7 @@ begin
   F.SideTabs.TabIndex := 2;   // and on the results
   AssertEquals(0, F.Settings.SidebarTab);
   FreeAndNil(F);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertTrue(F.View.HasDoc);
   AssertEquals('the chapters, chosen last', 0, F.SideTabs.TabIndex);
   AssertTrue(F.TocList.Visible);
@@ -3360,7 +3663,7 @@ begin
   AssertTrue(LoadSettings(SettingsFileName, S) = jlOk);
   S.SidebarTab := 2;
   SaveSettings(SettingsFileName, S);
-  F := TMainForm.Create(nil);
+  F := TSpeechMainForm.Create(nil);
   AssertEquals(0, F.SideTabs.TabIndex);
   AssertTrue(F.TocList.Visible);
   AssertFalse(F.SearchList.Visible);
@@ -3577,7 +3880,7 @@ procedure TMainFormTest.StartupWithAFailedBookBuildsTheList;
 begin
   StartupBookPath := FDir + 'nope.txt';
   try
-    F := TMainForm.Create(nil);
+    F := TSpeechMainForm.Create(nil);
     AssertFalse(F.View.HasDoc);
     AssertTrue(F.RecentList.Visible);
     AssertTrue('the list was built', F.RecentRefreshes >= 1);
@@ -3686,9 +3989,9 @@ begin
   Result := Round(AForm.View.Progress * 10000);
 end;
 
-{ I1: a scroll bar that has faded out stays out while the page turns itself -- moving its thumb
-  would bring it back, TTyScrollBar taking every change of its Position for use -- and the thumb
-  catches up when the pointer comes onto the bar, and when auto turning stops. }
+{ I1: a scroll bar that has faded out stays out while the page turns itself, its thumb going with
+  the page all the while (SetPositionSnapped without waking it); the pointer on the bar brings it
+  and keeps it, and once the pointer is gone it fades and stays out again. }
 procedure TMainFormTest.AutoTurnLeavesAFadedScrollBarFaded;
 var
   I, Moves, Before: Integer;
@@ -3707,15 +4010,15 @@ begin
     F.View.AutoTurnStep(4000);
     if ThumbAtPage(F) <> Before then
       Inc(Moves);
+    AssertEquals('the thumb with the page, step ' + IntToStr(I), ThumbAtPage(F),
+      F.ReadScroll.Position);
     F.ReadScroll.AutoHideTick(100);
   end;
   AssertTrue('the thumb had somewhere to go (' + IntToStr(Moves) + ' moves)', Moves >= 4);
   AssertEquals('still faded out', 0, F.ReadScroll.FadeLevel, 0);
-  AssertTrue('the thumb stayed', F.ReadScroll.Position <> ThumbAtPage(F));
-  // the pointer on the bar: the thumb at the page's place as the bar comes, and going with it
+  // the pointer on the bar: it comes, and stays while the page goes on turning
   F.ReadScroll.Perform(CM_MOUSEENTER, 0, 0);
   try
-    AssertEquals('caught up as the pointer comes', ThumbAtPage(F), F.ReadScroll.Position);
     for I := 1 to 3 do
     begin
       F.View.AutoTurnStep(4000);
@@ -3735,9 +4038,11 @@ begin
     F.ReadScroll.AutoHideTick(100);
   end;
   AssertEquals('and stays out', 0, F.ReadScroll.FadeLevel, 0);
+  AssertEquals('its thumb still with the page', ThumbAtPage(F), F.ReadScroll.Position);
   F.actAutoTurn.Execute;
   AssertFalse(F.View.AutoTurning);
   AssertEquals('stopped: the thumb at the page''s place', ThumbAtPage(F), F.ReadScroll.Position);
+  AssertEquals('stopping is no use of the bar', 0, F.ReadScroll.FadeLevel, 0);
 end;
 
 { I1: a bar showing when auto turning starts -- a key turned the page just before -- fades as it
@@ -3760,6 +4065,7 @@ begin
   end;
   AssertTrue('still turning', F.View.AutoTurning);
   AssertEquals('faded out while the page turned itself', 0, F.ReadScroll.FadeLevel, 0);
+  AssertEquals('its thumb with the page all the same', ThumbAtPage(F), F.ReadScroll.Position);
   S := F.Settings;
   S.ScrollBarMode := 'always';
   F.ApplySettings(S);
@@ -3950,6 +4256,1586 @@ begin
   F.actSaveAs.Execute;
   AssertTrue('written there', FileExists(FDir + 'book-UTF8.txt'));
   AssertEquals('the book''s own file is untouched', BookText(300), ReadFileToString(FBook));
+end;
+
+{ A format whose importer finds every file damaged. }
+function BadFormatImporter(const AFileName: string; AEncoding: TBookEncoding;
+  out AContent: TBookContent): TLoadError;
+begin
+  AContent.Text := '';
+  AContent.Encoding := AEncoding;
+  AContent.FixedEncoding := False;
+  AContent.Chapters := nil;
+  Result := leBadFormat;
+end;
+
+{ A format that fixes its encoding, as UMD and EPUB do. }
+function FixedEncodingImporter(const AFileName: string; AEncoding: TBookEncoding;
+  out AContent: TBookContent): TLoadError;
+begin
+  AContent.Text := UTF8Decode(BookText(50));
+  AContent.Encoding := beUTF8;
+  AContent.FixedEncoding := True;
+  AContent.Chapters := nil;
+  Result := leNone;
+end;
+
+{ Phase-1 M8: the session says what kind of failure it was; the window chooses the words. }
+procedure TMainFormTest.BadFormatBookSaysSo;
+begin
+  WriteFile(FDir + 'broken.bad', 'x');
+  RegisterImporter('.bad', @BadFormatImporter);
+  try
+    AssertFalse(F.OpenBookFile(FDir + 'broken.bad'));
+  finally
+    UnregisterImporter('.bad');
+  end;
+  AssertEquals(Format(rsFileBadFormat, ['broken.bad']), F.StatusLabel.Caption);
+  AssertTrue('still on the recent page', F.RecentList.Visible);
+  AssertEquals('its file is there', 0, Pos(rsRecentFileMissing, F.RecentList.Items[0]));
+end;
+
+procedure TMainFormTest.OpenDialogListsEveryFormat;
+var
+  Exts: TStringArray;
+  I: Integer;
+begin
+  AssertEquals(rsBookFilter, F.OpenDlg.Filter);
+  Exts := BookExtensions;
+  AssertTrue(Length(Exts) > 0);
+  for I := 0 to High(Exts) do
+    AssertTrue(Exts[I] + ' is offered', (Pos('*' + Exts[I] + ';', rsBookFilter) > 0) or
+      (Pos('*' + Exts[I] + '|', rsBookFilter) > 0));
+end;
+
+procedure TMainFormTest.FixedEncodingBookHasNoEncodingMenu;
+begin
+  WriteFile(FDir + 'fixed.fix', 'x');
+  RegisterImporter('.fix', @FixedEncodingImporter);
+  try
+    AssertTrue(F.OpenBookFile(FDir + 'fixed.fix'));
+    F.ViewMenu.OnPopup(F.ViewMenu);
+    AssertFalse('the format fixes the encoding', F.EncodingMenu.Enabled);
+    F.EncGBK.Click;   // reached anyway: nothing happens
+    AssertEquals('auto', F.Session.Book.Encoding);
+    AssertTrue('the book is still shown', F.View.HasDoc);
+    AssertTrue(F.OpenBookFile(FBook));
+    F.ViewMenu.OnPopup(F.ViewMenu);
+    AssertTrue('a text file', F.EncodingMenu.Enabled);
+  finally
+    UnregisterImporter('.fix');
+  end;
+end;
+
+{ --- speech and simplified/traditional conversion (phase 4, Task 7) --- }
+
+procedure TMainFormTest.UseFakeSpeech(AAvailable: Boolean; const AVoices: array of string);
+var
+  I: Integer;
+begin
+  FreeAndNil(F);
+  FFake := TFakeSpeech.Create;
+  FFake.Unavailable := not AAvailable;
+  SetLength(FFake.VoiceList, Length(AVoices));
+  for I := 0 to High(AVoices) do
+    FFake.VoiceList[I] := AVoices[I];
+  NextFakeEngine := FFake;
+  F := TSpeechMainForm.Create(nil);
+end;
+
+procedure TMainFormTest.SpeakNextChunk;
+begin
+  F.SpeechTimer.OnTimer(F.SpeechTimer);
+  FFake.IsSpeaking := False;
+  F.SpeechTimer.OnTimer(F.SpeechTimer);
+end;
+
+{ The book of BookText with chapter titles that change under conversion: 第N章　东风. }
+function EastWindBook(AParagraphs: Integer): RawByteString;
+begin
+  Result := StringReplace(BookText(AParagraphs), '夜行', '东风', [rfReplaceAll]);
+end;
+
+procedure TMainFormTest.SpeakButtonSitsAfterAutoTurn;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue('the title bar button', F.SpeakButton.Action = F.actSpeak);
+  AssertEquals('volume-2', F.SpeakButton.GlyphName);
+  AssertTrue('the font has the glyph', F.LucideIcons.HasGlyph('volume-2'));
+  AssertTrue('after the auto turn button, before the mode button',
+    (F.AutoTurnButton.Left < F.SpeakButton.Left) and (F.SpeakButton.Left < F.ModeButton.Left));
+  AssertEquals('F8', VK_F8, F.actSpeak.ShortCut);
+  AssertTrue('shown: the engine is there', F.actSpeak.Visible);
+  AssertTrue(F.SpeakButton.Visible);
+  AssertFalse('no book, nothing to read', F.actSpeak.Enabled);
+  AssertEquals(Format(rsHintWithShortcut, [rsHintSpeakStart, 'F8']), F.SpeakButton.Hint);
+  AssertEquals('ticks every 200 ms', 200, F.SpeechTimer.Interval);
+  AssertFalse('only while reading', F.SpeechTimer.Enabled);
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertTrue(F.actSpeak.Enabled);
+  AssertFalse(F.SpeakButton.Down);
+end;
+
+{ The one main form of this suite with the platform's engine (the others have a fake, so that
+  none can make a sound): it is made and asked, never told to speak. }
+procedure TMainFormTest.PlatformEngineDecidesTheSpeechCommand;
+var
+  Engine: TSpeechEngine;
+begin
+  FreeAndNil(F);
+  F := TMainForm.Create(nil);
+  AssertTrue('shown until the engine is made', F.actSpeak.Visible);
+  F.EnsureSpeechEngine;   // what the first show queues
+  Engine := CreatePlatformSpeech;
+  try
+    AssertEquals('the command is there when the platform has an engine', Engine.Available,
+      F.actSpeak.Visible);
+    AssertEquals(Engine.Available, F.SpeakButton.Visible);
+  finally
+    Engine.Free;
+  end;
+end;
+
+procedure TMainFormTest.SpeakReadsFromTheTopOfThePage;
+var
+  Doc: TTextDoc;
+  P, ParaEnd: Integer;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  P := F.View.Position;
+  F.actSpeak.Execute;
+  AssertTrue('reading', F.Speech.Active);
+  AssertEquals('one chunk given', 1, Length(FFake.Spoken));
+  Doc := F.Session.Doc;
+  ParaEnd := Doc.ParaEnd(Doc.ParaAt(P));
+  AssertTrue('the rest of the paragraph the page starts in: ' + UTF8Encode(FFake.Spoken[0]),
+    FFake.Spoken[0] = Copy(Doc.Text, P + 1, ParaEnd - P));
+  AssertEquals('from the first character of the page', P, F.Speech.ChunkStart);
+  AssertEquals('the page stays', P, F.View.Position);
+  AssertTrue('the button is down', F.SpeakButton.Down);
+  AssertTrue('the action is checked', F.actSpeak.Checked);
+  AssertTrue(F.SpeechTimer.Enabled);
+  AssertEquals(Format(rsHintWithShortcut, [rsHintSpeakStop, 'F8']), F.SpeakButton.Hint);
+  F.actSpeak.Execute;
+  AssertFalse('stopped', F.Speech.Active);
+  AssertTrue('the engine was stopped', FFake.StopCount > 0);
+  AssertFalse(F.SpeakButton.Down);
+  AssertFalse(F.actSpeak.Checked);
+  AssertFalse(F.SpeechTimer.Enabled);
+  AssertEquals(Format(rsHintWithShortcut, [rsHintSpeakStart, 'F8']), F.SpeakButton.Hint);
+end;
+
+{ The page stays while the chunk being read starts on it, and goes to the chunk once it starts
+  past the last whole line. }
+procedure TMainFormTest.SpeechTurnsThePages;
+var
+  Before, OldEnd, Steps: Integer;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  Before := F.View.Position;
+  F.LastActivity := 0;
+  F.actSpeak.Execute;
+  Steps := 0;
+  repeat
+    OldEnd := F.View.PageEnd;
+    SpeakNextChunk;
+    Inc(Steps);
+    AssertTrue('a page is turned in time', Steps < 100);
+    AssertTrue('still reading', F.Speech.Active);
+    if F.View.Position = Before then
+      AssertTrue('a chunk on the page leaves it', F.Speech.ChunkStart < OldEnd);
+  until F.View.Position <> Before;
+  AssertTrue('turned for a chunk past the page', F.Speech.ChunkStart >= OldEnd);
+  AssertTrue('the chunk is on the new page', (F.View.Position <= F.Speech.ChunkStart)
+    and (F.Speech.ChunkStart < F.View.PageEnd));
+  AssertTrue('the page went on', F.View.Position > Before);
+  AssertTrue('a turn made by the reading is not a key pressed', F.LastActivity = 0);
+  Steps := Length(FFake.Spoken);
+  F.SpeechTimer.OnTimer(F.SpeechTimer);
+  AssertEquals('nor a move the reading starts again for', Steps, Length(FFake.Spoken));
+end;
+
+{ Review I1: the reading follows a move the user makes while it reads -- at the next tick, not
+  inside the move -- and the next chunk leaves the new page where it is. }
+procedure TMainFormTest.SpeechFollowsTheReader;
+var
+  Doc: TTextDoc;
+  N: Integer;
+
+  procedure CheckFollows(const AWhat: string);
+  var
+    P, N, S: Integer;
+  begin
+    P := F.View.Position;
+    N := Length(FFake.Spoken);
+    AssertTrue(AWhat + ': still speaking the old place', FFake.IsSpeaking);
+    F.SpeechTimer.OnTimer(F.SpeechTimer);
+    AssertEquals(AWhat + ': the reading starts again', N + 1, Length(FFake.Spoken));
+    S := F.Speech.ChunkStart;
+    AssertTrue(AWhat + ': from the new page', (S >= P) and (S < F.View.PageEnd));
+    AssertTrue(AWhat + ': with the text there',
+      FFake.Spoken[N] = Copy(Doc.Text, S + 1, F.Speech.ChunkEnd - S));
+    AssertEquals(AWhat + ': the page stays', P, F.View.Position);
+    SpeakNextChunk;
+    AssertTrue(AWhat + ': still reading', F.Speech.Active);
+    AssertTrue(AWhat + ': on from there', F.Speech.ChunkStart > S);
+    AssertEquals(AWhat + ': the next chunk leaves the page there', P, F.View.Position);
+  end;
+
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  Doc := F.Session.Doc;
+  F.actSpeak.Execute;
+  F.SpeechTimer.OnTimer(F.SpeechTimer);   // a tick while the first chunk is spoken
+  AssertTrue(F.JumpTo('50%'));
+  AssertTrue('the jump went far', F.View.Position > Doc.Length div 3);
+  CheckFollows('a jump');
+  F.actNextPage.Execute;
+  CheckFollows('a page turned');
+  // a move, then F8 twice before any tick: the reading F8 starts is not started again
+  F.actNextPage.Execute;
+  F.actSpeak.Execute;
+  F.actSpeak.Execute;
+  AssertEquals('F8 reads from the page', F.View.Position, F.Speech.ChunkStart);
+  N := Length(FFake.Spoken);
+  F.SpeechTimer.OnTimer(F.SpeechTimer);
+  AssertEquals('once', N, Length(FFake.Spoken));
+end;
+
+procedure TMainFormTest.SpeechAndAutoTurnExcludeEachOther;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  AssertTrue(F.Speech.Active);
+  F.actAutoTurn.Execute;
+  AssertTrue('auto turning started', F.View.AutoTurning);
+  AssertFalse('and stopped the reading', F.Speech.Active);
+  AssertFalse(F.SpeakButton.Down);
+  AssertFalse(F.SpeechTimer.Enabled);
+  F.actSpeak.Execute;
+  AssertTrue('reading', F.Speech.Active);
+  AssertFalse('and auto turning stopped', F.View.AutoTurning);
+  AssertEquals('play', F.AutoTurnButton.GlyphName);
+end;
+
+{ A tick already queued when the text went away reads nothing: the reader has let go of it. }
+procedure TMainFormTest.SwitchingTheTextStopsSpeech;
+
+  procedure CheckStopped(const AWhen: string);
+  var
+    N: Integer;
+  begin
+    AssertFalse(AWhen + ': stopped', F.Speech.Active);
+    AssertFalse(AWhen + ': the timer too', F.SpeechTimer.Enabled);
+    AssertFalse(AWhen + ': the button is up', F.SpeakButton.Down);
+    N := Length(FFake.Spoken);
+    FFake.IsSpeaking := False;
+    F.SpeechTimer.OnTimer(F.SpeechTimer);
+    AssertEquals(AWhen + ': nothing more is read', N, Length(FFake.Spoken));
+  end;
+
+begin
+  WriteFile(FDir + 'other.txt', BookText(50));
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  F.CloseBook;
+  CheckStopped('closed');
+  AssertFalse('nothing to read on the recent page', F.actSpeak.Enabled);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  AssertTrue(F.Speech.Active);
+  AssertTrue(F.OpenBookFile(FDir + 'other.txt'));
+  CheckStopped('another book');
+  F.actSpeak.Execute;
+  AssertTrue(F.Speech.Active);
+  F.EncGBK.Click;
+  CheckStopped('another encoding');
+  F.actSpeak.Execute;
+  AssertTrue(F.Speech.Active);
+  F.actConvertTraditional.Execute;
+  CheckStopped('converted');
+end;
+
+procedure TMainFormTest.NoEngineNoSpeech;
+var
+  Dlg: TSettingsForm;
+  Msg: TLMKey;
+begin
+  UseFakeSpeech(False, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;   // the engine is made for it, and has no voice
+  AssertFalse('no speech command', F.actSpeak.Visible);
+  AssertFalse('no button', F.SpeakButton.Visible);
+  Msg := Default(TLMKey);
+  Msg.Msg := LM_KEYDOWN;
+  Msg.CharCode := VK_F8;
+  F.IsShortcut(Msg);
+  AssertEquals('nothing read', 0, Length(FFake.Spoken));
+  AssertFalse(F.Speech.Active);
+  AssertFalse(F.SpeechTimer.Enabled);
+  Dlg := TSpeechMainForm(F).SettingsDialog;
+  try
+    AssertFalse('no speech page', Dlg.SpeechPage.TabVisible);
+  finally
+    Dlg.Free;
+  end;
+end;
+
+procedure TMainFormTest.SpeechEndSaysSo;
+var
+  I: Integer;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoEnd;
+  F.actSpeak.Execute;
+  for I := 1 to 100 do
+    if F.Speech.Active then
+      SpeakNextChunk;
+  AssertFalse('stopped at the end', F.Speech.Active);
+  AssertEquals(rsSpeechEnded, F.StatusLabel.Caption);
+  AssertTrue('a message that passes', F.StatusTimer.Enabled);
+  AssertFalse(F.SpeakButton.Down);
+  AssertFalse(F.SpeechTimer.Enabled);
+  // started at the very end there is nothing to read: said the same way
+  F.ShowStatus('');
+  F.Speech.Start(F.Session.Doc, F.Session.Doc.Length);
+  AssertEquals(rsSpeechEnded, F.StatusLabel.Caption);
+end;
+
+{ An engine done with every chunk at once says nothing: the reading stops with a message, the
+  pages do not race on. }
+procedure TMainFormTest.SilentEngineSaysSo;
+var
+  I: Integer;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  for I := 1 to 3 do
+  begin
+    FFake.IsSpeaking := False;
+    F.SpeechTimer.OnTimer(F.SpeechTimer);
+  end;
+  AssertFalse(F.Speech.Active);
+  AssertEquals(rsSpeechFailed, F.StatusLabel.Caption);
+  AssertFalse(F.SpeakButton.Down);
+  AssertFalse(F.SpeechTimer.Enabled);
+end;
+
+procedure TMainFormTest.SpeechCountsAsReading;
+var
+  T: TDateTime;
+  Before: Integer;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  T := Now;
+  F.LastActivity := T - 600 / SecsPerDay;   // no key for ten minutes
+  Before := F.Session.ReadSeconds;
+  F.AccrueReading(True, T);
+  AssertEquals('away, and not reading aloud', Before, F.Session.ReadSeconds);
+  F.actSpeak.Execute;
+  F.AccrueReading(True, T);
+  AssertEquals('reading aloud is reading', Before + 1, F.Session.ReadSeconds);
+  F.WindowStateChanged(wsMinimized);
+  AssertTrue('minimized, it reads on', F.Speech.Active);
+  AssertTrue(F.SpeechTimer.Enabled);
+  F.WindowStateChanged(wsNormal);
+  AssertTrue(F.Speech.Active);
+end;
+
+procedure TMainFormTest.ClosingTheWindowStopsSpeech;
+var
+  Act: TCloseAction;
+  Stops: Integer;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  Stops := FFake.StopCount;
+  Act := caHide;
+  F.OnClose(F, Act);
+  AssertFalse('stopped while the engine can still be reached', F.Speech.Active);
+  AssertTrue(FFake.StopCount > Stops);
+  AssertFalse(F.SpeechTimer.Enabled);
+  // freeing the window without closing it stops the timer first, too
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  F.FormDestroy(F);
+  AssertFalse('the speech timer stopped', F.SpeechTimer.Enabled);
+end;
+
+procedure TMainFormTest.SpeechSettingsReachTheEngine;
+var
+  S: TReaderSettings;
+  Dlg: TSettingsForm;
+begin
+  S := F.Settings;
+  S.SpeechRate := 3;
+  S.SpeechVolume := 70;
+  S.SpeechVoice := 'Voice B';
+  F.ApplySettings(S);
+  UseFakeSpeech(True, ['Voice A', 'Voice B']);
+  F.EnsureSpeechEngine;   // what the first show queues
+  AssertEquals('the stored rate as the engine is made', 3, FFake.Rate);
+  AssertEquals(70, FFake.Volume);
+  AssertEquals('Voice B', FFake.Voice);
+  Dlg := TSpeechMainForm(F).SettingsDialog;
+  try
+    AssertTrue(Dlg.SpeechPage.TabVisible);
+    AssertEquals('the default and the two voices', 3, Dlg.VoiceCombo.Items.Count);
+    AssertEquals('Voice B', Dlg.VoiceCombo.Text);
+    Dlg.RateTrack.Position := -4;
+    AssertEquals('the rate at once', -4, FFake.Rate);
+    Dlg.VolumeTrack.Position := 35;
+    AssertEquals('the volume at once', 35, FFake.Volume);
+    Dlg.VoiceCombo.ItemIndex := 0;
+    AssertEquals('the default voice', '', FFake.Voice);
+    AssertEquals(-4, F.Settings.SpeechRate);
+    AssertEquals(35, F.Settings.SpeechVolume);
+    AssertEquals('', F.Settings.SpeechVoice);
+  finally
+    Dlg.Free;
+  end;
+end;
+
+procedure TMainFormTest.ConvertingKeepsThePlace;
+var
+  Book: string;
+  P: Integer;
+begin
+  Book := FDir + 'east.txt';
+  WriteFile(Book, EastWindBook(300));
+  AssertTrue(F.OpenBookFile(Book));
+  AssertTrue('no conversion by default', F.actConvertNone.Checked);
+  AssertFalse(F.actConvertTraditional.Checked);
+  AssertEquals('第1章　东风', F.TocList.Items[0]);
+  F.View.GotoPos(5000);
+  AssertTrue(F.RunSearch('东风', False));
+  AssertTrue(Length(F.SearchHits) > 0);
+  F.View.GotoPos(5000);   // the search went to its first hit
+  P := F.View.Position;
+  F.actConvertTraditional.Execute;
+  AssertTrue(F.Session.Conversion = hcTraditional);
+  AssertEquals('a setting', 'traditional', F.Settings.HanConversion);
+  AssertTrue(F.actConvertTraditional.Checked);
+  AssertFalse(F.actConvertNone.Checked);
+  AssertTrue(F.View.HasDoc);
+  AssertEquals('the place stays', P, F.View.Position);
+  AssertTrue('the text is converted', Pos(UnicodeString('東風'), F.Session.Doc.Text) > 0);
+  AssertEquals('so are the chapters', '第1章　東風', F.TocList.Items[0]);
+  AssertEquals('the hits are gone', 0, Length(F.SearchHits));
+  AssertEquals(0, F.SearchList.Count);
+  // kept for the next run
+  FreeAndNil(F);
+  F := TSpeechMainForm.Create(nil);
+  AssertTrue(F.Session.Conversion = hcTraditional);
+  AssertEquals('第1章　東風', F.TocList.Items[0]);
+  AssertTrue(F.actConvertTraditional.Checked);
+  F.actConvertSimplified.Execute;
+  AssertEquals('第1章　东风', F.TocList.Items[0]);
+  AssertEquals('simplified', F.Settings.HanConversion);
+  F.actConvertNone.Execute;
+  AssertTrue(F.Session.Conversion = hcNone);
+  AssertTrue(F.actConvertNone.Checked);
+end;
+
+{ A bookmark's row shows its excerpt as the text shows now, whatever it was added under. }
+procedure TMainFormTest.BookmarkExcerptsFollowTheConversion;
+var
+  Book: string;
+begin
+  Book := FDir + 'east.txt';
+  WriteFile(Book, EastWindBook(300));
+  AssertTrue(F.OpenBookFile(Book));
+  F.View.GotoPos(0);
+  AssertTrue(F.AddBookmarkHere);
+  AssertTrue('the excerpt as stored: ' + F.BookmarkList.Items[0],
+    Pos('从', F.BookmarkList.Items[0]) > 0);
+  F.actConvertTraditional.Execute;
+  AssertTrue('converted: ' + F.BookmarkList.Items[0], Pos('從', F.BookmarkList.Items[0]) > 0);
+  AssertEquals(0, Pos('从', F.BookmarkList.Items[0]));
+  // one added under traditional at a paragraph's start, shown without conversion
+  F.View.GotoPos(F.Session.Doc.ParaStart(F.Session.Doc.ParaAt(5000)));
+  AssertTrue(F.AddBookmarkHere);
+  AssertTrue('added in traditional: ' + F.BookmarkList.Items[1],
+    Pos('從', F.BookmarkList.Items[1]) > 0);
+  F.actConvertNone.Execute;
+  AssertEquals(2, F.BookmarkList.Count);
+  AssertEquals('none in traditional: ' + F.BookmarkList.Items[0], 0,
+    Pos('從', F.BookmarkList.Items[0]));
+  AssertTrue(Pos('从', F.BookmarkList.Items[0]) > 0);
+  AssertEquals('nor in the one added in traditional: ' + F.BookmarkList.Items[1], 0,
+    Pos('從', F.BookmarkList.Items[1]));
+  AssertTrue(Pos('从', F.BookmarkList.Items[1]) > 0);
+  AssertTrue(Pos('开', F.BookmarkList.Items[1]) > 0);
+end;
+
+{ The title bar while the book is read aloud: the speech button down. }
+procedure TMainFormTest.WritesSpeakingSample;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  AssertTrue(F.SpeakButton.Down);
+  SaveWindowSample(F, 'window-speaking-light.png');
+  F.actToggleMode.Execute;
+  SaveWindowSample(F, 'window-speaking-dark.png');
+  AssertTrue(FileExists(LookSampleDir + 'window-speaking-dark.png'));
+end;
+
+{ --- the tray, the boss key and the close --- }
+
+const
+  KeyCtrlAltB = scCtrl or scAlt or (VK_A + 1);
+
+{ M14: with CloseToTray the close button puts the window in the tray: auto turning stops, the
+  place is saved at once, the book stays open (the page is not blanked), the window goes and the
+  tray icon comes. Back from the tray, the page is where it was. }
+procedure TMainFormTest.CloseToTrayKeepsTheBookOpen;
+var
+  S: TReaderSettings;
+  Act: TCloseAction;
+  Place: Integer;
+  Other: TLibrary;
+  G: TSpeechMainForm;
+begin
+  G := F as TSpeechMainForm;
+  S := F.Settings;
+  S.CloseToTray := True;
+  F.ApplySettings(S);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);
+  F.actAutoTurn.Execute;
+  AssertTrue(F.View.AutoTurning);
+  AssertFalse('no tray icon yet', F.TrayIconShown);
+  G.Events := '';
+  Act := caFree;   // what a main form's close starts with
+  F.OnClose(F, Act);
+  AssertTrue('the window is not closed', Act = caNone);
+  AssertFalse('auto turning stopped', F.View.AutoTurning);
+  AssertFalse(F.AutoTurnButton.Down);
+  AssertTrue('the book stays open', F.Session.IsOpen);
+  AssertTrue('and on the page', F.View.HasDoc);
+  Place := F.View.Position;
+  AssertTrue('the window is hidden', F.WindowHidden);
+  AssertTrue(G.WindowGone);
+  AssertTrue('the tray icon shows', F.TrayIconShown);
+  AssertTrue(G.TrayIconOn);
+  AssertEquals('the window goes, then the icon comes; no closing save', 'hide;tray on;', G.Events);
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    AssertEquals('the place is saved at once', Place, Other.Recent(1)[0].Position);
+  finally
+    Other.Free;
+  end;
+  AssertTrue('the place goes on being saved', F.SaveTimer.Enabled);
+  AssertTrue(F.ClockTimer.Enabled);
+  // a click on the tray icon brings it back
+  F.TrayIcon.OnClick(F.TrayIcon);
+  AssertFalse(F.WindowHidden);
+  AssertFalse(G.WindowGone);
+  AssertTrue(F.View.HasDoc);
+  AssertEquals('the page is where it was', Place, F.View.Position);
+  AssertFalse('the icon was only for the window in the tray', F.TrayIconShown);
+  AssertEquals('hide;tray on;show;tray off;', G.Events);
+  AssertFalse('auto turning does not come back by itself', F.View.AutoTurning);
+end;
+
+procedure TMainFormTest.ReadingGoesOnInTheTray;
+var
+  S: TReaderSettings;
+  Act: TCloseAction;
+begin
+  UseFakeSpeech(True, []);
+  S := F.Settings;
+  S.CloseToTray := True;
+  F.ApplySettings(S);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  AssertTrue(F.Speech.Active);
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue(F.WindowHidden);
+  AssertTrue('the reading goes on', F.Speech.Active);
+  AssertTrue(F.SpeechTimer.Enabled);
+  SpeakNextChunk;
+  AssertTrue('and on to the next chunk', Length(FFake.Spoken) >= 2);
+end;
+
+{ The parked 12 s close and the blank page that waited: a real exit stops every timer, auto
+  turning and the reading first, hides the window, and only then saves (and waits). }
+procedure TMainFormTest.RealExitStopsEverythingBeforeTheSave;
+var
+  Act: TCloseAction;
+  G: TSpeechMainForm;
+  Other: TLibrary;
+  Place: Integer;
+begin
+  UseFakeSpeech(True, []);
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);
+  F.SetFullScreen(True);
+  F.actSpeak.Execute;
+  F.ShowStatus('x');
+  Place := F.View.Position;
+  AssertTrue(F.SaveTimer.Enabled and F.ClockTimer.Enabled and F.EdgeTimer.Enabled and
+    F.StatusTimer.Enabled and F.SpeechTimer.Enabled);
+  G.Events := '';
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue('the close goes on', Act = caFree);
+  AssertEquals('nothing running at the save', '', G.RunningAtSave);
+  AssertEquals('the window goes before the save', 'hide;save;', G.Events);
+  AssertTrue(G.WindowGone);
+  AssertFalse('the book is closed', F.Session.IsOpen);
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    AssertEquals('the place is saved', Place, Other.Recent(1)[0].Position);
+  finally
+    Other.Free;
+  end;
+end;
+
+{ 退出 is a real exit, also with CloseToTray, also from the tray; the tray icon goes first and
+  the boss key is let go of. }
+procedure TMainFormTest.ExitCommandIsARealExit;
+var
+  S: TReaderSettings;
+  Act: TCloseAction;
+  G: TSpeechMainForm;
+begin
+  G := F as TSpeechMainForm;
+  S := F.Settings;
+  S.CloseToTray := True;
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  AssertTrue(F.OpenBookFile(FBook));
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue('in the tray', F.WindowHidden);
+  AssertTrue(F.Session.IsOpen);
+  AssertEquals(scCtrl or (VK_A + 16), G.FakeHotKey.Held);
+  G.Events := '';
+  F.actExit.Execute;   // the tray menu's 退出
+  AssertFalse('the book is closed', F.Session.IsOpen);
+  AssertEquals('the icon goes, then the save', 'tray off;save;', G.Events);
+  AssertEquals('the boss key is let go of', 0, G.FakeHotKey.Held);
+  AssertFalse(F.SaveTimer.Enabled);
+end;
+
+{ The system shutting down while the window is in the tray saves as a real exit does. }
+procedure TMainFormTest.EndOfSessionIsARealExit;
+var
+  S: TReaderSettings;
+  Act: TCloseAction;
+  Other: TLibrary;
+  Place: Integer;
+begin
+  S := F.Settings;
+  S.CloseToTray := True;
+  F.ApplySettings(S);
+  AssertTrue(F.OpenBookFile(FBook));
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue(F.WindowHidden);
+  F.View.GotoPos(9000);   // the reading went on in the tray
+  Place := F.View.Position;
+  F.SessionEnding(Application);
+  AssertFalse('closed as at a real exit', F.Session.IsOpen);
+  Other := TLibrary.Create(LibraryFileName);
+  try
+    AssertEquals(Place, Other.Recent(1)[0].Position);
+  finally
+    Other.Free;
+  end;
+end;
+
+{ The icon shows with ShowTrayIcon, with the boss key on, and while the window is in the tray;
+  its hint is the book's title. }
+procedure TMainFormTest.TrayIconFollowsTheSettings;
+var
+  S: TReaderSettings;
+  G: TSpeechMainForm;
+begin
+  G := F as TSpeechMainForm;
+  AssertFalse('none by default', F.TrayIconShown);
+  AssertFalse(F.TrayIcon.Visible);
+  AssertEquals('TyReader', F.TrayIcon.Hint);
+  AssertTrue('the icon has its menu', F.TrayIcon.PopUpMenu = F.TrayMenu);
+  S := F.Settings;
+  S.ShowTrayIcon := True;
+  F.ApplySettings(S);
+  AssertTrue(F.TrayIconShown);
+  AssertTrue(G.TrayIconOn);
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals('the book''s title', 'book', F.TrayIcon.Hint);
+  F.CloseBook;
+  AssertEquals('TyReader', F.TrayIcon.Hint);
+  S.ShowTrayIcon := False;
+  F.ApplySettings(S);
+  AssertFalse(F.TrayIconShown);
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  AssertTrue('the boss key brings it, so the window can always be found', F.TrayIconShown);
+  S.BossKeyEnabled := False;
+  F.ApplySettings(S);
+  AssertFalse(F.TrayIconShown);
+  AssertFalse(G.TrayIconOn);
+  // a click on it with the window shown brings the window to the front
+  G.Events := '';
+  F.TrayIcon.OnClick(F.TrayIcon);
+  AssertEquals('show;', G.Events);
+end;
+
+procedure TMainFormTest.TrayMenuHasItsThreeCommands;
+var
+  G: TSpeechMainForm;
+  S: TReaderSettings;
+  Act: TCloseAction;
+begin
+  G := F as TSpeechMainForm;
+  AssertEquals(4, F.TrayMenu.Items.Count);
+  AssertEquals('显示窗口', F.TrayMenu.Items[0].Caption);
+  AssertTrue('朗读', F.TrayMenu.Items[1].Action = F.actSpeak);
+  AssertTrue(F.TrayMenu.Items[2].IsLine);
+  AssertTrue('退出', F.TrayMenu.Items[3].Action = F.actExit);
+  S := F.Settings;
+  S.CloseToTray := True;
+  F.ApplySettings(S);
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue(G.WindowGone);
+  F.TrayMenu.Items[0].Click;
+  AssertFalse('显示窗口 brings it back', G.WindowGone);
+  AssertFalse(F.WindowHidden);
+end;
+
+{ The boss key hides the window and stops auto turning and the reading; pressed again, the window
+  comes back as it was, without them. A press through the global key does the same. }
+procedure TMainFormTest.BossKeyHidesAndRestores;
+var
+  G: TSpeechMainForm;
+  Place: Integer;
+begin
+  UseFakeSpeech(True, []);
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);
+  F.actAutoTurn.Execute;
+  F.BossKeyPressed;
+  AssertTrue(F.WindowHidden);
+  AssertTrue(G.WindowGone);
+  AssertFalse('auto turning stopped', F.View.AutoTurning);
+  AssertTrue('the book stays open', F.View.HasDoc);
+  Place := F.View.Position;
+  F.BossKeyPressed;
+  AssertFalse(F.WindowHidden);
+  AssertFalse(G.WindowGone);
+  AssertFalse('auto turning does not come back', F.View.AutoTurning);
+  AssertEquals(Place, F.View.Position);
+  F.actSpeak.Execute;
+  AssertTrue(F.Speech.Active);
+  G.FakeHotKey.Press;
+  AssertTrue('the global key does it', F.WindowHidden);
+  AssertFalse('the reading stopped', F.Speech.Active);
+  AssertFalse(F.SpeechTimer.Enabled);
+  G.FakeHotKey.Press;
+  AssertFalse(F.WindowHidden);
+  AssertFalse('the reading does not come back', F.Speech.Active);
+end;
+
+{ Registered while the boss key is on, once; a new key lets go of the old one first, and so
+  does turning it off. }
+procedure TMainFormTest.BossKeyIsRegisteredAsTheSettingsSay;
+var
+  S: TReaderSettings;
+  Key: TFakeHotKey;
+begin
+  Key := (F as TSpeechMainForm).FakeHotKey;
+  AssertEquals('off by default: nothing registered', '', Key.Log);
+  S := F.Settings;
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  AssertEquals('register Ctrl+Q;', Key.Log);
+  AssertFalse('no notice', F.NoticeBar.Visible);
+  Key.Log := '';
+  S.FontSize := 20;
+  F.ApplySettings(S);
+  AssertEquals('another setting: nothing again', '', Key.Log);
+  S.BossKey := KeyCtrlAltB;
+  F.ApplySettings(S);
+  AssertEquals('unregister;register Ctrl+Alt+B;', Key.Log);
+  Key.Log := '';
+  S.BossKeyEnabled := False;
+  F.ApplySettings(S);
+  AssertEquals('unregister;', Key.Log);
+  AssertEquals(0, Key.Held);
+  // kept for the next run, and registered at the start
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  FreeAndNil(F);
+  F := TSpeechMainForm.Create(nil);
+  AssertEquals('register Ctrl+Alt+B;', (F as TSpeechMainForm).FakeHotKey.Log);
+end;
+
+{ A key another program holds: said, and no key is left held -- not the old one either. }
+procedure TMainFormTest.TakenBossKeySaysSo;
+var
+  S: TReaderSettings;
+  Key: TFakeHotKey;
+begin
+  Key := (F as TSpeechMainForm).FakeHotKey;
+  S := F.Settings;
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  AssertEquals(scCtrl or (VK_A + 16), Key.Held);
+  Key.Refuse := True;
+  S.BossKey := KeyCtrlAltB;
+  F.ApplySettings(S);
+  AssertEquals('the old key let go of', 0, Key.Held);
+  AssertTrue(F.NoticeBar.Visible);
+  AssertEquals(Format(rsBossKeyTaken, ['Ctrl+Alt+B']), F.NoticeBar.Message);
+  AssertEquals('老板键 Ctrl+Alt+B 已被别的程序占用，没有生效。', F.NoticeBar.Message);
+  Key.Log := '';
+  S.FontSize := 20;
+  F.ApplySettings(S);
+  AssertEquals('not tried again for another setting', '', Key.Log);
+end;
+
+{ With a modal window open (a dialog of this program) the boss key does nothing. }
+procedure TMainFormTest.BossKeyWaitsForTheDialog;
+var
+  G: TSpeechMainForm;
+begin
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actAutoTurn.Execute;
+  G.FakeModal := True;
+  F.BossKeyPressed;
+  AssertFalse(F.WindowHidden);
+  AssertFalse(G.WindowGone);
+  AssertTrue('auto turning goes on', F.View.AutoTurning);
+  G.FakeModal := False;
+  F.BossKeyPressed;
+  AssertTrue(F.WindowHidden);
+end;
+
+{ Where there are no global keys: the settings dialog has no boss key row, and a stored boss key
+  registers nothing and brings no tray icon. }
+procedure TMainFormTest.NoGlobalKeysNoBossKey;
+var
+  S: TReaderSettings;
+  Dlg: TSettingsForm;
+begin
+  S := F.Settings;
+  S.BossKeyEnabled := True;
+  F.ApplySettings(S);
+  FreeAndNil(F);
+  NextFakeHotKey := TFakeHotKey.Create(nil);
+  NextFakeHotKey.NotSupported := True;
+  F := TSpeechMainForm.Create(nil);
+  AssertEquals('nothing registered', '', (F as TSpeechMainForm).FakeHotKey.Log);
+  AssertFalse('no icon for a boss key that cannot be', F.TrayIconShown);
+  Dlg := (F as TSpeechMainForm).SettingsDialog;
+  try
+    AssertFalse('the dialog has no boss key row', Dlg.BossKeyCheck.Visible);
+    AssertFalse(Dlg.BossKeyEdit.Visible);
+    AssertTrue('the tray rows stay', Dlg.ShowTrayCheck.Visible);
+  finally
+    Dlg.Free;
+  end;
+  F.BossKeyPressed;   // cannot come, but does no harm
+end;
+
+
+{ --- the page menu, about, the rest reminder (phase 4, Task 9) --- }
+
+type
+  TMenuViewAccess = class(TTyMenuView);
+  TMenuPopupAccess = class(TTyMenuPopup);
+
+{ AItem's rows that show. }
+function ShownRows(AItem: TMenuItem): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to AItem.Count - 1 do
+    if AItem.Items[I].Visible then
+      Inc(Result);
+end;
+
+{ The old reader's page menu (design 6.5), every row bound to its action. }
+procedure TMainFormTest.PageMenuIsLikeTheOldOne;
+
+  procedure CheckRow(AItem: TMenuItem; AAction: TAction; const AName: string);
+  begin
+    AssertTrue(AName + ' is bound to its action', AItem.Action = AAction);
+    AssertEquals(AName, AAction.Caption, AItem.Caption);
+  end;
+
+var
+  M, Other, Marks, Conv: TMenuItem;
+begin
+  M := F.ViewMenu.Items;
+  AssertEquals('the rows', 11, M.Count);
+  CheckRow(M[0], F.actOpen, '打开…');
+  AssertEquals('打开…', M[0].Caption);
+  AssertTrue(M[1] = F.MenuRecentBooks);
+  AssertEquals('最近阅读', M[1].Caption);
+  Marks := M[2];
+  AssertTrue(Marks = F.MenuBookmarks);
+  AssertEquals('书签', Marks.Caption);
+  CheckRow(M[3], F.actSpeak, '朗读');
+  AssertTrue('a toggle', M[3].ShowAlwaysCheckable);
+  Conv := M[4];
+  AssertTrue(Conv = F.ConvertMenu);
+  AssertEquals('简繁', Conv.Caption);
+  CheckRow(M[5], F.actFind, '查找…');
+  AssertEquals('查找…', M[5].Caption);
+  CheckRow(M[6], F.actCopyPage, '复制当前页…');
+  Other := M[7];
+  AssertTrue(Other = F.OtherMenu);
+  AssertEquals('其他功能', Other.Caption);
+  AssertTrue(M[8].IsLine);
+  CheckRow(M[9], F.actSettings, '设置…');
+  CheckRow(M[10], F.actExit, '退出');
+  // 最近阅读: filled when the menu pops up; the placeholder until then
+  AssertEquals(1, F.MenuRecentBooks.Count);
+  AssertTrue(F.MenuRecentBooks[0] = F.MenuRecentNone);
+  // 书签: add, a line, then the book's bookmarks
+  AssertEquals(2, Marks.Count);
+  CheckRow(Marks[0], F.actAddBookmark, '加书签');
+  AssertTrue(Marks[1].IsLine);
+  // 简繁: one of three
+  AssertEquals(3, Conv.Count);
+  CheckRow(Conv[0], F.actConvertNone, '不转换');
+  CheckRow(Conv[1], F.actConvertSimplified, '转为简体');
+  CheckRow(Conv[2], F.actConvertTraditional, '转为繁体');
+  AssertTrue(Conv[0].RadioItem and Conv[1].RadioItem and Conv[2].RadioItem);
+  // 其他功能
+  AssertEquals(9, Other.Count);
+  CheckRow(Other[0], F.actFullScreen, '全屏');
+  CheckRow(Other[1], F.actAutoTurn, '自动翻页');
+  CheckRow(Other[2], F.actJump, '跳转…');
+  CheckRow(Other[3], F.actTocRules, '目录规则…');
+  AssertTrue(Other[4] = F.EncodingMenu);
+  AssertEquals('编码', Other[4].Caption);
+  AssertEquals(6, Other[4].Count);
+  CheckRow(Other[5], F.actSaveAs, '另存为…');
+  CheckRow(Other[6], F.actCloseBook, '关闭本书');
+  CheckRow(Other[7], F.actToggleSidebar, '侧栏');
+  AssertTrue('a toggle', Other[7].ShowAlwaysCheckable);
+  CheckRow(Other[8], F.actAbout, '关于…');
+  AssertEquals('关于…', Other[8].Caption);
+  // the speech row goes with its command
+  F.actSpeak.Visible := False;
+  AssertFalse('no engine, no row', M[3].Visible);
+  F.actSpeak.Visible := True;
+  AssertTrue(M[3].Visible);
+end;
+
+{ 最近阅读: the library's ten latest books, read again each time the menu pops up; a row opens its
+  book. With none, one row that does nothing. }
+procedure TMainFormTest.RecentSubmenuFollowsTheLibrary;
+var
+  I: Integer;
+  Name, Books: string;
+begin
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertEquals('nothing read yet: the placeholder alone', 1, F.MenuRecentBooks.Count);
+  AssertTrue(F.MenuRecentNone.Visible);
+  AssertFalse('it does nothing', F.MenuRecentNone.Enabled);
+  AssertEquals('（无）', F.MenuRecentNone.Caption);
+  // twelve books read a minute apart (the library keeps whole seconds)
+  Books := '';
+  for I := 1 to 12 do
+  begin
+    Name := FDir + Format('b%.2d.txt', [I]);
+    WriteFile(Name, BookText(20 + I));   // a text of its own: the library knows a book by it
+    if Books <> '' then
+      Books := Books + ',';
+    Books := Books + Format('{"fingerprint": "%s", "path": "%s", "title": "b%.2d", ' +
+      '"lastRead": "2026-12-01T10:%.2d:00"}', [TLibrary.FingerprintOf(Name),
+      StringReplace(Name, '\', '\\', [rfReplaceAll]), I, I]);
+  end;
+  FreeAndNil(F);
+  WriteFile(FDir + 'library.json', Format('{"version": %d, "books": [%s]}',
+    [LibraryFormat, Books]));
+  F := TSpeechMainForm.Create(nil);
+  AssertEquals('not before the menu pops up', 1, F.MenuRecentBooks.Count);
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertFalse(F.MenuRecentNone.Visible);
+  AssertEquals('the ten latest', 10, ShownRows(F.MenuRecentBooks));
+  AssertEquals('and the placeholder, hidden', 11, F.MenuRecentBooks.Count);
+  for I := 0 to 9 do
+  begin
+    AssertEquals('latest first', Format('b%.2d', [12 - I]), F.MenuRecentBooks[I].Caption);
+    AssertTrue(F.MenuRecentBooks[I].Enabled);
+  end;
+  F.MenuRecentBooks[4].Click;   // b08
+  AssertEquals('the row opens its book', FDir + 'b08.txt', F.Session.Book.Path);
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertEquals('read again: it is the latest now', 'b08', F.MenuRecentBooks[0].Caption);
+  AssertEquals('b12', F.MenuRecentBooks[1].Caption);
+  AssertEquals('still ten', 10, ShownRows(F.MenuRecentBooks));
+  AssertEquals('b03', F.MenuRecentBooks[9].Caption);
+  // the open book's row leaves it as it is
+  F.View.GotoPos(500);
+  I := F.View.Position;
+  F.MenuRecentBooks[0].Click;
+  AssertEquals(FDir + 'b08.txt', F.Session.Book.Path);
+  AssertEquals('not opened again', I, F.View.Position);
+end;
+
+{ 书签: add, then the open book's bookmarks (twenty at most), each row as the sidebar's; a row
+  goes there. Nothing to mark without a book. }
+procedure TMainFormTest.BookmarkSubmenuGoesThere;
+var
+  I: Integer;
+  Places: array[1..22] of Integer;
+begin
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertFalse('no book, no bookmarks', F.MenuBookmarks.Enabled);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertTrue(F.MenuBookmarks.Enabled);
+  AssertEquals('none yet: add and the line', 2, F.MenuBookmarks.Count);
+  for I := 1 to 22 do
+  begin
+    F.View.GotoPos(I * 800);
+    Places[I] := F.View.Position;
+    AssertTrue(F.AddBookmarkHere);
+  end;
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertEquals('twenty at most', 22, F.MenuBookmarks.Count);
+  AssertTrue(F.MenuBookmarks[0].Action = F.actAddBookmark);
+  AssertTrue(F.MenuBookmarks[1].IsLine);
+  for I := 0 to 19 do
+    AssertEquals('as the sidebar shows it', F.BookmarkList.Items[I], F.MenuBookmarks[I + 2].Caption);
+  F.View.GotoPos(0);
+  F.MenuBookmarks[2 + 4].Click;
+  AssertEquals('the row goes there', Places[5], F.View.Position);
+  F.CloseBook;
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertEquals('the book''s rows go with it', 2, F.MenuBookmarks.Count);
+  AssertFalse(F.MenuBookmarks.Enabled);
+end;
+
+{ A reading command's row shows its first key in effect, as a global command's does; the key does
+  not act through the menu (no control has the menu as its own, so LCL never asks it for keys):
+  it acts on the page only, as before. }
+procedure TMainFormTest.ReadingCommandItemShowsItsKey;
+begin
+  AssertEquals('Ctrl+C on the row', ShortCut(VK_C, [ssCtrl]), F.MenuCopyPage.ShortCut);
+  AssertEquals('not on the action', 0, F.actCopyPage.ShortCut);
+  AssertEquals('a global command''s row as before', ShortCut(VK_O, [ssCtrl]), F.MenuOpen.ShortCut);
+  SetShortcuts(cmCopyPage, [scCtrl or scShift or VK_C, scCtrl or VK_C]);
+  AssertEquals('the first key', ShortCut(VK_C, [ssCtrl, ssShift]), F.MenuCopyPage.ShortCut);
+  AssertEquals(0, F.actCopyPage.ShortCut);
+  SetShortcuts(cmCopyPage, []);
+  AssertEquals('none', 0, F.MenuCopyPage.ShortCut);
+  AssertTrue('the page has no menu of its own', F.View.PopupMenu = nil);
+  AssertTrue(F.ReadHost.PopupMenu = nil);
+  AssertTrue('it pops the menu up itself', Assigned(F.View.OnContextPopup));
+  AssertTrue(Assigned(F.ReadHost.OnContextPopup));
+end;
+
+procedure TMainFormTest.AboutShowsTheVersion;
+var
+  G: TSpeechMainForm;
+begin
+  G := F as TSpeechMainForm;
+  AssertEquals('4.0.0', AppVersion);
+  AssertEquals('关于…', F.actAbout.Caption);
+  AssertEquals('no key', 0, F.actAbout.ShortCut);
+  AssertTrue('the page menu has it', F.MenuAbout.Action = F.actAbout);
+  F.actAbout.Execute;
+  AssertEquals('shown once', 1, G.AboutShown);
+  AssertEquals('TyReader', G.AboutAppName);
+  AssertEquals(AppVersion, G.AboutVersion);
+  AssertEquals(rsAboutDescription, G.AboutDescription);
+  AssertEquals('本地小说阅读器，AwayReader 的新版。', rsAboutDescription);
+  AssertEquals('Apache-2.0', G.AboutLicense);
+  AssertEquals('版权所有 (C) 2008-2026 Awaysoft.com', G.AboutCopyright);
+  AssertEquals('no homepage', '', G.AboutHomepage);
+  // the runner has no LICENSE beside it, nor in its resources
+  AssertEquals('the name alone', 'Apache-2.0', G.AboutLicenseText);
+end;
+
+{ The license's text from the program's resources or its folder; 'Apache-2.0' when neither has
+  it. }
+procedure TMainFormTest.LicenseTextComesFromTheFile;
+var
+  Repo: string;
+begin
+  AssertEquals('no file', 'Apache-2.0', LicenseText(FDir + 'no-such-file'));
+  Repo := ExpandFileName(ExtractFilePath(ParamStr(0)) + '..' + PathDelim + 'LICENSE');
+  AssertTrue('the repository''s', FileExists(Repo));
+  AssertTrue('the whole text', Pos('Apache License', LicenseText(Repo)) > 0);
+  AssertTrue(Pos('END OF TERMS AND CONDITIONS', LicenseText(Repo)) > 0);
+end;
+
+{ With the reminder on, every RestHours hours of time counted as reading a notice says to rest,
+  once, and the count starts again; so it does after ten minutes with no time counted. }
+procedure TMainFormTest.RestReminderAfterTheHours;
+var
+  S: TReaderSettings;
+  T: TDateTime;
+
+  procedure ReadFor(ASeconds: Integer);
+  var
+    J: Integer;
+  begin
+    for J := 1 to ASeconds do
+    begin
+      T := T + 1 / SecsPerDay;
+      F.LastActivity := T;
+      F.AccrueReading(True, T);
+    end;
+  end;
+
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  T := Now;
+  ReadFor(10);
+  AssertEquals('off by default: not counted', 0, F.RestSeconds);
+  S := F.Settings;
+  S.RestReminder := True;
+  S.RestHours := 1;
+  F.ApplySettings(S);
+  ReadFor(3599);
+  AssertFalse('not yet', F.NoticeBar.Visible);
+  AssertEquals(3599, F.RestSeconds);
+  ReadFor(1);
+  AssertTrue('an hour of reading', F.NoticeBar.Visible);
+  AssertEquals(Format(rsRestReminder, [1]), F.NoticeBar.Message);
+  AssertEquals('已经读了 1 小时，休息一下眼睛吧。', F.NoticeBar.Message);
+  AssertEquals('the count starts again', 0, F.RestSeconds);
+  F.NoticeBar.Visible := False;
+  ReadFor(1800);
+  AssertEquals(1800, F.RestSeconds);
+  // away: no time counted
+  F.AccrueReading(True, T + 599 / SecsPerDay);
+  AssertEquals('under ten minutes away', 1800, F.RestSeconds);
+  F.AccrueReading(True, T + 600 / SecsPerDay);
+  AssertEquals('ten minutes away start it again', 0, F.RestSeconds);
+  T := T + 600 / SecsPerDay;
+  ReadFor(3599);
+  AssertFalse('the half hour before is forgotten', F.NoticeBar.Visible);
+  // two hours: said as two
+  S.RestHours := 2;
+  F.ApplySettings(S);
+  ReadFor(3601);
+  AssertTrue(F.NoticeBar.Visible);
+  AssertEquals(Format(rsRestReminder, [2]), F.NoticeBar.Message);
+  // turned off: the count goes
+  ReadFor(5);
+  S.RestReminder := False;
+  F.ApplySettings(S);
+  AssertEquals(0, F.RestSeconds);
+end;
+
+{ The page menu and its 其他功能 submenu as the themed popup draws them, off-screen. }
+procedure TMainFormTest.WritesMenuSamples;
+
+  procedure SaveView(APopup: TTyMenuPopup; const AName: string);
+  var
+    View: TTyMenuView;
+    Bmp: TBitmap;
+    Png: TPortableNetworkGraphic;
+    W, H: Integer;
+  begin
+    View := APopup.ViewForTest;
+    W := TMenuViewAccess(View).MeasureWidth(96);
+    H := TMenuViewAccess(View).MeasureHeight(96);
+    Bmp := TBitmap.Create;
+    Png := TPortableNetworkGraphic.Create;
+    try
+      Bmp.PixelFormat := pf24bit;
+      Bmp.SetSize(W, H);
+      Bmp.Canvas.Brush.Color := clWhite;
+      Bmp.Canvas.FillRect(0, 0, W, H);
+      TMenuViewAccess(View).RenderTo(Bmp.Canvas, Rect(0, 0, W, H), 96);
+      Png.Assign(Bmp);
+      Png.SaveToFile(LookSampleDir + AName);
+    finally
+      Png.Free;
+      Bmp.Free;
+    end;
+  end;
+
+  { The row of AItem among ViewMenu's rows that show. }
+  function RowOf(AItem: TMenuItem): Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to AItem.MenuIndex - 1 do
+      if AItem.Parent.Items[I].Visible then
+        Inc(Result);
+  end;
+
+var
+  Popup: TTyMenuPopup;
+begin
+  UseFakeSpeech(True, []);
+  WriteFile(FDir + 'other.txt', BookText(50));
+  AssertTrue(F.OpenBookFile(FDir + 'other.txt'));
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(3000);
+  AssertTrue(F.AddBookmarkHere);
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  Popup := F.ViewMenu.RendererForTest;
+  SaveView(Popup, 'menu-page-light.png');
+  Popup.ActivateRowForTest(RowOf(F.OtherMenu));
+  AssertNotNull('the submenu opened', TMenuPopupAccess(Popup).ChildForTest);
+  SaveView(TMenuPopupAccess(Popup).ChildForTest, 'menu-other-light.png');
+  Popup.ActivateRowForTest(RowOf(F.MenuRecentBooks));
+  SaveView(TMenuPopupAccess(Popup).ChildForTest, 'menu-recent-light.png');
+  Popup.ActivateRowForTest(RowOf(F.MenuBookmarks));
+  SaveView(TMenuPopupAccess(Popup).ChildForTest, 'menu-bookmarks-light.png');
+  AssertTrue(FileExists(LookSampleDir + 'menu-other-light.png'));
+end;
+
+{ The About dialog with what actAbout gives it, laid out and drawn off-screen. }
+procedure TMainFormTest.WritesAboutSample;
+var
+  Info: TTyAboutInfo;
+  Dlg: TTyAboutForm;
+begin
+  F.actAbout.Execute;   // fills AboutDialog; the seam shows nothing
+  Info := Default(TTyAboutInfo);
+  Info.AppName := F.AboutDialog.AppName;
+  Info.Version := F.AboutDialog.Version;
+  Info.Description := F.AboutDialog.Description;
+  Info.Copyright := F.AboutDialog.Copyright;
+  Info.License := F.AboutDialog.License;
+  Info.LicenseText := LicenseText(ExpandFileName(ExtractFilePath(ParamStr(0)) + '..' + PathDelim +
+    'LICENSE'));
+  Info.AppIcon := F.AboutDialog.AppIcon.Graphic;
+  Dlg := TyBuildAboutDialog('', Info);
+  try
+    SaveWindowSample(Dlg, 'about-light.png');
+  finally
+    Dlg.Free;
+  end;
+  AssertTrue(FileExists(LookSampleDir + 'about-light.png'));
+end;
+
+{ --- phase 3's leftovers (phase 4, Task 10) --- }
+
+{ Minor 7: a read-only target is not written over (the replace would clear the attribute and
+  leave a read-only backup): a notice says so. }
+procedure TMainFormTest.SaveAsOverAReadOnlyFileIsRefused;
+var
+  Target: string;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  Target := FDir + 'locked.txt';
+  WriteFile(Target, 'old');
+  if FileSetAttr(Target, faReadOnly) <> 0 then
+    Ignore('this platform cannot mark a file read-only');
+  try
+    AssertFalse('not saved', F.SaveBookAs(Target));
+    AssertTrue('a notice', F.NoticeBar.Visible);
+    AssertEquals(Format(rsSaveReadOnly, ['locked.txt']), F.NoticeBar.Message);
+    AssertEquals('“locked.txt”是只读文件，没有保存。', F.NoticeBar.Message);
+    AssertEquals('the file is as it was', 'old', ReadFileToString(Target));
+    AssertTrue('and read-only still', FileGetAttr(Target) and faReadOnly <> 0);
+  finally
+    FileSetAttr(Target, 0);
+  end;
+  AssertTrue('writable: saved', F.SaveBookAs(Target));
+  AssertTrue('written over', ReadFileToString(Target) <> 'old');
+end;
+
+{ Minor 8: auto turning waits while a modal window of the page is open -- the copy window, the
+  jump and rename questions, the TOC rules, a confirmation, the file dialogs, About -- and goes on
+  once it closes; the settings dialog lets it run, for its live preview. }
+procedure TMainFormTest.DialogsPauseAutoTurn;
+var
+  G: TSpeechMainForm;
+  Dlg: TSettingsForm;
+begin
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(1000);
+  AssertTrue(F.AddBookmarkHere);
+  F.actAutoTurn.Execute;
+  AssertFalse('it turns', G.AutoTurnWaits);
+  F.actCopyPage.Execute;
+  F.actJump.Execute;
+  F.BookmarkList.ItemIndex := 0;
+  F.MenuBookmarkRename.Click;
+  F.actTocRules.Execute;
+  F.actOpen.Execute;
+  F.actSaveAs.Execute;
+  F.actAbout.Execute;
+  AssertEquals('TCopyPageForm paused;ask paused;ask paused;TTocRulesForm paused;open paused;' +
+    'save paused;about paused;', G.DialogLog);
+  AssertTrue('still on', F.View.AutoTurning);
+  AssertFalse('and turning again', G.AutoTurnWaits);
+  G.DialogLog := '';
+  F.actSettings.Execute;
+  AssertEquals('the settings dialog: it runs', 'TSettingsForm running;', G.DialogLog);
+  // a confirmation, here the one the shortcuts page asks before it moves a key
+  Dlg := G.SettingsDialog;
+  try
+    F.OnConfirm := @ConfirmWhileTurning;
+    Dlg.ShortcutList.ItemIndex := Ord(cmFind);
+    Dlg.HotKeyEdit.HotKey := scCtrl or (VK_A + 1);   // Ctrl+B, the bookmark command's
+    FConfirmWaited := False;
+    Dlg.AddKeyButton.Click;
+    AssertTrue('the question pauses it', FConfirmWaited);
+    AssertFalse('the settings dialog alone does not', G.AutoTurnWaits);
+  finally
+    Dlg.Free;
+  end;
+end;
+
+{ Minor 8: pressing or dragging on the progress track, or dragging the scroll bar's thumb, pauses
+  auto turning until it is let go of; a release that went elsewhere ends it at the next tick of
+  the clock. }
+procedure TMainFormTest.DragsPauseAutoTurn;
+var
+  G: TSpeechMainForm;
+  P: Integer;
+begin
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actAutoTurn.Execute;
+  F.ProgressTrack.OnMouseDown(F.ProgressTrack, mbLeft, [ssLeft], 10, 5);
+  AssertTrue('pressed on the track', G.AutoTurnWaits);
+  F.ProgressTrack.OnMouseUp(F.ProgressTrack, mbLeft, [], 10, 5);
+  AssertFalse('let go of', G.AutoTurnWaits);
+  F.ProgressTrack.OnMouseDown(F.ProgressTrack, mbRight, [ssRight], 10, 5);
+  AssertFalse('the right button drags nothing', G.AutoTurnWaits);
+  P := F.ReadScroll.Position;
+  F.ReadScroll.OnScroll(F.ReadScroll, scTrack, P);
+  AssertTrue('the thumb dragged', G.AutoTurnWaits);
+  F.ReadScroll.OnScroll(F.ReadScroll, scEndScroll, P);
+  AssertFalse('let go of', G.AutoTurnWaits);
+  F.ProgressTrack.OnMouseDown(F.ProgressTrack, mbLeft, [ssLeft], 10, 5);
+  F.ClockTimer.OnTimer(F.ClockTimer);
+  AssertFalse('nothing held any more at the clock''s tick', G.AutoTurnWaits);
+  AssertTrue(F.View.AutoTurning);
+end;
+
+{ Minor 9: in full screen the bars neither come nor go while a modal window is open. }
+procedure TMainFormTest.EdgesWaitForADialog;
+var
+  G: TSpeechMainForm;
+  T: TDateTime;
+begin
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.SetFullScreen(True);
+  LayOut(F);
+  T := Now;
+  G.FakeModal := True;
+  F.EdgeTick(Point(300, 0), T);
+  AssertFalse('the top edge brings nothing under a dialog', F.WindowBar.Visible);
+  G.FakeModal := False;
+  F.EdgeTick(Point(300, 0), T);
+  AssertTrue(F.WindowBar.Visible);
+  G.FakeModal := True;
+  F.EdgeTick(Point(300, 300), After(T, 2));
+  AssertTrue('nor takes a bar away', F.WindowBar.Visible);
+  G.FakeModal := False;
+  F.EdgeTick(Point(300, 300), After(T, 2));
+  AssertFalse('the dialog closed: it goes', F.WindowBar.Visible);
+end;
+
+{ The sidebar's key in full screen takes the sidebar away even with the pointer at the left edge;
+  the edge brings it back only once the pointer has left it. }
+procedure TMainFormTest.SidebarKeyAtTheLeftEdgeWaitsForThePointer;
+var
+  T: TDateTime;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.SetFullScreen(True);
+  LayOut(F);
+  T := Now;
+  F.EdgeTick(Point(1, 300), T);
+  AssertTrue('the left edge brings it', F.SidePanel.Visible);
+  F.actToggleSidebar.Execute;
+  AssertFalse('the key takes it away', F.SidePanel.Visible);
+  F.EdgeTick(Point(1, 300), After(T, 0.1));
+  F.EdgeTick(Point(1, 310), After(T, 0.2));
+  AssertFalse('the pointer still at the edge: it stays away', F.SidePanel.Visible);
+  F.EdgeTick(Point(200, 310), After(T, 0.3));
+  F.EdgeTick(Point(1, 310), After(T, 0.4));
+  AssertTrue('the pointer left and came back: it comes', F.SidePanel.Visible);
+  // the key brings it back at once, wherever the pointer is
+  F.actToggleSidebar.Execute;
+  AssertFalse(F.SidePanel.Visible);
+  F.actToggleSidebar.Execute;
+  AssertTrue(F.SidePanel.Visible);
+end;
+
+{ --- follow-ups to Tasks 7 and 8 --- }
+
+{ The speech engine (SAPI takes 60-170 ms to make) is made after the window first shows, from a
+  queued call; the command shows until the engine says it has no voice. A key that needs it
+  before then makes it at once. }
+procedure TMainFormTest.SpeechEngineWaitsForTheWindow;
+var
+  G: TSpeechMainForm;
+begin
+  UseFakeSpeech(False, []);
+  G := F as TSpeechMainForm;
+  AssertEquals('none made with the window', 0, G.EnginesMade);
+  AssertNull('nothing to read with yet', F.Speech);
+  AssertTrue('the command shows until the engine says otherwise', F.actSpeak.Visible);
+  AssertTrue(F.SpeakButton.Visible);
+  AssertTrue(F.MenuSpeak.Visible);
+  F.OnShow(F);
+  AssertEquals('queued at the first show, not made in it', 0, G.EnginesMade);
+  Application.ProcessMessages;   // the queued call
+  AssertEquals('made once the window is up', 1, G.EnginesMade);
+  AssertNotNull(F.Speech);
+  AssertFalse('no engine here: the command goes', F.actSpeak.Visible);
+  AssertFalse(F.SpeakButton.Visible);
+  AssertFalse(F.MenuSpeak.Visible);
+  AssertFalse(F.MenuTraySpeak.Visible);
+  F.OnShow(F);   // shown again, back from the tray
+  Application.ProcessMessages;
+  F.EnsureSpeechEngine;
+  AssertEquals('one engine for the window', 1, G.EnginesMade);
+  // the key before the window shows
+  UseFakeSpeech(True, ['Voice A']);
+  G := F as TSpeechMainForm;
+  AssertTrue(F.OpenBookFile(FBook));
+  F.actSpeak.Execute;
+  AssertEquals('made for the key', 1, G.EnginesMade);
+  AssertTrue('and reading', F.Speech.Active);
+  AssertEquals(1, Length(FFake.Spoken));
+  // so does the settings dialog, for its voices
+  UseFakeSpeech(True, ['Voice A']);
+  G := F as TSpeechMainForm;
+  G.SettingsDialog.Free;
+  AssertEquals('made for the dialog', 1, G.EnginesMade);
+  // a window freed before its queued call runs leaves nothing to run
+  F.OnShow(F);
+  FreeAndNil(F);
+  Application.ProcessMessages;
+end;
+
+{ Listening is reading: while the book is read aloud its time counts in the background, minimized
+  and in the tray too. }
+procedure TMainFormTest.ListeningCountsAsReadingAnywhere;
+var
+  S: TReaderSettings;
+  Act: TCloseAction;
+  T: TDateTime;
+  Before: Integer;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  T := Now;
+  F.LastActivity := T - 600 / SecsPerDay;   // no key for ten minutes
+  Before := F.Session.ReadSeconds;
+  F.AccrueReading(False, T);
+  AssertEquals('in the background, nothing read aloud', Before, F.Session.ReadSeconds);
+  F.actSpeak.Execute;
+  F.AccrueReading(False, T);
+  AssertEquals('in the background, read aloud', Before + 1, F.Session.ReadSeconds);
+  F.WindowState := wsMinimized;
+  F.AccrueReading(True, T);
+  AssertEquals('minimized', Before + 2, F.Session.ReadSeconds);
+  F.WindowState := wsNormal;
+  S := F.Settings;
+  S.CloseToTray := True;
+  F.ApplySettings(S);
+  Act := caFree;
+  F.OnClose(F, Act);
+  AssertTrue(F.WindowHidden);
+  F.AccrueReading(False, T);
+  AssertEquals('in the tray', Before + 3, F.Session.ReadSeconds);
+  F.actSpeak.Execute;
+  AssertFalse(F.Speech.Active);
+  F.AccrueReading(False, T);
+  AssertEquals('stopped: the tray counts nothing', Before + 3, F.Session.ReadSeconds);
+end;
+
+{ When the system shuts down the library's lock is waited for 2 s, not 10: the system gives the
+  program little time. }
+procedure TMainFormTest.EndOfSessionWaitsLess;
+var
+  Lock: TFileLock;
+  Start, Took: QWord;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(7000);   // a place to save
+  AssertEquals('a close waits ten seconds', 10000, F.CloseWaitMs);
+  AssertTrue('another copy has the lock',
+    TFileLock.Acquire(FDir + 'library.json', 100, Lock));
+  try
+    Start := GetTickCount64;
+    F.SessionEnding(Application);
+    Took := GetTickCount64 - Start;
+  finally
+    Lock.Free;
+  end;
+  AssertEquals(2000, F.CloseWaitMs);
+  AssertTrue('two seconds (' + IntToStr(Took) + ' ms)', (Took >= 1900) and (Took < 5000));
+  AssertFalse('closed as at a real exit', F.Session.IsOpen);
+end;
+
+{ The boss key is global: one a command's key in effect already has would take that key from the
+  command. A settings file edited by hand that asks for it gets no boss key and a notice; it is
+  registered once the command lets the key go. }
+procedure TMainFormTest.BossKeyUsedByACommandIsNotRegistered;
+const
+  KeyCtrlF = scCtrl or (VK_A + 5);
+  KeyCtrlK = scCtrl or (VK_A + 10);
+var
+  S: TReaderSettings;
+  Key: TFakeHotKey;
+begin
+  FreeAndNil(F);   // it writes its settings as it goes
+  S := DefaultSettings;
+  S.BossKeyEnabled := True;
+  S.BossKey := KeyCtrlF;   // find's
+  SaveSettings(SettingsFileName, S);
+  F := TSpeechMainForm.Create(nil);
+  Key := (F as TSpeechMainForm).FakeHotKey;
+  AssertEquals('nothing registered', '', Key.Log);
+  AssertEquals(0, Key.Held);
+  AssertTrue('a notice', F.NoticeBar.Visible);
+  AssertEquals(Format(rsBossKeyUsedByCommand, ['Ctrl+F', rsCmdFind]), F.NoticeBar.Message);
+  AssertEquals('Ctrl+F 已经用于“查找”，不能当老板键。', F.NoticeBar.Message);
+  F.NoticeBar.Visible := False;
+  S := F.Settings;
+  S.FontSize := 20;
+  F.ApplySettings(S);
+  AssertFalse('said once', F.NoticeBar.Visible);
+  // find takes another key: the boss key is free now
+  S.Shortcuts[cmFind] := nil;
+  SetLength(S.Shortcuts[cmFind], 1);
+  S.Shortcuts[cmFind][0] := KeyCtrlK;
+  F.ApplySettings(S);
+  AssertEquals('register Ctrl+F;', Key.Log);
+  // and taken back: let go of
+  Key.Log := '';
+  S.Shortcuts[cmFind] := nil;   // a new list: the form's is shared with S
+  SetLength(S.Shortcuts[cmFind], 1);
+  S.Shortcuts[cmFind][0] := KeyCtrlF;
+  F.ApplySettings(S);
+  AssertEquals('unregister;', Key.Log);
+  AssertTrue(F.NoticeBar.Visible);
 end;
 
 initialization

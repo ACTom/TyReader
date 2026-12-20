@@ -5,15 +5,18 @@ unit tyreader.tocrulesform;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls,
+  Classes, SysUtils, Forms, Controls, ExtCtrls,
   tyControls.Form, tyControls.TyLabel, tyControls.Button, tyControls.Edit,
   tyControls.ComboBox, tyControls.ListBox,
-  tyreader.textdoc;
+  tyreader.textdoc, tyreader.hanconv;
 
 type
   { Chooses how a book's chapters are found: automatic, a preset, or a regular expression.
     Every change rebuilds a preview from the document, so the user sees the chapters before
-    applying. The dialog stores nothing; the caller reads Pattern after mrOk. }
+    applying: loading and choosing a preset at once, typing once it pauses for 300 ms (a
+    pattern that backtracks without end would freeze every keystroke). The preview converts
+    the pattern as the book is shown, as the session does; Pattern stays as typed. The dialog
+    stores nothing; the caller reads Pattern after mrOk. }
   TTocRulesForm = class(TTyForm)
     WindowBar: TTyTitleBar;
     PresetLabel: TTyLabel;
@@ -24,17 +27,23 @@ type
     PreviewList: TTyListBox;
     ApplyButton: TTyButton;
     CancelButton: TTyButton;
+    PreviewTimer: TTimer;
     procedure FormCreate(Sender: TObject);
+    procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
     procedure PresetComboChange(Sender: TObject);
     procedure PatternEditChange(Sender: TObject);
+    procedure PreviewTimerTimer(Sender: TObject);
   private
     FDoc: TTextDoc;          // not owned
+    FConversion: THanConversion;   // how FDoc is shown
     FLoading: Boolean;
     procedure RefreshPreview;
     function GetPattern: UnicodeString;
   public
-    { Does not take ADoc over; it must outlive the form. '' = automatic. }
-    procedure LoadFrom(ADoc: TTextDoc; const APattern: UnicodeString);
+    { Does not take ADoc over; it must outlive the form. '' = automatic. AConversion: how ADoc
+      is shown (the session's Conversion). }
+    procedure LoadFrom(ADoc: TTextDoc; const APattern: UnicodeString;
+      AConversion: THanConversion = hcNone);
     { What Apply would store; '' = automatic. }
     property Pattern: UnicodeString read GetPattern;
   end;
@@ -69,11 +78,13 @@ begin
     Result := UTF8Decode(PatternEdit.Text);
 end;
 
-procedure TTocRulesForm.LoadFrom(ADoc: TTextDoc; const APattern: UnicodeString);
+procedure TTocRulesForm.LoadFrom(ADoc: TTextDoc; const APattern: UnicodeString;
+  AConversion: THanConversion);
 var
   I, Item: Integer;
 begin
   FDoc := ADoc;
+  FConversion := AConversion;
   FLoading := True;
   try
     Item := CustomItem;
@@ -126,7 +137,25 @@ begin
     end;
   end;
   PatternEdit.ReadOnly := False;
+  // the wait starts again with every change
+  PreviewTimer.Enabled := False;
+  PreviewTimer.Enabled := True;
+end;
+
+procedure TTocRulesForm.PreviewTimerTimer(Sender: TObject);
+begin
   RefreshPreview;
+end;
+
+{ Apply during the pause: the waiting preview runs first, and a pattern that fails keeps the
+  dialog open with the reason shown. }
+procedure TTocRulesForm.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
+begin
+  if ModalResult <> mrOk then
+    Exit;
+  if PreviewTimer.Enabled then
+    RefreshPreview;
+  CanClose := ApplyButton.Enabled;
 end;
 
 procedure TTocRulesForm.RefreshPreview;
@@ -136,6 +165,7 @@ var
   Error: string;
   I: Integer;
 begin
+  PreviewTimer.Enabled := False;
   PreviewList.Items.BeginUpdate;
   try
     PreviewList.Items.Clear;
@@ -144,7 +174,7 @@ begin
     if FDoc = nil then
       Ok := True
     else
-      Ok := BuildToc(FDoc, Pattern, Toc, Truncated, Error);
+      Ok := BuildToc(FDoc, ConvertHan(Pattern, FConversion), Toc, Truncated, Error);
     if Ok then
       for I := 0 to High(Toc) do
         PreviewList.Items.Add(UTF8Encode(Toc[I].Title));

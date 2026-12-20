@@ -6,9 +6,10 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Interfaces, Forms, consoletestrunner,
   tyControls.BuiltinThemes, tyControls.Controller,
-  tyreader.paths, test.support,
+  tyreader.paths, tyreader.formats.umd, tyreader.formats.epub, test.support,
   test.smoke, test.encoding, test.formats, test.textdoc, test.toc, test.layout, test.pager, test.settings,
-  test.bookshelf, test.session, test.view, test.mainform, test.cmdline, test.settingsform, test.search, test.tocrulesform, test.lang, test.commands, test.copyform;
+  test.bookshelf, test.session, test.view, test.mainform, test.cmdline, test.settingsform, test.search, test.tocrulesform, test.lang, test.commands, test.copyform,
+  test.umd, test.epub, test.hanconv, test.speech, test.platform;
 
 type
   TTyTestRunner = class(consoletestrunner.TTestRunner)

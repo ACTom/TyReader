@@ -11,8 +11,10 @@ uses
   tyControls.TyLabel, tyControls.TrackBar, tyControls.ScrollBar, tyControls.ListBox,
   tyControls.Menu, tyControls.Dialogs.FileDialog, tyControls.Hint, tyControls.Alert,
   tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
+  tyControls.Dialogs.About,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
   tyreader.search, tyreader.settingsform, tyreader.tocrulesform, tyreader.copyform,
+  tyreader.speech, tyreader.hanconv, tyreader.platform.hotkey,
   tyreader.commands;   // after Menus: ShortcutToText is the fixed English form
 
 const
@@ -34,6 +36,7 @@ type
     FindButton: TTyGlyphButton;
     BookmarkButton: TTyGlyphButton;
     AutoTurnButton: TTyGlyphButton;
+    SpeakButton: TTyGlyphButton;
     OpenButton: TTyGlyphButton;
     NoticeBar: TTyAlert;
     BottomBar: TTyPanel;
@@ -79,6 +82,11 @@ type
     actFullScreen: TAction;
     actAutoTurn: TAction;
     actSaveAs: TAction;
+    actSpeak: TAction;
+    actConvertNone: TAction;
+    actConvertSimplified: TAction;
+    actConvertTraditional: TAction;
+    actAbout: TAction;
     actCopyPage: TAction;
     actNextLine: TAction;
     actPrevLine: TAction;
@@ -89,15 +97,22 @@ type
     actGotoEnd: TAction;
     ViewMenu: TTyPopupMenu;
     MenuOpen: TMenuItem;
-    MenuCloseBook: TMenuItem;
-    MenuSaveAs: TMenuItem;
-    MenuToggleSidebar: TMenuItem;
+    MenuRecentBooks: TMenuItem;
+    MenuRecentNone: TMenuItem;
+    MenuBookmarks: TMenuItem;
     MenuAddBookmark: TMenuItem;
-    MenuJump: TMenuItem;
+    MenuBookmarkLine: TMenuItem;
+    MenuSpeak: TMenuItem;
+    ConvertMenu: TMenuItem;
+    MenuConvertNone: TMenuItem;
+    MenuConvertSimplified: TMenuItem;
+    MenuConvertTraditional: TMenuItem;
     MenuFind: TMenuItem;
-    MenuFindNext: TMenuItem;
-    MenuFindPrev: TMenuItem;
     MenuCopyPage: TMenuItem;
+    OtherMenu: TMenuItem;
+    MenuFullScreen: TMenuItem;
+    MenuAutoTurn: TMenuItem;
+    MenuJump: TMenuItem;
     MenuTocRules: TMenuItem;
     EncodingMenu: TMenuItem;
     EncAuto: TMenuItem;
@@ -106,6 +121,10 @@ type
     EncBig5: TMenuItem;
     EncUTF16LE: TMenuItem;
     EncUTF16BE: TMenuItem;
+    MenuSaveAs: TMenuItem;
+    MenuCloseBook: TMenuItem;
+    MenuToggleSidebar: TMenuItem;
+    MenuAbout: TMenuItem;
     MenuSeparator: TMenuItem;
     MenuSettings: TMenuItem;
     MenuExit: TMenuItem;
@@ -124,10 +143,19 @@ type
     ClockTimer: TTimer;
     StatusTimer: TTimer;
     EdgeTimer: TTimer;
+    SpeechTimer: TTimer;
+    TrayMenu: TTyPopupMenu;
+    MenuTrayShow: TMenuItem;
+    MenuTraySpeak: TMenuItem;
+    MenuTraySeparator: TMenuItem;
+    MenuTrayExit: TMenuItem;
+    AboutDialog: TTyAboutDialog;
+    TrayIcon: TTrayIcon;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormClose(Sender: TObject; var CloseAction: TCloseAction);
     procedure FormActivate(Sender: TObject);
+    procedure FormShow(Sender: TObject);
     procedure FormResize(Sender: TObject);
     procedure FormDropFiles(Sender: TObject; const FileNames: array of string);
     procedure actOpenExecute(Sender: TObject);
@@ -139,12 +167,13 @@ type
     procedure ViewMenuPopup(Sender: TObject);
     procedure EncodingClick(Sender: TObject);
     procedure ProgressTrackChange(Sender: TObject);
+    procedure ProgressTrackMouseDown(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Integer);
     procedure ProgressTrackMouseUp(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Integer);
     procedure ReadScrollChange(Sender: TObject);
     procedure ReadScrollScroll(Sender: TObject; ScrollCode: TScrollCode;
       var ScrollPos: Integer);
-    procedure ReadScrollMouseEnter(Sender: TObject);
     procedure RecentListDblClick(Sender: TObject);
     procedure RecentListKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure RecentListMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
@@ -193,6 +222,15 @@ type
     procedure EdgeTimerTimer(Sender: TObject);
     procedure actCopyPageExecute(Sender: TObject);
     procedure actSaveAsExecute(Sender: TObject);
+    procedure actSpeakExecute(Sender: TObject);
+    procedure SpeechTimerTimer(Sender: TObject);
+    procedure actConvertNoneExecute(Sender: TObject);
+    procedure actConvertSimplifiedExecute(Sender: TObject);
+    procedure actConvertTraditionalExecute(Sender: TObject);
+    procedure TrayIconClick(Sender: TObject);
+    procedure MenuTrayShowClick(Sender: TObject);
+    procedure actAboutExecute(Sender: TObject);
+    procedure PageContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
   private
     type
       { Whether a book's file was there when the recent page last learned of it. }
@@ -240,6 +278,29 @@ type
     FKeys: TShortcutMap;
     FCloseWaitMs: Integer;        // how long PersistState waits for the library's lock (CloseWaitMs)
     FCloseWaited: Boolean;        // PersistState has had its wait: FormDestroy after FormClose has none
+    FSpeechEngine: TSpeechEngine; // CreateSpeechEngine's (EnsureSpeechEngine); owned; nil until then
+    FSpeech: TSpeechReader;       // reads the open book aloud with it; owned; nil with no engine
+    FSpeechQueued: Boolean;       // the first show queued the engine (FormShow)
+    FSpeechMoving: Boolean;       // the page is moving to the chunk being read (SpeechProgress)
+    FSpeechRestart: Boolean;      // the user moved the page while it was read aloud: the next
+                                  // speech tick starts the reading there (SpeechTimerTimer)
+    FInSpeechTimer: Boolean;      // inside SpeechTimerTimer (an engine may pump messages)
+    // what the engine was last given (ApplySpeechSettings); FSpeechSet False: nothing yet
+    FSpeechSet: Boolean;
+    FSpeechVoice: string;
+    FSpeechRate, FSpeechVolume: Integer;
+    FHotKey: TGlobalHotKey;       // CreateGlobalHotKey's, for the boss key; owned
+    FBossKeyTried: Word;          // the key last given to FHotKey.Register; 0 none (ApplyBossKey)
+    FBossKeyClash: Word;          // the boss key a command's key has, said last (ApplyBossKey); 0 none
+    FExiting: Boolean;            // a real exit is under way: the close is no trip to the tray
+    FWindowHidden: Boolean;       // in the tray, or hidden by the boss key
+    FTrayShown: Boolean;          // what SetTrayIconShown was last told
+    FMenuBooks: array of string;  // the paths behind 最近阅读's rows (FillRecentMenu), by Tag
+    FMenuMarks: array of Integer; // the places behind 书签's bookmark rows (FillBookmarkMenu), by Tag
+    FRestSeconds: Integer;        // reading time counted towards the rest reminder (CountRestSecond)
+    FRestCounted: TDateTime;      // when its last second was counted; 0 never
+    FDialogs: Integer;            // modal windows of the page open now (BeginDialog)
+    FEdgeWaits: set of TEdgeOverlay;   // taken away by its key with the pointer at its edge
     procedure ViewPositionChanged(Sender: TObject);
     procedure ViewResized(Sender: TObject);
     procedure ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -254,7 +315,6 @@ type
     function BookmarksEmptyText: string;
     procedure SyncProgress(AAutoMove: Boolean = False);
     function ProgressValue: Integer;
-    procedure SyncScrollThumb;
     function IdleStatusText: string;
     procedure SetStatusText(const AText: string);
     procedure ShowIdleStatus;
@@ -299,7 +359,6 @@ type
     function Confirm(const AText: string): Boolean;
     procedure RestoreWindowPlacement;
     procedure StoreWindowPlacement;
-    function PersistState: string;
     procedure ApplyLook(const ASettings: TReaderSettings);
     function WriteSettings: string;
     function LoadWarning(ASettingsResult, ALibraryResult: TJsonLoadResult): string;
@@ -331,6 +390,37 @@ type
     function WasInFront: Boolean;
     function NearPress(const P: TPoint): Boolean;
     procedure UpdateScrollBar(AReading: Boolean);
+    function ReadingAloud: Boolean;
+    procedure StartSpeech;
+    procedure StopSpeech;
+    procedure UpdateSpeechButton;
+    procedure ApplySpeechSettings;
+    procedure SpeechProgress(Sender: TObject; APos: Integer);
+    procedure SpeechFinished(Sender: TObject);
+    procedure SpeechFailed(Sender: TObject);
+    procedure SettingsDialogSample(Sender: TObject);
+    procedure ApplyConversion(AMode: THanConversion);
+    procedure UpdateConversionActions;
+    procedure ChooseConversion(AMode: THanConversion);
+    function BookmarkWords(const AMark: TBookmark): UnicodeString;
+    procedure UpdateTrayIcon;
+    procedure UpdateTrayHint;
+    procedure ApplyBossKey;
+    procedure BossKeyFired(Sender: TObject);
+    procedure PutInTray;
+    procedure HideWindow;
+    procedure StopForExit;
+    function BookmarkRowText(const AMark: TBookmark): string;
+    procedure FillRecentMenu;
+    procedure FillBookmarkMenu;
+    procedure RecentMenuItemClick(Sender: TObject);
+    procedure BookmarkMenuItemClick(Sender: TObject);
+    procedure ShowReadingKeysInMenu(AItem: TMenuItem);
+    procedure CountRestSecond(ANow: TDateTime);
+    procedure CreateSpeechLater(Data: PtrInt);
+    procedure BeginDialog;
+    procedure EndDialog;
+    procedure EndLostDrag;
   protected
     { The settings dialog, loaded and connected; the caller shows and frees it. }
     function CreateSettingsDialog: TSettingsForm;
@@ -342,7 +432,7 @@ type
     function CreateCopyPageDialog: TCopyPageForm;
     { The open OpenBookFile asks the session for (APath absolute), at the time now. Virtual so
       that a test can make it raise, as an open out of memory does. }
-    function OpenInSession(const APath: string; out AError: string): Boolean; virtual;
+    function OpenInSession(const APath: string; out AError: TSessionError): Boolean; virtual;
     { The search RunSearch runs in the open document, under the hourglass (FindAll). Virtual
       so that a test can see the pointer while it runs. }
     function FindHits(const AQuery: UnicodeString; ARegex: Boolean; out AHits: TSearchHits;
@@ -351,6 +441,45 @@ type
       sets to the file chosen; False when the user cancels. The save dialog; virtual so that a
       test can see the file offered and answer without one. }
     function ChooseSaveFile(var AFileName: string): Boolean; virtual;
+    { Asks for the book actOpen opens (the open dialog); False when the user cancels. Virtual so
+      that a test can answer without a dialog. }
+    function ChooseOpenFile(out AFileName: string): Boolean; virtual;
+    { ADialog shown modal (the copy window, the TOC rules, the settings); its modal result.
+      Virtual so that a test can answer without showing it. }
+    function RunModal(ADialog: TCustomForm): Integer; virtual;
+    { A line of text asked for (jump, rename a bookmark) in TyInputQuery; False when cancelled.
+      Virtual so that a test can answer without a dialog. }
+    function AskText(const ATitle, APrompt: string; var AValue: string): Boolean; virtual;
+    { The engine the window reads aloud with, made once (EnsureSpeechEngine: after the window
+      first shows, or when speech or the settings dialog needs it before) and owned by the window:
+      the platform's (CreatePlatformSpeech). Virtual so that a test can give a fake one, which
+      never makes a sound. One that is not Available hides the speech command and the settings
+      dialog's speech page. }
+    function CreateSpeechEngine: TSpeechEngine; virtual;
+    { The global key the boss key is registered with, made once in FormCreate (AOnFire is the
+      window's) and owned by the window: a TGlobalHotKey. Virtual so that a test can give one
+      that registers nothing. }
+    function CreateGlobalHotKey(AOnFire: TNotifyEvent): TGlobalHotKey; virtual;
+    { The window on the screen (shown, out of the minimized state, in front) or off it (hidden,
+      task bar button and all). Virtual so that a test can see it done without a window. }
+    procedure SetWindowShown(AShown: Boolean); virtual;
+    { The tray icon in the notification area or out of it (TrayIcon.Visible). Virtual so that a
+      test can see it done without an icon. }
+    procedure SetTrayIconShown(AShown: Boolean); virtual;
+    { A modal window of this program is open (Screen.GetCurrentModalForm): the boss key and the
+      bars over the page in full screen (EdgeTick) wait for it to close. Virtual so that a test can
+      say one is. }
+    function ModalOpen: Boolean; virtual;
+    { Saves everything a later run needs; FormClose (a real exit) and FormDestroy each do it, so
+      either alone is enough. The library waits up to CloseWaitMs for another copy's save to end,
+      the first time only: after a save that wrote there is nothing left to write, and a lock that
+      outlasted that wait is tried once more, not waited for again. The book is closed. The
+      failure as status text, '' when everything was saved (or the library's save skipped).
+      Virtual so that a test can see what still runs when it starts. }
+    function PersistState: string; virtual;
+    { Shows the About dialog, AboutDialog, which actAbout has filled. Virtual so that a test can
+      see what it says without showing it. }
+    procedure ExecuteAboutDialog; virtual;
   public
     { The warning strip above the page; it stays until the user closes it. Text said while
       it shows is added to it, once. '' says nothing. }
@@ -362,9 +491,11 @@ type
       tab is chosen, in the sidebar the left edge brings: it does not come over the page, and
       the sidebar's setting, which is the window's out of full screen, stays as it is. }
     procedure ShowSideTab(AIndex: Integer);
-    { One second of reading, counted when a book is open, AActive (the application has the
-      focus), the window is not minimized, and the view is turning its pages by itself or the
-      user's last reading in it was at most five minutes before ANow. }
+    { One second of reading, counted when a book is open and either it is read aloud (wherever
+      the window is: in the background, minimized, in the tray -- listening is reading) or
+      AActive (the application has the focus), the window is not minimized, and the view is
+      turning its pages by itself or the user's last reading in it was at most five minutes
+      before ANow. }
     procedure AccrueReading(AActive: Boolean; ANow: TDateTime);
     { Bookmark the view's place. False when no book is open or one is already there (said in
       the status line). The row index is the one in BookmarkList. }
@@ -435,8 +566,10 @@ type
       coordinates: a bar comes over the page when the pointer reaches its edge (the left one only
       with a book open) and goes once the pointer has been off it, and 8 px round it, for more
       than 500 ms; one a command brought (the sidebar by its key) stays until the pointer has
-      been on it, and goes as the others from then on. The pointer resting on the page 3 s is
-      hidden. Nothing when not in full screen. Public for the tests. }
+      been on it, and goes as the others from then on; one its key took away with the pointer at
+      its edge comes again only once the pointer has left the edge. The pointer resting on the
+      page 3 s is hidden. Nothing when not in full screen, nor while a modal window is open
+      (ModalOpen). Public for the tests. }
     procedure EdgeTick(const ACursor: TPoint; ANow: TDateTime);
     { A press and a release of a mouse button at P on the page (the view's client px) at ANow.
       With ClickToTurn on, a left click turns a page: back when pressed on the left third of the
@@ -454,7 +587,7 @@ type
     property OnInFront: TQueryEvent read FOnInFront write FOnInFront;
     { Writes the open book's normalized text to AFileName: UTF-8 without a byte order mark, its
       lines broken by LineEnding, through a temporary file put in the target's place
-      (SaveTextAtomic; the folder must exist). Over the book's own file it stays that book: read
+      (SaveTextAtomic; the folder must exist); a read-only file is left as it is, with a notice. Over the book's own file it stays that book: read
       as UTF-8 from then on, the next open finds it by its path, with the same text, the place
       and the bookmarks where they were. Said in the status line; False, the reason as a notice,
       when the save fails; False without a book. actSaveAs runs it with the file asked for. }
@@ -470,10 +603,47 @@ type
       saves' LibrarySaveWaitMs, since a save skipped then is the last. Waited for once: the
       other of the two saves makes one try. Tests shorten it. }
     property CloseWaitMs: Integer read FCloseWaitMs write FCloseWaitMs;
+    { Reads the open book aloud (actSpeak): from the first character of the page, the page
+      following the chunk being read; auto turning and reading aloud stop each other. Stopped
+      before the document goes (another book, closing it, another encoding or conversion) and
+      when the window closes; reading on while minimized. nil until the engine is made
+      (EnsureSpeechEngine). }
+    property Speech: TSpeechReader read FSpeech;
+    { The boss key's press (the global key's OnFire): with the window on the screen, auto
+      turning and the reading aloud stop and the window is hidden; hidden, it comes back as it
+      was, without them. Nothing while a modal window is open (ModalOpen) or the program is
+      exiting. Public for the tests. }
+    procedure BossKeyPressed;
+    { The window back from the tray or the boss key, in front; what a click on the tray icon and
+      the tray menu's 显示窗口 do. A window that was not hidden comes to the front. }
+    procedure RestoreWindow;
+    { The system is shutting down: a real exit, whatever CloseToTray says, that waits at most
+      SessionEndWaitMs (2 s) for another copy's lock on the library. Application's end of
+      session handler (LCL's OnEndSession: WM_ENDSESSION on Windows; the Cocoa and Qt widgetsets
+      say it too, GTK does not); public for the tests. }
+    procedure SessionEnding(Sender: TObject);
+    { Hidden in the tray (the close button with CloseToTray) or by the boss key. }
+    property WindowHidden: Boolean read FWindowHidden;
+    { The tray icon is in the notification area: with ShowTrayIcon, with the boss key on (where
+      the platform has global keys), and while the window is hidden; never once exiting. }
+    property TrayIconShown: Boolean read FTrayShown;
+    property GlobalHotKey: TGlobalHotKey read FHotKey;
+    { The speech engine (CreateSpeechEngine) and its reader made now if they are not yet: what
+      the first show queues (the platform's engine takes a while to make), and what the speech
+      command and the settings dialog do when they need it before. An engine that is not
+      Available hides the speech command (the button, the menus). Nothing once exiting. }
+    procedure EnsureSpeechEngine;
+    { The reading time counted towards the rest reminder since it last spoke: a second counted as
+      reading (AccrueReading) adds one while RestReminder is on; RestHours hours of them show
+      rsRestReminder once and start it again, and so do ten minutes with no second counted, or
+      the reminder turned off. }
+    property RestSeconds: Integer read FRestSeconds;
   end;
 
 { How long a book has been read, for the status bar. }
 function ReadTimeText(ASeconds: Integer): string;
+{ The license's whole text, from the file AFileName; 'Apache-2.0' when it cannot be read. }
+function LicenseText(const AFileName: string): string;
 
 var
   MainForm: TMainForm;
@@ -487,9 +657,25 @@ uses
   Clipbrd,
   tyControls.Controller,
   tyreader.paths, tyreader.encoding, tyreader.formats, tyreader.toc, tyreader.textdoc,
-  tyreader.strings;
+  tyreader.platform.speech, tyreader.version, tyreader.strings;
 
 {$R *.lfm}
+
+{ The words for a session's failure on the file at APath: its kind, and the file's name. }
+function SessionErrorText(AError: TSessionError; const APath: string): string;
+var
+  Name: string;
+begin
+  Name := ExtractFileName(ExcludeTrailingPathDelimiter(APath));
+  case AError of
+    seMissing: Result := Format(rsFileMissing, [Name]);
+    seUnreadable: Result := Format(rsFileUnreadable, [Name]);
+    seBadFormat: Result := Format(rsFileBadFormat, [Name]);
+    seNoBook: Result := rsNoBookOpen;
+  else
+    Result := '';
+  end;
+end;
 
 const
   ProgressScale = 10000;
@@ -505,6 +691,13 @@ const
   ClickMs = 400;           // a press on the page held longer is a hold, not a click
   SearchTab = 2;           // the sidebar's search results: shown for a search, never kept
   DefaultCloseWaitMs = 10000;   // closing waits this long for another copy's save (CloseWaitMs)
+  SessionEndWaitMs = 2000;   // at the end of the session: Windows gives a program about 5 s
+  MaxMenuBooks = 10;       // 最近阅读's rows
+  MaxMenuBookmarks = 20;   // 书签's bookmark rows
+  RestIdleSeconds = 600;   // this long with no reading time counted starts the rest count again
+  LicenseName = 'Apache-2.0';
+  LicenseResource = 'LICENSE';   // the LICENSE file, put in the program by TyReader.lpi
+  RCDataResource = PChar(PtrUInt(10));   // RT_RCDATA, a resource type of raw bytes
 
 function PercentText(AProgress: Double): string;
 var
@@ -513,6 +706,58 @@ begin
   Fmt := DefaultFormatSettings;
   Fmt.DecimalSeparator := '.';
   Result := FormatFloat('0.00', AProgress * 100, Fmt) + '%';
+end;
+
+function LicenseText(const AFileName: string): string;
+var
+  S: TFileStream;
+begin
+  Result := '';
+  try
+    S := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
+    try
+      SetLength(Result, S.Size);
+      if S.Size > 0 then
+        S.ReadBuffer(Result[1], S.Size);
+    finally
+      S.Free;
+    end;
+  except
+    on Exception do
+      Result := '';
+  end;
+  if Trim(Result) = '' then
+    Result := LicenseName;
+end;
+
+{ The LICENSE file the build put in the program's resources; '' when it is not there (a test
+  runner, a build without it). }
+function ResourceLicenseText: string;
+var
+  S: TResourceStream;
+begin
+  Result := '';
+  if System.FindResource(HInstance, LicenseResource, RCDataResource) = 0 then
+    Exit;
+  try
+    S := TResourceStream.Create(HInstance, LicenseResource, RCDataResource);
+    try
+      SetLength(Result, S.Size);
+      if S.Size > 0 then
+        S.ReadBuffer(Result[1], S.Size);
+    finally
+      S.Free;
+    end;
+  except
+    on Exception do
+      Result := '';
+  end;
+end;
+
+{ A caption shown as it is: an '&' in it is no access key. }
+function MenuCaption(const AText: string): string;
+begin
+  Result := StringReplace(AText, '&', '&&', [rfReplaceAll]);
 end;
 
 function ReadTimeText(ASeconds: Integer): string;
@@ -525,19 +770,16 @@ begin
     Result := Format(rsReadHours, [ASeconds div 3600, ASeconds mod 3600 div 60]);
 end;
 
-{ The words of a bookmark's row: its name, or the excerpt; blanks collapsed and cut short,
-  so the percentage after it stays in the narrow sidebar. }
-function BookmarkLabel(const AMark: TBookmark): string;
+{ The words of a bookmark's row (TMainForm.BookmarkWords) with blanks collapsed and cut short,
+  so the percentage after them stays in the narrow sidebar. }
+function BookmarkLabel(const ASrc: UnicodeString): string;
 const
   MaxChars = 12;
 var
   Src, Dst: UnicodeString;
   I: Integer;
 begin
-  if AMark.Name <> '' then
-    Src := UTF8Decode(AMark.Name)
-  else
-    Src := UTF8Decode(AMark.Excerpt);
+  Src := ASrc;
   Dst := '';
   for I := 1 to Length(Src) do
     if (Src[I] <= ' ') or (Src[I] = #$3000) then
@@ -576,7 +818,9 @@ begin
   FView.SetBounds(0, 0, ReadHost.ClientWidth, ReadHost.ClientHeight);
   FView.Align := alClient;
   FView.Parent := ReadHost;
-  FView.PopupMenu := ViewMenu;
+  // the page menu is no control's PopupMenu: LCL asks a control's menu for shortcuts, and the
+  // reading commands' keys shown in it must act on the page only (ViewKeyDown)
+  FView.OnContextPopup := @PageContextPopup;
   FView.OnPositionChanged := @ViewPositionChanged;
   FView.OnResize := @ViewResized;
   FView.OnKeyDown := @ViewKeyDown;
@@ -586,7 +830,16 @@ begin
   FView.OnMouseUp := @ViewMouseUp;
   FView.OnAutoTurnStopped := @ViewAutoTurnStopped;
 
-  OpenDlg.Filter := BookFileFilter;
+  // the speech engine comes after the window first shows (FormShow): the command shows till then
+  // before ApplyLook, which registers the boss key
+  FHotKey := CreateGlobalHotKey(@BossKeyFired);
+  if not Application.Icon.Empty then
+    TrayIcon.Icon.Assign(Application.Icon);
+  UpdateTrayHint;
+  // shutting down is a real exit, also for a window in the tray
+  Application.AddOnEndSessionHandler(@SessionEnding);
+
+  OpenDlg.Filter := rsBookFilter;
   OpenDlg.Title := rsOpenDialogTitle;
   SaveDlg.Filter := rsSaveAsFilter;
   SaveDlg.Title := rsSaveAsTitle;
@@ -622,11 +875,25 @@ end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
+  Application.RemoveAsyncCalls(Self);   // the engine the first show queued, not made yet
+  Application.RemoveOnEndSessionHandler(@SessionEnding);
+  FreeAndNil(FHotKey);   // lets go of the boss key
   // nothing may reach the session once it is gone
   SaveTimer.Enabled := False;
   ClockTimer.Enabled := False;
   StatusTimer.Enabled := False;
   EdgeTimer.Enabled := False;
+  SpeechTimer.Enabled := False;
+  if FSpeech <> nil then
+  begin
+    FSpeech.OnProgress := nil;
+    FSpeech.OnFinished := nil;
+    FSpeech.OnFailed := nil;
+    // FormClose stopped it while the engine could still be reached (COM is gone by now on
+    // Windows, which the engine allows for); a window freed without closing stops it here
+    if FSpeech.Active then
+      FSpeech.Stop;
+  end;
   if FView <> nil then
   begin
     FView.StopAutoTurn;   // the view's own timer
@@ -646,11 +913,41 @@ begin
   end;
   FreeAndNil(FSession);
   FreeAndNil(FLibrary);
+  FreeAndNil(FSpeech);
+  FreeAndNil(FSpeechEngine);
 end;
 
+{ With CloseToTray the close button (or Alt+F4) puts the window in the tray, its book open.
+  Otherwise -- and for 退出, the tray's 退出 and the system shutting down, which say FExiting --
+  it is a real exit: everything that runs stops and the window goes before the save, which may
+  wait for another copy (PersistState). The reading aloud stops here, not later: the platform's
+  engine may be out of reach by FormDestroy. }
 procedure TMainForm.FormClose(Sender: TObject; var CloseAction: TCloseAction);
 begin
+  if not FExiting and FSettings.CloseToTray then
+  begin
+    CloseAction := caNone;
+    PutInTray;
+    Exit;
+  end;
+  FExiting := True;
+  StopForExit;
   ShowNotice(PersistState);
+end;
+
+{ The speech engine is made after the window first shows, from the message loop: the platform's
+  takes a while to make, which the start need not wait for. }
+procedure TMainForm.FormShow(Sender: TObject);
+begin
+  if FSpeechQueued then
+    Exit;
+  FSpeechQueued := True;
+  Application.QueueAsyncCall(@CreateSpeechLater, 0);
+end;
+
+procedure TMainForm.CreateSpeechLater(Data: PtrInt);
+begin
+  EnsureSpeechEngine;
 end;
 
 { Another copy may have moved a book on while this window was in the background. Its files are
@@ -696,18 +993,21 @@ end;
 function TMainForm.OpenBookFile(const APath: string): Boolean;
 var
   Error, Path: string;
+  Kind: TSessionError;
   Place: Integer;
   Shown: TTextDoc;
 begin
   // the library keeps the path; a relative one would not be found from elsewhere
   Path := ExpandFileName(APath);
+  StopSpeech;   // the reader lets go of the document, as the view does
   // the session frees the current document once the new one has loaded: the view lets go
   // of it first
   Shown := FSession.Doc;
   Place := FView.Position;
   FView.SetDoc(nil, 0);
   try
-    Result := OpenInSession(Path, Error);
+    Result := OpenInSession(Path, Kind);
+    Error := SessionErrorText(Kind, Path);
   except
     // out of memory on a very large file: a failure like the ones the session reports, so the
     // page is never left blank
@@ -731,6 +1031,7 @@ begin
     FillBookmarkList;
     ShowReadingPage(True);
     Caption := Format(rsTitleWithBook, [FSession.Book.Title]);
+    UpdateTrayHint;
     FLastActivity := Now;
     ShowIdleStatus;
     UpdateReadTime;
@@ -751,11 +1052,12 @@ begin
     ClearSearch;
     ShowReadingPage(False);
     Caption := rsAppTitle;
+    UpdateTrayHint;
     ShowStatus(Error);
   end;
 end;
 
-function TMainForm.OpenInSession(const APath: string; out AError: string): Boolean;
+function TMainForm.OpenInSession(const APath: string; out AError: TSessionError): Boolean;
 begin
   Result := FSession.Open(APath, Now, AError);
 end;
@@ -764,6 +1066,7 @@ procedure TMainForm.CloseBook;
 var
   Failure: string;
 begin
+  StopSpeech;
   FView.SetDoc(nil, 0);
   Failure := '';
   try
@@ -777,6 +1080,7 @@ begin
   FillTocList;
   FillBookmarkList;
   Caption := rsAppTitle;
+  UpdateTrayHint;
   ShowReadingPage(False);
   ShowNotice(Failure);
   ShowIdleStatus;
@@ -810,6 +1114,12 @@ begin
     SelectSideList(FSettings.SidebarTab);
   end;
   UpdateSidebar;   // its width too
+  ApplySpeechSettings;
+  ApplyConversion(HanConversionFromKey(FSettings.HanConversion));
+  ApplyBossKey;
+  UpdateTrayIcon;
+  if not FSettings.RestReminder then
+    FRestSeconds := 0;
   SyncProgress;
 end;
 
@@ -828,13 +1138,21 @@ begin
   end;
 end;
 
-{ A move the user made is reading; one auto turning made is not (AccrueReading counts auto
-  turning by itself). }
+{ A move the user made is reading; one auto turning or the reading aloud made is not
+  (AccrueReading counts them by themselves). The reading aloud follows the user's move, from
+  the next speech tick: never from inside the move, which may be the reader's own callback. }
 procedure TMainForm.ViewPositionChanged(Sender: TObject);
+var
+  Auto: Boolean;
 begin
-  SyncProgress(FView.LastMoveWasAuto);
-  if FView.HasDoc and not FView.LastMoveWasAuto then
+  Auto := FView.LastMoveWasAuto or FSpeechMoving;
+  SyncProgress(Auto);
+  if FView.HasDoc and not Auto then
+  begin
     FLastActivity := Now;
+    if ReadingAloud then
+      FSpeechRestart := True;
+  end;
   UpdateChapter;
 end;
 
@@ -885,13 +1203,10 @@ begin
 end;
 
 { Brings the session and the progress controls to where the view is. Setting the two
-  controls does not move the view back. AAutoMove: for a move auto turning made, which leaves the
-  thumb of a scroll bar that fades while idle where it is, unless the pointer is on the bar:
-  TTyScrollBar takes every change of its Position for use, comes back if it had faded out and
-  starts its idle time again if not, and a page turning by itself must neither bring it nor keep
-  it (a thumb moving more often than the idle time would). The thumb catches up when the user
-  moves, when auto turning starts or stops, and when the pointer comes onto the bar
-  (SyncScrollThumb). }
+  controls does not move the view back. AAutoMove: for a move auto turning or the reading aloud
+  made, which is nobody's use of the scroll bar: its thumb follows without bringing back a bar
+  that faded out or starting a shown one's idle time again (SetPositionSnapped, AWake False). A
+  move the user made sets Position, which does both. }
 procedure TMainForm.SyncProgress(AAutoMove: Boolean);
 var
   Value: Integer;
@@ -909,7 +1224,9 @@ begin
   FUpdatingProgress := True;
   try
     ProgressTrack.Position := Value;
-    if not AAutoMove or (ReadScroll.EffectiveAutoHideMs < 0) or ReadScroll.MouseInClient then
+    if AAutoMove then
+      ReadScroll.SetPositionSnapped(Value, False)
+    else
       ReadScroll.Position := Value;
   finally
     FUpdatingProgress := False;
@@ -925,20 +1242,6 @@ begin
     Result := 0;
 end;
 
-{ The scroll bar's thumb at the view's place, where an auto turning move may have left it
-  behind (SyncProgress). }
-procedure TMainForm.SyncScrollThumb;
-begin
-  if FView = nil then
-    Exit;
-  FUpdatingProgress := True;
-  try
-    ReadScroll.Position := ProgressValue;
-  finally
-    FUpdatingProgress := False;
-  end;
-end;
-
 procedure TMainForm.ProgressTrackChange(Sender: TObject);
 begin
   if FUpdatingProgress or (FView = nil) or not FView.HasDoc then
@@ -946,10 +1249,29 @@ begin
   FView.GotoProgress(ProgressTrack.Position / ProgressScale);
 end;
 
+{ Minor 8: auto turning waits while the track is pressed or dragged: SyncProgress would move the
+  thumb under the pointer. }
+procedure TMainForm.ProgressTrackMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if Button = mbLeft then
+    FView.PauseAutoTurn(apDrag);
+end;
+
 procedure TMainForm.ProgressTrackMouseUp(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 begin
+  if Button = mbLeft then
+    FView.ResumeAutoTurn(apDrag);
   FocusView;   // the keys page the book, not the track
+end;
+
+{ A drag whose release went to another window (the track lost the mouse) ends here, at the next
+  tick of the clock: nothing holds the track or the thumb any more. }
+procedure TMainForm.EndLostDrag;
+begin
+  if (GetCaptureControl <> ProgressTrack) and not ReadScroll.Dragging then
+    FView.ResumeAutoTurn(apDrag);
 end;
 
 procedure TMainForm.ReadScrollChange(Sender: TObject);
@@ -964,7 +1286,15 @@ end;
 procedure TMainForm.ReadScrollScroll(Sender: TObject; ScrollCode: TScrollCode;
   var ScrollPos: Integer);
 begin
-  if (FView = nil) or not FView.HasDoc then
+  if FView = nil then
+    Exit;
+  // Minor 8: auto turning waits while the thumb is dragged; the bar ends every press with
+  // scEndScroll, a drag that lost the mouse too
+  if ScrollCode = scTrack then
+    FView.PauseAutoTurn(apDrag)
+  else if ScrollCode = scEndScroll then
+    FView.ResumeAutoTurn(apDrag);
+  if not FView.HasDoc then
     Exit;
   case ScrollCode of
     scLineUp: FView.PrevLine;
@@ -975,13 +1305,6 @@ begin
     Exit;
   end;
   ScrollPos := ReadScroll.Position;
-end;
-
-{ A bar coming back under the pointer shows the place the page is at, not one auto turning left
-  behind. }
-procedure TMainForm.ReadScrollMouseEnter(Sender: TObject);
-begin
-  SyncScrollThumb;
 end;
 
 procedure TMainForm.ShowNotice(const AText: string);
@@ -1100,10 +1423,12 @@ begin
   actFindPrev.Enabled := AReading;
   actAutoTurn.Enabled := AReading;
   actSaveAs.Enabled := AReading;
+  actSpeak.Enabled := AReading;
   for C := Low(TCommand) to High(TCommand) do
     if C in ReadingCommands then
       ActionOf(C).Enabled := AReading;
   UpdateAutoTurnButton;   // a new document stopped auto turning
+  UpdateSpeechButton;     // and the reading aloud
   if not AReading then
     FindBar.Visible := False;
   UpdateSidebar;
@@ -1191,11 +1516,16 @@ begin
   if FFullScreen then
   begin
     if SidePanel.Visible then
-      HideOverlay(eoLeft)
+    begin
+      HideOverlay(eoLeft);
+      // the pointer may be at the left edge, which would bring it straight back
+      Include(FEdgeWaits, eoLeft);
+    end
     else if OverlayAllowed(eoLeft) then
     begin
       ShowOverlay(eoLeft);
       Include(FOverlayHeld, eoLeft);
+      Exclude(FEdgeWaits, eoLeft);
     end;
     Exit;
   end;
@@ -1338,7 +1668,6 @@ end;
 procedure TMainForm.FillBookmarkList;
 var
   I: Integer;
-  Shown: string;
 begin
   FMarks := nil;
   if FSession.IsOpen then
@@ -1349,15 +1678,7 @@ begin
     if FSession.IsOpen then
     begin
       for I := 0 to High(FMarks) do
-      begin
-        Shown := BookmarkLabel(FMarks[I]);
-        if FMarks[I].TextLength > 0 then
-          Shown := Format(rsBookmarkRow, [Shown,
-            PercentText(FMarks[I].Position / FMarks[I].TextLength)])
-        else
-          Shown := Format(rsBookmarkRow, [Shown, PercentText(0)]);
-        BookmarkList.Items.Add(Shown);
-      end;
+        BookmarkList.Items.Add(BookmarkRowText(FMarks[I]));
       if Length(FMarks) = 0 then
         BookmarkList.Items.Add(BookmarksEmptyText);
     end;
@@ -1365,6 +1686,16 @@ begin
     BookmarkList.Items.EndUpdate;
   end;
   BookmarkList.ItemIndex := -1;
+end;
+
+{ A bookmark's row, in the sidebar and in the page menu: its words and how far into the book. }
+function TMainForm.BookmarkRowText(const AMark: TBookmark): string;
+begin
+  if AMark.TextLength > 0 then
+    Result := Format(rsBookmarkRow, [BookmarkLabel(BookmarkWords(AMark)),
+      PercentText(AMark.Position / AMark.TextLength)])
+  else
+    Result := Format(rsBookmarkRow, [BookmarkLabel(BookmarkWords(AMark)), PercentText(0)]);
 end;
 
 procedure TMainForm.SelectBookmark(AIndex: Integer);
@@ -1478,11 +1809,18 @@ end;
 procedure TMainForm.RenameBookmarkQuery(AIndex: Integer);
 var
   Value: string;
+  Asked: Boolean;
 begin
   if (AIndex < 0) or (AIndex > High(FMarks)) then
     Exit;
   Value := FMarks[AIndex].Name;
-  if TyInputQuery(rsRenameBookmarkTitle, rsRenameBookmarkPrompt, Value) then
+  BeginDialog;
+  try
+    Asked := AskText(rsRenameBookmarkTitle, rsRenameBookmarkPrompt, Value);
+  finally
+    EndDialog;
+  end;
+  if Asked then
     RenameBookmarkAt(AIndex, Trim(Value));
 end;
 
@@ -1494,9 +1832,16 @@ end;
 procedure TMainForm.actJumpExecute(Sender: TObject);
 var
   Value: string;
+  Asked: Boolean;
 begin
   Value := '';
-  if TyInputQuery(rsJumpTitle, rsJumpPrompt, Value) and JumpTo(Value) then
+  BeginDialog;
+  try
+    Asked := AskText(rsJumpTitle, rsJumpPrompt, Value);
+  finally
+    EndDialog;
+  end;
+  if Asked and JumpTo(Value) then
     FocusView;
 end;
 
@@ -1793,12 +2138,34 @@ end;
 
 procedure TMainForm.AccrueReading(AActive: Boolean; ANow: TDateTime);
 begin
+  if (FRestSeconds > 0)
+    and (Round((ANow - FRestCounted) * MSecsPerDay) >= RestIdleSeconds * 1000) then
+    FRestSeconds := 0;
   if not FSession.IsOpen then
     Exit;
-  if AActive and (WindowState <> wsMinimized) and (FView.AutoTurning or ((FLastActivity > 0)
-    and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000))) then
+  // listening is reading, in the background, minimized and in the tray too
+  if ReadingAloud or (AActive and (WindowState <> wsMinimized) and (FView.AutoTurning
+    or ((FLastActivity > 0)
+    and (Round((ANow - FLastActivity) * MSecsPerDay) <= ReadingIdleSeconds * 1000)))) then
+  begin
     FSession.AddReadingTime(1);
+    CountRestSecond(ANow);
+  end;
   UpdateReadTime;   // another copy's time comes in with a save, too
+end;
+
+{ A second of reading time towards the rest reminder, while it is on; at RestHours hours the
+  notice, and the count starts again. }
+procedure TMainForm.CountRestSecond(ANow: TDateTime);
+begin
+  if not FSettings.RestReminder then
+    Exit;
+  Inc(FRestSeconds);
+  FRestCounted := ANow;
+  if FRestSeconds < FSettings.RestHours * 3600 then
+    Exit;
+  FRestSeconds := 0;
+  ShowNotice(Format(rsRestReminder, [FSettings.RestHours]));
 end;
 
 procedure TMainForm.UpdateReadTime;
@@ -1896,7 +2263,8 @@ var
   I: Integer;
   Current: TBookEncoding;
 begin
-  EncodingMenu.Enabled := FSession.IsOpen;
+  // a format that fixes its encoding (UMD, EPUB) leaves the whole menu off
+  EncodingMenu.Enabled := FSession.CanChangeEncoding;
   if not FSession.IsOpen then
     Exit;
   Current := NameToEncoding(FSession.Book.Encoding);
@@ -1978,11 +2346,16 @@ end;
 
 function TMainForm.Confirm(const AText: string): Boolean;
 begin
-  if Assigned(FOnConfirm) then
-    Result := FOnConfirm(AText)
-  else
-    // "No" is the default: Del followed by Enter must not remove the book
-    Result := TyMessageDlg(AText, mtConfirmation, [mbYes, mbNo], 0, mbNo) = mrYes;
+  BeginDialog;
+  try
+    if Assigned(FOnConfirm) then
+      Result := FOnConfirm(AText)
+    else
+      // "No" is the default: Del followed by Enter must not remove the book
+      Result := TyMessageDlg(AText, mtConfirmation, [mbYes, mbNo], 0, mbNo) = mrYes;
+  finally
+    EndDialog;
+  end;
 end;
 
 procedure TMainForm.RecentListDblClick(Sender: TObject);
@@ -2025,15 +2398,110 @@ end;
 procedure TMainForm.ViewMenuPopup(Sender: TObject);
 begin
   RefreshEncodingMenu;
+  FillRecentMenu;
+  FillBookmarkMenu;
+end;
+
+{ The page and the recent page pop the page menu up themselves (it is no control's PopupMenu),
+  where the pointer is, or at the control's corner for the keyboard's menu key, as LCL does. }
+procedure TMainForm.PageContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+var
+  P: TPoint;
+begin
+  Handled := True;
+  P := MousePos;
+  if P.X = -1 then
+    P := Point(0, 0);
+  P := (Sender as TControl).ClientToScreen(P);
+  ViewMenu.PopupComponent := TComponent(Sender);
+  ViewMenu.PopUp(P.X, P.Y);
+end;
+
+{ 最近阅读: the library's MaxMenuBooks latest books, latest first; the placeholder (none) alone
+  when it has none. The rows of the last pop-up go first. }
+procedure TMainForm.FillRecentMenu;
+var
+  Books: TBookRecords;
+  Item: TMenuItem;
+  I: Integer;
+begin
+  for I := MenuRecentBooks.Count - 1 downto 0 do
+    if MenuRecentBooks.Items[I] <> MenuRecentNone then
+      MenuRecentBooks.Items[I].Free;
+  Books := FLibrary.Recent(MaxMenuBooks);
+  SetLength(FMenuBooks, Length(Books));
+  for I := 0 to High(Books) do
+  begin
+    FMenuBooks[I] := Books[I].Path;
+    Item := TMenuItem.Create(ViewMenu);
+    Item.Caption := MenuCaption(Books[I].Title);
+    Item.Tag := I;
+    Item.OnClick := @RecentMenuItemClick;
+    MenuRecentBooks.Insert(I, Item);
+  end;
+  MenuRecentNone.Visible := Length(Books) = 0;
+end;
+
+{ 书签: add and the line, then the open book's first MaxMenuBookmarks bookmarks in position order,
+  as the sidebar shows them; nothing to choose without a book. }
+procedure TMainForm.FillBookmarkMenu;
+var
+  Marks: TBookmarks;
+  Item: TMenuItem;
+  I, N: Integer;
+begin
+  while MenuBookmarks.Count > MenuBookmarkLine.MenuIndex + 1 do
+    MenuBookmarks.Items[MenuBookmarks.Count - 1].Free;
+  MenuBookmarks.Enabled := FSession.IsOpen;
+  Marks := nil;
+  if FSession.IsOpen then
+    Marks := FSession.Bookmarks;
+  N := Min(Length(Marks), MaxMenuBookmarks);
+  SetLength(FMenuMarks, N);
+  for I := 0 to N - 1 do
+  begin
+    FMenuMarks[I] := Marks[I].Position;
+    Item := TMenuItem.Create(ViewMenu);
+    Item.Caption := MenuCaption(BookmarkRowText(Marks[I]));
+    Item.Tag := I;
+    Item.OnClick := @BookmarkMenuItemClick;
+    MenuBookmarks.Add(Item);
+  end;
+end;
+
+{ The open book's row leaves it as it is; another opens its book. }
+procedure TMainForm.RecentMenuItemClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  I := (Sender as TMenuItem).Tag;
+  if (I < 0) or (I > High(FMenuBooks)) then
+    Exit;
+  if FSession.IsOpen and SameFileName(FMenuBooks[I], FSession.Book.Path) then
+    FocusView
+  else
+    OpenBookFile(FMenuBooks[I]);
+end;
+
+procedure TMainForm.BookmarkMenuItemClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  I := (Sender as TMenuItem).Tag;
+  if not FView.HasDoc or (I < 0) or (I > High(FMenuMarks)) then
+    Exit;
+  FView.GotoPos(FMenuMarks[I]);
+  FocusView;
 end;
 
 procedure TMainForm.EncodingClick(Sender: TObject);
 var
-  Error: string;
+  Error: TSessionError;
   Place: Integer;
 begin
-  if not FSession.IsOpen then
+  if not FSession.CanChangeEncoding then
     Exit;
+  StopSpeech;   // the reader lets go of the document, as the view does
   // the session frees the current document on success: the view lets go of it first
   Place := FView.Position;
   FView.SetDoc(nil, 0);
@@ -2048,16 +2516,44 @@ begin
   begin
     FView.SetDoc(FSession.Doc, Place);
     ShowCurrentHit;
-    ShowStatus(Error);
+    ShowStatus(SessionErrorText(Error, FSession.Book.Path));
   end;
   RefreshEncodingMenu;
   UpdateAutoTurnButton;   // a new document stopped auto turning
 end;
 
 procedure TMainForm.actOpenExecute(Sender: TObject);
+var
+  Chosen: string;
+  Asked: Boolean;
 begin
-  if OpenDlg.Execute then
-    OpenBookFile(OpenDlg.FileName);
+  BeginDialog;
+  try
+    Asked := ChooseOpenFile(Chosen);
+  finally
+    EndDialog;
+  end;
+  if Asked then
+    OpenBookFile(Chosen);
+end;
+
+function TMainForm.ChooseOpenFile(out AFileName: string): Boolean;
+begin
+  Result := OpenDlg.Execute;
+  if Result then
+    AFileName := OpenDlg.FileName
+  else
+    AFileName := '';
+end;
+
+function TMainForm.RunModal(ADialog: TCustomForm): Integer;
+begin
+  Result := ADialog.ShowModal;
+end;
+
+function TMainForm.AskText(const ATitle, APrompt: string; var AValue: string): Boolean;
+begin
+  Result := TyInputQuery(ATitle, APrompt, AValue);
 end;
 
 procedure TMainForm.actCloseBookExecute(Sender: TObject);
@@ -2083,7 +2579,7 @@ var
 begin
   Dialog := CreateSettingsDialog;
   try
-    Dialog.ShowModal;
+    RunModal(Dialog);
   finally
     Dialog.Free;
   end;
@@ -2092,12 +2588,19 @@ end;
 procedure TMainForm.actTocRulesExecute(Sender: TObject);
 var
   Dialog: TTocRulesForm;
+  Answer: Integer;
 begin
   if not FSession.IsOpen then
     Exit;
   Dialog := CreateTocRulesDialog;
   try
-    if Dialog.ShowModal = mrOk then
+    BeginDialog;
+    try
+      Answer := RunModal(Dialog);
+    finally
+      EndDialog;
+    end;
+    if Answer = mrOk then
       ApplyTocPattern(Dialog.Pattern);
   finally
     Dialog.Free;
@@ -2107,7 +2610,7 @@ end;
 function TMainForm.CreateTocRulesDialog: TTocRulesForm;
 begin
   Result := TTocRulesForm.Create(Self);
-  Result.LoadFrom(FSession.Doc, UTF8Decode(FSession.Book.TocPattern));
+  Result.LoadFrom(FSession.Doc, UTF8Decode(FSession.Book.TocPattern), FSession.Conversion);
 end;
 
 function TMainForm.ApplyTocPattern(const APattern: UnicodeString): Boolean;
@@ -2131,10 +2634,18 @@ end;
 function TMainForm.CreateSettingsDialog: TSettingsForm;
 begin
   Result := TSettingsForm.Create(Self);
+  EnsureSpeechEngine;   // its voices and the speech page; none once exiting
+  // the voices first: LoadFrom chooses the stored one among them
+  if (FSpeechEngine <> nil) and FSpeechEngine.Available then
+    Result.LoadVoices(True, FSpeechEngine.Voices)
+  else
+    Result.LoadVoices(False, []);
   Result.LoadFrom(FSettings);
+  Result.LoadBossKeySupport(FHotKey.Supported);
   Result.OnSettingsChanged := @SettingsDialogChanged;
   Result.OnSaveSettings := @SettingsDialogSave;
   Result.OnConfirm := @Confirm;   // the shortcuts page asks as the main form does
+  Result.OnSpeakSample := @SettingsDialogSample;
 end;
 
 { Every change in the dialog is applied as it is made; the file is written when the dialog
@@ -2149,8 +2660,17 @@ begin
   StoreSettings;
 end;
 
+{ A real exit, also with CloseToTray (FormClose). With a dialog open -- the tray menu can be
+  reached then -- the window and its dialog come to the front instead: the dialog is closed
+  first. }
 procedure TMainForm.actExitExecute(Sender: TObject);
 begin
+  if ModalOpen then
+  begin
+    RestoreWindow;
+    Exit;
+  end;
+  FExiting := True;
   Close;
 end;
 
@@ -2180,6 +2700,7 @@ end;
 procedure TMainForm.ClockTimerTimer(Sender: TObject);
 begin
   UpdateClock;
+  EndLostDrag;
   AccrueReading(Application.Active, Now);
 end;
 
@@ -2241,11 +2762,6 @@ begin
     end;
 end;
 
-{ Saves everything a later run needs; FormClose and FormDestroy each do it, so either
-  alone is enough. The library waits up to CloseWaitMs for another copy's save to end, the
-  first time only: after a save that wrote there is nothing left to write, and a lock that
-  outlasted that wait is tried once more, not waited for again. The failure as status text,
-  '' when everything was saved (or the library's save skipped). }
 function TMainForm.PersistState: string;
 var
   Wait: Integer;
@@ -2257,6 +2773,7 @@ begin
   else
     Wait := FCloseWaitMs;
   FCloseWaited := True;
+  StopSpeech;   // the document goes
   if FSession.IsOpen then
     FView.SetDoc(nil, 0);
   try
@@ -2291,6 +2808,11 @@ begin
     cmAutoTurn: Result := actAutoTurn;
     cmSaveAs: Result := actSaveAs;
     tyreader.commands.cmExit: Result := actExit;   // a form has a CMExit of its own
+    cmSpeak: Result := actSpeak;
+    cmConvertNone: Result := actConvertNone;
+    cmConvertSimplified: Result := actConvertSimplified;
+    cmConvertTraditional: Result := actConvertTraditional;
+    cmAbout: Result := actAbout;
     cmCopyPage: Result := actCopyPage;
     cmNextLine: Result := actNextLine;
     cmPrevLine: Result := actPrevLine;
@@ -2331,11 +2853,35 @@ begin
     end;
   end;
   UpdateHints;
+  ShowReadingKeysInMenu(ViewMenu.Items);
   // the rows of the empty lists say how to fill them
   if (Length(FRecent) = 0) and (RecentList.Count = 1) then
     RecentList.Items[0] := RecentEmptyText;
   if FSession.IsOpen and (Length(FMarks) = 0) and (BookmarkList.Count = 1) then
     BookmarkList.Items[0] := BookmarksEmptyText;
+end;
+
+{ A reading command's row in the page menu shows the command's first key in effect, as a global
+  command's row shows its action's. Its action has no ShortCut, and the page menu is no control's
+  PopupMenu (PageContextPopup), so the key on the row only shows: it acts on the page alone
+  (ViewKeyDown). }
+procedure TMainForm.ShowReadingKeysInMenu(AItem: TMenuItem);
+var
+  I: Integer;
+  C: TCommand;
+  Child: TMenuItem;
+begin
+  for I := 0 to AItem.Count - 1 do
+  begin
+    Child := AItem.Items[I];
+    for C := Low(TCommand) to High(TCommand) do
+      if (C in ReadingCommands) and (Child.Action = ActionOf(C)) then
+        if Length(FKeys[C]) > 0 then
+          Child.ShortCut := FKeys[C][0]
+        else
+          Child.ShortCut := 0;
+    ShowReadingKeysInMenu(Child);
+  end;
 end;
 
 { The first shortcut of ACommand in effect, as text; '' when it has none. }
@@ -2372,6 +2918,11 @@ begin
         Result := rsHintLeaveFullScreen
       else
         Result := rsHintFullScreen;
+    cmSpeak:
+      if ReadingAloud then
+        Result := rsHintSpeakStop
+      else
+        Result := rsHintSpeakStart;
   else
     Result := CommandName(ACommand);
   end;
@@ -2396,12 +2947,28 @@ begin
     ActionOf(C).Hint := ShortcutHint(C);
 end;
 
+{ The formats of the books the reader opens, as a sentence names them: 'TXT、UMD、EPUB', from
+  the registered importers. }
+function BookFormatNames: string;
+var
+  Exts: TStringArray;
+  I: Integer;
+begin
+  Result := '';
+  Exts := BookExtensions;
+  for I := 0 to High(Exts) do
+    if I = 0 then
+      Result := UpperCase(Copy(Exts[I], 2, MaxInt))
+    else
+      Result := Format(rsListJoin, [Result, UpperCase(Copy(Exts[I], 2, MaxInt))]);
+end;
+
 function TMainForm.RecentEmptyText: string;
 begin
   if KeyText(cmOpen) <> '' then
-    Result := Format(rsRecentEmpty, [KeyText(cmOpen)])
+    Result := Format(rsRecentEmpty, [BookFormatNames, KeyText(cmOpen)])
   else
-    Result := rsRecentEmptyNoKey;
+    Result := Format(rsRecentEmptyNoKey, [BookFormatNames]);
 end;
 
 function TMainForm.BookmarksEmptyText: string;
@@ -2419,16 +2986,17 @@ begin
   if FView.AutoTurning then
     FView.StopAutoTurn
   else
+  begin
+    StopSpeech;   // the two never run together
     FView.StartAutoTurn;   // nothing at the end of the book
+  end;
   UpdateAutoTurnButton;
-  SyncScrollThumb;   // where auto turning left it behind
 end;
 
 { It reached the end of the book. }
 procedure TMainForm.ViewAutoTurnStopped(Sender: TObject);
 begin
   UpdateAutoTurnButton;
-  SyncScrollThumb;
   ShowStatus(rsAutoTurnEnded);
 end;
 
@@ -2454,6 +3022,476 @@ end;
 procedure TMainForm.FormWindowStateChange(Sender: TObject);
 begin
   WindowStateChanged(WindowState);
+end;
+
+{ --- reading aloud --- }
+
+function TMainForm.CreateSpeechEngine: TSpeechEngine;
+begin
+  Result := CreatePlatformSpeech;
+end;
+
+procedure TMainForm.EnsureSpeechEngine;
+begin
+  if (FSpeechEngine <> nil) or FExiting then
+    Exit;
+  FSpeechEngine := CreateSpeechEngine;
+  FSpeech := TSpeechReader.Create(FSpeechEngine);
+  FSpeech.OnProgress := @SpeechProgress;
+  FSpeech.OnFinished := @SpeechFinished;
+  FSpeech.OnFailed := @SpeechFailed;
+  // no engine on this platform: no speech command anywhere (its button, the menus)
+  actSpeak.Visible := FSpeechEngine.Available;
+  ApplySpeechSettings;
+end;
+
+function TMainForm.ReadingAloud: Boolean;
+begin
+  Result := (FSpeech <> nil) and FSpeech.Active;
+end;
+
+procedure TMainForm.actSpeakExecute(Sender: TObject);
+begin
+  if ReadingAloud then
+    StopSpeech
+  else
+    StartSpeech;
+end;
+
+{ From the first character of the page; auto turning stops. Nothing without a book or an engine
+  (the command is hidden then, but its key may still reach it). }
+procedure TMainForm.StartSpeech;
+begin
+  if FView.HasDoc then
+    EnsureSpeechEngine;   // F8 before the queued engine came
+  if (FSpeech = nil) or not FView.HasDoc or not FSpeechEngine.Available then
+    Exit;
+  if FView.AutoTurning then
+  begin
+    FView.StopAutoTurn;
+    UpdateAutoTurnButton;
+  end;
+  SpeechTimer.Enabled := True;   // before Start: with nothing left to read it finishes inside
+  FSpeechRestart := False;
+  FSpeech.Start(FSession.Doc, FView.Position);
+  UpdateSpeechButton;
+end;
+
+{ Also what the settings dialog's sample is still saying. The engine is asked only when there is
+  something to stop. }
+procedure TMainForm.StopSpeech;
+begin
+  if FSpeech = nil then
+    Exit;
+  SpeechTimer.Enabled := False;
+  FSpeechRestart := False;
+  if FSpeech.Active or FSpeechEngine.Speaking then
+    FSpeech.Stop;
+  UpdateSpeechButton;
+end;
+
+{ The button stays down and the command checked while the book is read aloud. }
+procedure TMainForm.UpdateSpeechButton;
+var
+  Reading: Boolean;
+begin
+  Reading := ReadingAloud;
+  SpeakButton.Down := Reading;
+  actSpeak.Checked := Reading;
+  actSpeak.Hint := ShortcutHint(cmSpeak);
+end;
+
+{ The reading goes on, or, after the user moved the page (FSpeechRestart), starts again from
+  the page's first character: that tick is the restart, as F8 would be. A burst of moves within
+  a tick restarts once. }
+procedure TMainForm.SpeechTimerTimer(Sender: TObject);
+begin
+  // an engine that pumps messages while it is asked may let this timer in again
+  if (FSpeech = nil) or FInSpeechTimer then
+    Exit;
+  FInSpeechTimer := True;
+  try
+    if FSpeechRestart then
+    begin
+      FSpeechRestart := False;
+      if FSpeech.Active and FView.HasDoc then
+      begin
+        FSpeech.Start(FSession.Doc, FView.Position);
+        Exit;
+      end;
+    end;
+    FSpeech.Tick;
+  finally
+    FInSpeechTimer := False;
+  end;
+end;
+
+{ The voice, rate and volume of the settings, given to the engine when they change. }
+procedure TMainForm.ApplySpeechSettings;
+begin
+  if FSpeechEngine = nil then
+    Exit;
+  if not FSpeechSet or (FSpeechVoice <> FSettings.SpeechVoice) then
+    FSpeechEngine.SetVoice(FSettings.SpeechVoice);
+  if not FSpeechSet or (FSpeechRate <> FSettings.SpeechRate) then
+    FSpeechEngine.SetRate(FSettings.SpeechRate);
+  if not FSpeechSet or (FSpeechVolume <> FSettings.SpeechVolume) then
+    FSpeechEngine.SetVolume(FSettings.SpeechVolume);
+  FSpeechSet := True;
+  FSpeechVoice := FSettings.SpeechVoice;
+  FSpeechRate := FSettings.SpeechRate;
+  FSpeechVolume := FSettings.SpeechVolume;
+end;
+
+{ A chunk starts: the page goes to it when it does not start on the page, between the page's
+  first character and the end of its last whole line. }
+procedure TMainForm.SpeechProgress(Sender: TObject; APos: Integer);
+begin
+  if (APos >= FView.Position) and (APos < FView.PageEnd) then
+    Exit;
+  FSpeechMoving := True;
+  try
+    FView.GotoPos(APos);
+  finally
+    FSpeechMoving := False;
+  end;
+end;
+
+procedure TMainForm.SpeechFinished(Sender: TObject);
+begin
+  SpeechTimer.Enabled := False;
+  UpdateSpeechButton;
+  ShowStatus(rsSpeechEnded);
+end;
+
+{ The engine said nothing for three chunks in a row. }
+procedure TMainForm.SpeechFailed(Sender: TObject);
+begin
+  SpeechTimer.Enabled := False;
+  UpdateSpeechButton;
+  ShowStatus(rsSpeechFailed);
+end;
+
+{ The settings dialog's 试听: one sentence at the voice, rate and volume in effect, which the
+  dialog has applied already; the book's reading stops for it. }
+procedure TMainForm.SettingsDialogSample(Sender: TObject);
+begin
+  if (FSpeechEngine = nil) or not FSpeechEngine.Available then
+    Exit;
+  StopSpeech;
+  FSpeechEngine.Speak(UTF8Decode(rsSpeechSample));
+end;
+
+{ --- the tray, the boss key and the close --- }
+
+function TMainForm.CreateGlobalHotKey(AOnFire: TNotifyEvent): TGlobalHotKey;
+begin
+  Result := TGlobalHotKey.Create(AOnFire);
+end;
+
+procedure TMainForm.SetWindowShown(AShown: Boolean);
+begin
+  if not AShown then
+  begin
+    Hide;
+    Exit;
+  end;
+  Show;
+  if WindowState = wsMinimized then
+    Application.Restore;
+  // the window, or a dialog of it, in front of the program the user was in
+  Application.BringToFront;
+end;
+
+procedure TMainForm.SetTrayIconShown(AShown: Boolean);
+begin
+  TrayIcon.Visible := AShown;
+end;
+
+function TMainForm.ModalOpen: Boolean;
+begin
+  Result := Screen.GetCurrentModalForm <> nil;
+end;
+
+procedure TMainForm.UpdateTrayIcon;
+var
+  Want: Boolean;
+begin
+  Want := not FExiting and (FSettings.ShowTrayIcon or FWindowHidden or
+    (FSettings.BossKeyEnabled and (FHotKey <> nil) and FHotKey.Supported));
+  if Want = FTrayShown then
+    Exit;
+  FTrayShown := Want;
+  SetTrayIconShown(Want);
+end;
+
+{ The tray icon's hint: the open book's title, as the window's caption has it. }
+procedure TMainForm.UpdateTrayHint;
+begin
+  if FSession.IsOpen then
+    TrayIcon.Hint := FSession.Book.Title
+  else
+    TrayIcon.Hint := rsAppTitle;
+end;
+
+{ The global key the settings ask for: registered while the boss key is on where the platform
+  has global keys, once for each key asked for. The key held before is let go of first; a key
+  another program holds is said once and not tried again until the setting changes. A key one of
+  the commands has in effect is not registered -- the global key would take it from the command
+  -- and is said once (a settings file edited by hand, or a command given the key later; the
+  settings dialog refuses it as the boss key). Nothing once exiting (a settings dialog closed by
+  the end of the program applies its settings after the exit let go of the key). }
+procedure TMainForm.ApplyBossKey;
+var
+  Want, Clash: Word;
+  Holder: TCommand;
+begin
+  if FExiting then
+    Exit;
+  Want := 0;
+  Clash := 0;
+  Holder := Low(TCommand);
+  if FSettings.BossKeyEnabled and FHotKey.Supported and BossKeyAllowed(FSettings.BossKey) then
+    if FindShortcutOwner(FKeys, FSettings.BossKey, Holder) then
+      Clash := FSettings.BossKey
+    else
+      Want := FSettings.BossKey;
+  if (Clash <> 0) and (Clash <> FBossKeyClash) then
+    ShowNotice(Format(rsBossKeyUsedByCommand, [ShortcutToText(Clash), CommandName(Holder)]));
+  FBossKeyClash := Clash;
+  if Want = FBossKeyTried then
+    Exit;
+  FBossKeyTried := Want;
+  FHotKey.Unregister;
+  if (Want <> 0) and not FHotKey.Register(Want) then
+    ShowNotice(Format(rsBossKeyTaken, [ShortcutToText(Want)]));
+end;
+
+procedure TMainForm.BossKeyFired(Sender: TObject);
+begin
+  BossKeyPressed;
+end;
+
+procedure TMainForm.BossKeyPressed;
+begin
+  if FExiting or ModalOpen then
+    Exit;
+  if FWindowHidden then
+  begin
+    RestoreWindow;
+    Exit;
+  end;
+  if FView.AutoTurning then
+  begin
+    FView.StopAutoTurn;
+    UpdateAutoTurnButton;
+  end;
+  StopSpeech;
+  HideWindow;
+end;
+
+{ M14: nothing is closed and the page stays as it is; the reading aloud goes on, auto turning
+  stops, and the place is saved at once (SaveTimer goes on saving it). }
+procedure TMainForm.PutInTray;
+begin
+  if FView.AutoTurning then
+  begin
+    FView.StopAutoTurn;
+    UpdateAutoTurnButton;
+  end;
+  if FSession.IsOpen then
+  begin
+    SaveNow;   // a failure is a notice, there when the window comes back
+    ReportLibraryState;
+  end;
+  HideWindow;
+end;
+
+procedure TMainForm.HideWindow;
+begin
+  FWindowHidden := True;
+  EdgeTimer.Enabled := False;   // no bars to bring over a page nobody sees
+  SetWindowShown(False);
+  UpdateTrayIcon;
+end;
+
+procedure TMainForm.RestoreWindow;
+begin
+  if FExiting then
+    Exit;
+  FWindowHidden := False;
+  SetWindowShown(True);
+  if FFullScreen then
+    EdgeTimer.Enabled := True;
+  UpdateTrayIcon;
+end;
+
+{ The start of a real exit, before the save that may wait: auto turning, the reading aloud and
+  every timer stop, the boss key is let go of, the window and the tray icon go. }
+procedure TMainForm.StopForExit;
+begin
+  FView.StopAutoTurn;
+  StopSpeech;
+  SaveTimer.Enabled := False;
+  ClockTimer.Enabled := False;
+  EdgeTimer.Enabled := False;
+  StatusTimer.Enabled := False;
+  SpeechTimer.Enabled := False;
+  FHotKey.Unregister;
+  FBossKeyTried := 0;
+  if not FWindowHidden then
+    HideWindow
+  else
+    UpdateTrayIcon;
+end;
+
+procedure TMainForm.SessionEnding(Sender: TObject);
+begin
+  if FExiting then
+    Exit;
+  FCloseWaitMs := Min(FCloseWaitMs, SessionEndWaitMs);
+  FExiting := True;
+  Close;
+end;
+
+{ --- about --- }
+
+procedure TMainForm.actAboutExecute(Sender: TObject);
+var
+  License: string;
+begin
+  AboutDialog.Version := AppVersion;
+  AboutDialog.Description := rsAboutDescription;
+  License := ResourceLicenseText;
+  if License = '' then
+    License := LicenseText(ExtractFilePath(ParamStr(0)) + LicenseResource);
+  AboutDialog.LicenseText := License;
+  if AboutDialog.AppIcon.Graphic = nil then
+    if not Application.Icon.Empty then
+      AboutDialog.AppIcon.Assign(Application.Icon);
+  BeginDialog;
+  try
+    ExecuteAboutDialog;
+  finally
+    EndDialog;
+  end;
+end;
+
+{ Minor 8: auto turning waits while a modal window of the page is open -- the copy window, the
+  jump and rename questions, the TOC rules, a confirmation, the file dialogs, About -- not the
+  settings dialog, whose changes show on the page as they are made. They may nest (a question
+  from a dialog). }
+procedure TMainForm.BeginDialog;
+begin
+  Inc(FDialogs);
+  FView.PauseAutoTurn(apDialog);
+end;
+
+procedure TMainForm.EndDialog;
+begin
+  if FDialogs > 0 then
+    Dec(FDialogs);
+  if FDialogs = 0 then
+    FView.ResumeAutoTurn(apDialog);
+end;
+
+procedure TMainForm.ExecuteAboutDialog;
+begin
+  AboutDialog.Execute;
+end;
+
+procedure TMainForm.TrayIconClick(Sender: TObject);
+begin
+  RestoreWindow;
+end;
+
+procedure TMainForm.MenuTrayShowClick(Sender: TObject);
+begin
+  RestoreWindow;
+end;
+
+{ --- simplified / traditional --- }
+
+{ The open book shown in AMode, at the same place: the session rebuilds its document and
+  chapters (positions unchanged) and frees the old document, which the view and the reader let
+  go of first. The hits were in the old text; the chapter list is filled again, the bookmarks'
+  rows follow the text. With no book only the session's mode changes. }
+procedure TMainForm.ApplyConversion(AMode: THanConversion);
+var
+  Place: Integer;
+begin
+  if AMode <> FSession.Conversion then
+  begin
+    if not FSession.IsOpen then
+      FSession.SetConversion(AMode)
+    else
+    begin
+      StopSpeech;
+      Place := FView.Position;
+      FView.SetDoc(nil, 0);
+      try
+        FSession.SetConversion(AMode);
+      finally
+        FView.SetDoc(FSession.Doc, Place);
+      end;
+      ClearSearch;
+      FillTocList;
+      FillBookmarkList;
+      UpdateAutoTurnButton;   // a new document stopped auto turning
+    end;
+  end;
+  UpdateConversionActions;
+end;
+
+{ The three commands are one choice: the one in effect is checked. }
+procedure TMainForm.UpdateConversionActions;
+begin
+  actConvertNone.Checked := FSession.Conversion = hcNone;
+  actConvertSimplified.Checked := FSession.Conversion = hcSimplified;
+  actConvertTraditional.Checked := FSession.Conversion = hcTraditional;
+end;
+
+{ A setting, kept across books: applied at once and saved. }
+procedure TMainForm.ChooseConversion(AMode: THanConversion);
+var
+  S: TReaderSettings;
+begin
+  S := FSettings;
+  S.HanConversion := HanConversionKey(AMode);
+  ApplySettings(S);
+end;
+
+procedure TMainForm.actConvertNoneExecute(Sender: TObject);
+begin
+  ChooseConversion(hcNone);
+end;
+
+procedure TMainForm.actConvertSimplifiedExecute(Sender: TObject);
+begin
+  ChooseConversion(hcSimplified);
+end;
+
+procedure TMainForm.actConvertTraditionalExecute(Sender: TObject);
+begin
+  ChooseConversion(hcTraditional);
+end;
+
+{ What a bookmark's row says: its name; else the text at its place as the book shows it now --
+  the text there when it is the excerpt stored, in whatever conversion that was stored (they are
+  compared as simplified, as RelocatePosition compares them), else the stored excerpt in the
+  conversion in use. }
+function TMainForm.BookmarkWords(const AMark: TBookmark): UnicodeString;
+var
+  Stored, Here: UnicodeString;
+begin
+  if AMark.Name <> '' then
+    Exit(UTF8Decode(AMark.Name));
+  Stored := UTF8Decode(AMark.Excerpt);
+  Here := Copy(FSession.Doc.Excerpt(AMark.Position, BookmarkExcerptChars), 1, Length(Stored));
+  if (Stored <> '') and (ConvertHan(Here, hcSimplified) = ConvertHan(Stored, hcSimplified)) then
+    Result := Here
+  else
+    Result := ConvertHan(Stored, FSession.Conversion);
 end;
 
 { --- the reading commands: their keys act on the page only (ViewKeyDown) --- }
@@ -2556,6 +3594,7 @@ begin
   for O := Low(TEdgeOverlay) to High(TEdgeOverlay) do
     FOverlaySeen[O] := 0;
   FOverlayHeld := [];
+  FEdgeWaits := [];
   FLastCursor := Point(Low(Integer), Low(Integer));   // the first tick counts as a move
   FCursorMoved := 0;
   EdgeTimer.Enabled := True;
@@ -2773,7 +3812,9 @@ procedure TMainForm.EdgeTick(const ACursor: TPoint; ANow: TDateTime);
 var
   O: TEdgeOverlay;
 begin
-  if not FFullScreen then
+  // Minor 9: under a modal window the bars stay as they are: one taken away would take the list
+  // the dialog came from, and the focus would go to a disabled window
+  if not FFullScreen or ModalOpen then
     Exit;
   if (ACursor.X <> FLastCursor.X) or (ACursor.Y <> FLastCursor.Y) then
   begin
@@ -2786,13 +3827,18 @@ begin
       HideOverlay(O)
     else if AtEdge(O, ACursor) then
     begin
+      if O in FEdgeWaits then
+        Continue;   // its key took it away with the pointer here: it waits for the pointer to go
       if not OverlayBar(O).Visible then
         ShowOverlay(O);
       FOverlaySeen[O] := ANow;
       Exclude(FOverlayHeld, O);   // the pointer's from now on
     end
-    else if OverlayBar(O).Visible then
+    else
     begin
+      Exclude(FEdgeWaits, O);   // the pointer left the edge: it brings the bar again
+      if not OverlayBar(O).Visible then
+        Continue;
       if OnOverlay(O, ACursor) then
       begin
         FOverlaySeen[O] := ANow;
@@ -2868,12 +3914,19 @@ end;
 procedure TMainForm.actCopyPageExecute(Sender: TObject);
 var
   Dialog: TCopyPageForm;
+  Answer: Integer;
 begin
   if not FView.HasDoc then
     Exit;
   Dialog := CreateCopyPageDialog;
   try
-    if Dialog.ShowModal = mrOk then
+    BeginDialog;
+    try
+      Answer := RunModal(Dialog);
+    finally
+      EndDialog;
+    end;
+    if Answer = mrOk then
       CopyText(Dialog.TextToCopy);
   finally
     Dialog.Free;
@@ -2901,11 +3954,18 @@ end;
 procedure TMainForm.actSaveAsExecute(Sender: TObject);
 var
   Target: string;
+  Asked: Boolean;
 begin
   if not FSession.IsOpen then
     Exit;
   Target := ChangeFileExt(FSession.Book.Path, '') + '-UTF8.txt';
-  if ChooseSaveFile(Target) then
+  BeginDialog;
+  try
+    Asked := ChooseSaveFile(Target);
+  finally
+    EndDialog;
+  end;
+  if Asked then
     SaveBookAs(Target);
 end;
 
@@ -2926,6 +3986,12 @@ begin
   if not FSession.IsOpen then
     Exit;
   Target := ExpandFileName(AFileName);
+  // Minor 7: the replace would clear a read-only file's protection (and leave a read-only backup)
+  if FileExists(Target) and (FileGetAttr(Target) and faReadOnly <> 0) then
+  begin
+    ShowNotice(Format(rsSaveReadOnly, [ExtractFileName(Target)]));
+    Exit;
+  end;
   try
     SaveTextAtomic(Target, UTF8Encode(WithLineEndings(FSession.Doc.Text)));
   except
