@@ -175,12 +175,12 @@ begin
   Check(cmExit, '');                Check(cmSpeak, 'F8');
   Check(cmConvertNone, '');         Check(cmConvertSimplified, '');
   Check(cmConvertTraditional, '');  Check(cmAbout, '');
-  Check(cmCopyPage, 'Ctrl+C');
+  Check(cmCopy, 'Ctrl+C');          Check(cmSelectAll, 'Ctrl+A');
   Check(cmNextLine, 'Down');        Check(cmPrevLine, 'Up');
   Check(cmNextPage, 'PgDn,Right,Space');
   Check(cmPrevPage, 'PgUp,Left');   Check(cmNextParagraph, 'Ctrl+Down');
   Check(cmGotoStart, 'Ctrl+Home');  Check(cmGotoEnd, 'Ctrl+End');
-  AssertTrue(cmCopyPage in ReadingCommands);
+  AssertTrue(cmCopy in ReadingCommands);
   AssertTrue(cmGotoEnd in ReadingCommands);
   AssertFalse(cmSaveAs in ReadingCommands);
 end;
@@ -245,13 +245,13 @@ begin
   AssertTrue(TextToShortcut('Ctrl+F', CtrlF));
   AssertTrue(TextToShortcut('Ctrl+O', CtrlO));
   Map[cmFind] := [CtrlF, CtrlB, 0, CtrlF];   // the bookmark command, earlier, has Ctrl+B
-  Map[cmCopyPage] := [CtrlO];                // open's
+  Map[cmCopy] := [CtrlO];                // open's
   Got := EffectiveShortcuts(Map);
   AssertEquals('the first command in order keeps a key; no 0, no key twice', 'Ctrl+F',
     KeysText(Got[cmFind]));
   AssertEquals('Ctrl+B', KeysText(Got[cmAddBookmark]));
   AssertEquals('Ctrl+O', KeysText(Got[cmOpen]));
-  AssertEquals('nothing left', '', KeysText(Got[cmCopyPage]));
+  AssertEquals('nothing left', '', KeysText(Got[cmCopy]));
   AssertEquals('the map given is left alone', 'Ctrl+F,Ctrl+B,,Ctrl+F', KeysText(Map[cmFind]));
   Map[cmOpen] := [CtrlB, CtrlO];
   Got := EffectiveShortcuts(Map);
@@ -260,7 +260,7 @@ begin
   Map := EffectiveShortcuts(Map);
   AssertEquals('into the map given', 'Ctrl+B,Ctrl+O', KeysText(Map[cmOpen]));
   AssertEquals('Ctrl+F', KeysText(Map[cmFind]));
-  AssertEquals('', KeysText(Map[cmCopyPage]));
+  AssertEquals('', KeysText(Map[cmCopy]));
 end;
 
 { Controller's ruling (Task 11): a command that is not a reading command works wherever the
@@ -296,7 +296,7 @@ begin
   for I := 0 to High(Editing) do
   begin
     AssertFalse('find: ' + IntToStr(Editing[I]), ShortcutAllowedFor(cmFind, Editing[I]));
-    AssertTrue('copy page: ' + IntToStr(Editing[I]), ShortcutAllowedFor(cmCopyPage, Editing[I]));
+    AssertTrue('copy: ' + IntToStr(Editing[I]), ShortcutAllowedFor(cmCopy, Editing[I]));
   end;
   for I := 0 to High(Global) do
     for C := Low(TCommand) to High(TCommand) do
@@ -338,12 +338,12 @@ begin
   Map[cmFind] := [K, CtrlF, ShiftK, VK_DELETE];
   Map[cmExit] := [VK_SPACE];
   Map[cmNextPage] := [K, VK_SPACE];
-  Map[cmCopyPage] := [ShiftK];
+  Map[cmCopy] := [ShiftK];
   Got := EffectiveShortcuts(Map);
   AssertEquals('find keeps what does not type', 'Ctrl+F', KeysText(Got[cmFind]));
   AssertEquals('exit has nothing left', '', KeysText(Got[cmExit]));
   AssertEquals('the page takes K and Space', 'K,Space', KeysText(Got[cmNextPage]));
-  AssertEquals('and Shift+K', 'Shift+K', KeysText(Got[cmCopyPage]));
+  AssertEquals('and Shift+K', 'Shift+K', KeysText(Got[cmCopy]));
   AssertEquals('the map given is left alone', 'K,Ctrl+F,Shift+K,Del', KeysText(Map[cmFind]));
 end;
 
@@ -365,7 +365,7 @@ begin
     AssertTrue(Names[I], CommandFromKey(Names[I], C));
     AssertTrue(Names[I] + ' reads back', C = Commands[I]);
     AssertFalse(Names[I] + ' is global', Commands[I] in ReadingCommands);
-    AssertTrue(Names[I] + ' comes before the reading commands', Commands[I] < cmCopyPage);
+    AssertTrue(Names[I] + ' comes before the reading commands', Commands[I] < cmCopy);
   end;
   for C := Low(TCommand) to High(TCommand) do
     Map[C] := DefaultShortcuts(C);
@@ -374,7 +374,7 @@ begin
   AssertTrue('and stays so in effect', SameShortcuts([VK_F1 + 7],
     EffectiveShortcuts(Map)[cmSpeak]));
   AssertTrue('the reading commands are where they were',
-    ReadingCommands = [cmCopyPage .. cmGotoEnd]);
+    ReadingCommands = [cmCopy .. cmGotoEnd]);
 end;
 
 { A settings file written before these commands lists keys for others only: the new commands
@@ -417,10 +417,10 @@ begin
   AssertTrue(CommandFromKey('about', C));
   AssertTrue('reads back', C = cmAbout);
   AssertFalse('global', cmAbout in ReadingCommands);
-  AssertTrue('before the reading commands', cmAbout < cmCopyPage);
+  AssertTrue('before the reading commands', cmAbout < cmCopy);
   AssertEquals('no key by default', 0, Length(DefaultShortcuts(cmAbout)));
   AssertTrue('the reading commands are where they were',
-    ReadingCommands = [cmCopyPage .. cmGotoEnd]);
+    ReadingCommands = [cmCopy .. cmGotoEnd]);
 end;
 
 { Phase 3 Minor 10: a global command acts wherever the focus is, the find box included, so it

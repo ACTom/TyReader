@@ -189,7 +189,7 @@ begin
   Result.SchemeTextColor := '#3A3226';
   Result.BackgroundImage := '';
   Result.BackgroundMode := 'stretch';
-  Result.ClickToTurn := True;
+  Result.ClickToTurn := False;
   Result.AutoTurnMode := 'scroll';
   Result.AutoLineSeconds := 4;
   Result.AutoPageSeconds := 40;
@@ -261,7 +261,9 @@ begin
     ASettings.BackgroundImage := JsonStr(O, 'backgroundImage', D.BackgroundImage);
     ASettings.BackgroundMode := OneOf(JsonStr(O, 'backgroundMode', D.BackgroundMode),
       ['center', 'stretch', 'tile'], D.BackgroundMode);
-    ASettings.ClickToTurn := JsonBool(O, 'clickToTurn', D.ClickToTurn);
+    // not the 'clickToTurn' of older builds: it was on by default and written every time, so it
+    // does not say what the user wants
+    ASettings.ClickToTurn := JsonBool(O, 'clickTurnsPage', D.ClickToTurn);
     ASettings.AutoTurnMode := OneOf(JsonStr(O, 'autoTurnMode', D.AutoTurnMode),
       ['line', 'page', 'scroll'], D.AutoTurnMode);
     ASettings.AutoLineSeconds := JsonInt(O, 'autoLineSeconds', D.AutoLineSeconds, 1, 60);
@@ -327,7 +329,7 @@ begin
     O.Add('schemeTextColor', ASettings.SchemeTextColor);
     O.Add('backgroundImage', ASettings.BackgroundImage);
     O.Add('backgroundMode', ASettings.BackgroundMode);
-    O.Add('clickToTurn', ASettings.ClickToTurn);
+    O.Add('clickTurnsPage', ASettings.ClickToTurn);
     O.Add('autoTurnMode', ASettings.AutoTurnMode);
     O.Add('autoLineSeconds', ASettings.AutoLineSeconds);
     O.Add('autoPageSeconds', ASettings.AutoPageSeconds);

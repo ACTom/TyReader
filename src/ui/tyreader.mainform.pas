@@ -13,7 +13,7 @@ uses
   tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
   tyControls.Dialogs.About,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
-  tyreader.search, tyreader.settingsform, tyreader.tocrulesform, tyreader.copyform,
+  tyreader.search, tyreader.settingsform, tyreader.tocrulesform,
   tyreader.speech, tyreader.hanconv, tyreader.platform.hotkey,
   tyreader.commands;   // after Menus: ShortcutToText is the fixed English form
 
@@ -87,7 +87,8 @@ type
     actConvertSimplified: TAction;
     actConvertTraditional: TAction;
     actAbout: TAction;
-    actCopyPage: TAction;
+    actCopy: TAction;
+    actSelectAll: TAction;
     actNextLine: TAction;
     actPrevLine: TAction;
     actNextPage: TAction;
@@ -103,12 +104,15 @@ type
     MenuAddBookmark: TMenuItem;
     MenuBookmarkLine: TMenuItem;
     MenuSpeak: TMenuItem;
+    MenuSpeakHere: TMenuItem;
     ConvertMenu: TMenuItem;
     MenuConvertNone: TMenuItem;
     MenuConvertSimplified: TMenuItem;
     MenuConvertTraditional: TMenuItem;
     MenuFind: TMenuItem;
-    MenuCopyPage: TMenuItem;
+    MenuFindSelection: TMenuItem;
+    MenuCopy: TMenuItem;
+    MenuSelectAll: TMenuItem;
     OtherMenu: TMenuItem;
     MenuFullScreen: TMenuItem;
     MenuAutoTurn: TMenuItem;
@@ -220,7 +224,10 @@ type
     procedure actGotoEndExecute(Sender: TObject);
     procedure actFullScreenExecute(Sender: TObject);
     procedure EdgeTimerTimer(Sender: TObject);
-    procedure actCopyPageExecute(Sender: TObject);
+    procedure actCopyExecute(Sender: TObject);
+    procedure actSelectAllExecute(Sender: TObject);
+    procedure MenuFindSelectionClick(Sender: TObject);
+    procedure MenuSpeakHereClick(Sender: TObject);
     procedure actSaveAsExecute(Sender: TObject);
     procedure actSpeakExecute(Sender: TObject);
     procedure SpeechTimerTimer(Sender: TObject);
@@ -296,6 +303,7 @@ type
     FWindowHidden: Boolean;       // in the tray, or hidden by the boss key
     FTrayShown: Boolean;          // what SetTrayIconShown was last told
     FMenuBooks: array of string;  // the paths behind 最近阅读's rows (FillRecentMenu), by Tag
+    FMenuPlace: Integer;          // where 从这里朗读 begins (PageContextPopup); -1 = the page
     FMenuMarks: array of Integer; // the places behind 书签's bookmark rows (FillBookmarkMenu), by Tag
     FRestSeconds: Integer;        // reading time counted towards the rest reminder (CountRestSecond)
     FRestCounted: TDateTime;      // when its last second was counted; 0 never
@@ -307,6 +315,7 @@ type
     procedure ViewMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
       MousePos: TPoint; var Handled: Boolean);
     procedure ViewAutoTurnStopped(Sender: TObject);
+    procedure ViewSelectionChanged(Sender: TObject);
     procedure UpdateAutoTurnButton;
     procedure UpdateHints;
     function HintName(ACommand: TCommand): string;
@@ -391,7 +400,7 @@ type
     function NearPress(const P: TPoint): Boolean;
     procedure UpdateScrollBar(AReading: Boolean);
     function ReadingAloud: Boolean;
-    procedure StartSpeech;
+    procedure StartSpeech(APos: Integer = -1);
     procedure StopSpeech;
     procedure UpdateSpeechButton;
     procedure ApplySpeechSettings;
@@ -427,9 +436,6 @@ type
     { The TOC rules dialog, loaded with the open book's text and rule; the caller shows and
       frees it. }
     function CreateTocRulesDialog: TTocRulesForm;
-    { The copy window (actCopyPage), loaded with the text of the page in view (View.PageText);
-      the caller shows and frees it. }
-    function CreateCopyPageDialog: TCopyPageForm;
     { The open OpenBookFile asks the session for (APath absolute), at the time now. Virtual so
       that a test can make it raise, as an open out of memory does. }
     function OpenInSession(const APath: string; out AError: TSessionError): Boolean; virtual;
@@ -572,7 +578,7 @@ type
       (ModalOpen). Public for the tests. }
     procedure EdgeTick(const ACursor: TPoint; ANow: TDateTime);
     { A press and a release of a mouse button at P on the page (the view's client px) at ANow.
-      With ClickToTurn on, a left click turns a page: back when pressed on the left third of the
+      With ClickToTurn on and no text marked, a left click turns a page: back when pressed on the left third of the
       page, on elsewhere. A click is released within 400 ms of its press, at most 4 px (logical)
       from it either way, and never dragged further in between (the view's OnMouseMove); a longer
       press is a hold (it pauses auto turning) and its release turns nothing. Nor does a press
@@ -592,8 +598,7 @@ type
       and the bookmarks where they were. Said in the status line; False, the reason as a notice,
       when the save fails; False without a book. actSaveAs runs it with the file asked for. }
     function SaveBookAs(const AFileName: string): Boolean;
-    { Puts AText (UTF-8) on the clipboard: through OnCopyText, else on the system's. What the
-      copy window's 复制并关闭 does with its TextToCopy. }
+    { Puts AText (UTF-8) on the clipboard: through OnCopyText, else on the system's. }
     procedure CopyText(const AText: string);
     { What CopyText puts the text on the clipboard with; nil is the system clipboard. Tests set
       it, so that no test touches the real one. }
@@ -688,6 +693,7 @@ const
   OverlayLingerMs = 500;   // a bar over the page goes once the pointer has been off it this long
   PointerRestMs = 3000;    // the pointer resting on the page in full screen this long is hidden
   ClickSlop = 4;           // logical px a click on the page may move between press and release
+  MaxFindSelection = 100;  // characters of the text marked that 查找所选文字 looks for
   ClickMs = 400;           // a press on the page held longer is a hold, not a click
   SearchTab = 2;           // the sidebar's search results: shown for a search, never kept
   DefaultCloseWaitMs = 10000;   // closing waits this long for another copy's save (CloseWaitMs)
@@ -829,6 +835,7 @@ begin
   FView.OnMouseDown := @ViewMouseDown;
   FView.OnMouseUp := @ViewMouseUp;
   FView.OnAutoTurnStopped := @ViewAutoTurnStopped;
+  FView.OnSelectionChanged := @ViewSelectionChanged;
 
   // the speech engine comes after the window first shows (FormShow): the command shows till then
   // before ApplyLook, which registers the boss key
@@ -905,6 +912,7 @@ begin
   begin
     FView.OnResize := nil;
     FView.OnPositionChanged := nil;
+    FView.OnSelectionChanged := nil;
     FView.OnKeyDown := nil;
     FView.OnMouseWheel := nil;
     FView.OnMouseMove := nil;
@@ -1099,6 +1107,7 @@ begin
   FSettings := ASettings;
   TyDefaultController.ThemeName := FSettings.ThemeName;
   TyDefaultController.Mode := FSettings.ThemeMode;
+  FView.MarksByClicks := not FSettings.ClickToTurn;   // there the first click has turned the page
   FView.ApplySettings(FSettings);
   UpdateScrollBar(FView.HasDoc);
   ApplyShortcuts;
@@ -1162,7 +1171,7 @@ begin
 end;
 
 { A key or the wheel in the view is reading, even where it does not move the page. Esc closes
-  the find bar while it shows, else leaves full screen (HandleEscape). A reading command's key,
+  the find bar while it shows, else leaves full screen (HandleEscape, after the marked text). A reading command's key,
   the whole combination with its modifiers, runs that command's action: those keys are on no
   action, so they act here only, while the page has the focus. }
 procedure TMainForm.ViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -1177,7 +1186,10 @@ begin
     and (Command in ReadingCommands) then
   begin
     Key := 0;
-    ActionOf(Command).Execute;
+    if (Command = cmCopy) and FView.HasDoc and not FView.HasSelection then
+      ShowStatus(rsNothingSelected)
+    else
+      ActionOf(Command).Execute;
   end;
 end;
 
@@ -1427,6 +1439,7 @@ begin
   for C := Low(TCommand) to High(TCommand) do
     if C in ReadingCommands then
       ActionOf(C).Enabled := AReading;
+  ViewSelectionChanged(FView);
   UpdateAutoTurnButton;   // a new document stopped auto turning
   UpdateSpeechButton;     // and the reading aloud
   if not AReading then
@@ -2400,6 +2413,8 @@ begin
   RefreshEncodingMenu;
   FillRecentMenu;
   FillBookmarkMenu;
+  MenuFindSelection.Visible := FView.HasSelection;
+  MenuSpeakHere.Visible := actSpeak.Visible and FView.HasDoc;
 end;
 
 { The page and the recent page pop the page menu up themselves (it is no control's PopupMenu),
@@ -2410,6 +2425,12 @@ var
 begin
   Handled := True;
   P := MousePos;
+  // where 从这里朗读 begins: the text marked, else the character pointed at, else the page
+  FMenuPlace := -1;
+  if (Sender = FView) and FView.HasSelection then
+    FMenuPlace := FView.SelectionStart
+  else if (Sender = FView) and (P.X <> -1) then
+    FMenuPlace := FView.PositionAt(P.X, P.Y);
   if P.X = -1 then
     P := Point(0, 0);
   P := (Sender as TControl).ClientToScreen(P);
@@ -2813,7 +2834,8 @@ begin
     cmConvertSimplified: Result := actConvertSimplified;
     cmConvertTraditional: Result := actConvertTraditional;
     cmAbout: Result := actAbout;
-    cmCopyPage: Result := actCopyPage;
+    cmCopy: Result := actCopy;
+    cmSelectAll: Result := actSelectAll;
     cmNextLine: Result := actNextLine;
     cmPrevLine: Result := actPrevLine;
     cmNextPage: Result := actNextPage;
@@ -3058,9 +3080,9 @@ begin
     StartSpeech;
 end;
 
-{ From the first character of the page; auto turning stops. Nothing without a book or an engine
-  (the command is hidden then, but its key may still reach it). }
-procedure TMainForm.StartSpeech;
+{ From APos, or from the first character of the page (-1); auto turning stops. Nothing without a
+  book or an engine (the command is hidden then, but its key may still reach it). }
+procedure TMainForm.StartSpeech(APos: Integer);
 begin
   if FView.HasDoc then
     EnsureSpeechEngine;   // F8 before the queued engine came
@@ -3073,7 +3095,9 @@ begin
   end;
   SpeechTimer.Enabled := True;   // before Start: with nothing left to read it finishes inside
   FSpeechRestart := False;
-  FSpeech.Start(FSession.Doc, FView.Position);
+  if APos < 0 then
+    APos := FView.Position;
+  FSpeech.Start(FSession.Doc, APos);
   UpdateSpeechButton;
 end;
 
@@ -3653,12 +3677,14 @@ begin
     GiveKeysTo(RecentList);
 end;
 
-{ Esc on the page or on a bar over it: closes the find bar while it shows, else leaves full
-  screen. False when it has nothing to do. }
+{ Esc on the page or on a bar over it: lets go of the text marked, else closes the find bar
+  while it shows, else leaves full screen. False when it has nothing to do. }
 function TMainForm.HandleEscape: Boolean;
 begin
   Result := True;
-  if FindBar.Visible then
+  if FView.HasSelection then
+    FView.ClearSelection
+  else if FindBar.Visible then
     CloseFindBar
   else if FFullScreen then
     SetFullScreen(False)
@@ -3798,8 +3824,8 @@ end;
 
 procedure TMainForm.ShowPointer;
 begin
-  if FView.Cursor <> crDefault then
-    FView.Cursor := crDefault;
+  if FView.Cursor <> crIBeam then
+    FView.Cursor := crIBeam;
 end;
 
 procedure TMainForm.EdgeTick(const ACursor: TPoint; ANow: TDateTime);
@@ -3889,7 +3915,8 @@ begin
     Exit;
   FClickFrom := P;
   FClickTime := ANow;
-  FClickArmed := FSettings.ClickToTurn and FView.HasDoc and WasInFront;
+  // with text marked the click lets go of it, and that is all
+  FClickArmed := FSettings.ClickToTurn and FView.HasDoc and not FView.HasSelection and WasInFront;
 end;
 
 procedure TMainForm.PageRelease(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
@@ -3907,36 +3934,53 @@ begin
     FView.NextPage;
 end;
 
-{ --- copy the page; save as UTF-8 --- }
+{ --- copy; save as UTF-8 --- }
 
-{ A reading command (by default Ctrl+C on the page): the copy window; 复制并关闭 copies what it
-  says. }
-procedure TMainForm.actCopyPageExecute(Sender: TObject);
-var
-  Dialog: TCopyPageForm;
-  Answer: Integer;
+procedure TMainForm.ViewSelectionChanged(Sender: TObject);
 begin
-  if not FView.HasDoc then
-    Exit;
-  Dialog := CreateCopyPageDialog;
-  try
-    BeginDialog;
-    try
-      Answer := RunModal(Dialog);
-    finally
-      EndDialog;
-    end;
-    if Answer = mrOk then
-      CopyText(Dialog.TextToCopy);
-  finally
-    Dialog.Free;
-  end;
+  actCopy.Enabled := FView.HasSelection;
 end;
 
-function TMainForm.CreateCopyPageDialog: TCopyPageForm;
+{ A reading command (by default Ctrl+C on the page): the text marked, with the platform's line
+  breaks. }
+procedure TMainForm.actCopyExecute(Sender: TObject);
+var
+  Marked: UnicodeString;
 begin
-  Result := TCopyPageForm.Create(Self);
-  Result.LoadText(FView.PageText);
+  Marked := FView.SelectedText;
+  if Marked = '' then
+    Exit;
+  CopyText(UTF8Encode(WithLineEndings(Marked)));
+  ShowStatus(Format(rsCopied, [Length(Marked)]));
+end;
+
+procedure TMainForm.actSelectAllExecute(Sender: TObject);
+begin
+  FView.SelectAll;
+end;
+
+{ Searched for as it stands, up to the end of its first paragraph. }
+procedure TMainForm.MenuFindSelectionClick(Sender: TObject);
+var
+  Marked: UnicodeString;
+  Stop: Integer;
+begin
+  Marked := FView.SelectedText;
+  Stop := Pos(#10, Marked);
+  if Stop > 0 then
+    SetLength(Marked, Stop - 1);
+  Marked := Copy(Trim(Marked), 1, MaxFindSelection);
+  if Marked = '' then
+    Exit;
+  ShowFindBar;
+  RegexButton.Down := False;
+  FindBox.Text := UTF8Encode(Marked);
+  RunSearch(FindBox.Text, False);
+end;
+
+procedure TMainForm.MenuSpeakHereClick(Sender: TObject);
+begin
+  StartSpeech(FMenuPlace);
 end;
 
 procedure TMainForm.CopyText(const AText: string);

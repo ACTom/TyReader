@@ -25,12 +25,12 @@ type
     procedure SetUp; override;
     procedure TearDown; override;
   published
-    procedure ShowsOnlyLinesThatFit;
+    procedure ShowsTheLineCutAtTheFoot;
     procedure PagesForwardAndBack;
     procedure NextThenPrevIsSymmetric;
     procedure PrevThenNextIsSymmetric;
     procedure LinesRoundTrip;
-    procedure EveryVisibleLineFits;
+    procedure OnlyTheLastVisibleLineIsCut;
     procedure EndOfBook;
     procedure GotoPosInsideBlankParagraph;
     procedure ViewShorterThanALine;
@@ -50,6 +50,8 @@ type
     procedure PrevPageWithAnOffset;
     procedure NextParagraphSkipsBlankLines;
     procedure ScrollEndIsKeptUntilConfigure;
+    procedure LinesOfAnyRowsAroundTheView;
+    procedure PixelsFromIsTheDistanceMoved;
   end;
 
 implementation
@@ -122,13 +124,103 @@ begin
   FreeAndNil(Doc);
 end;
 
-procedure TPagerTest.ShowsOnlyLinesThatFit;
-var V: TVisibleLines;
+{ The line the bottom edge cuts is there at a whole line too: scrolling past one must not make
+  it blink. }
+procedure TPagerTest.ShowsTheLineCutAtTheFoot;
+var
+  V: TVisibleLines;
+  I: Integer;
 begin
   Build(MakeDoc(6));
   V := P.VisibleLines;
-  AssertEquals(3, Length(V));
+  AssertEquals(4, Length(V));
   AssertEquals(0, V[0].Y);  AssertEquals(30, V[1].Y);  AssertEquals(60, V[2].Y);
+  AssertEquals('10 px of it', 90, V[3].Y);
+  AssertEquals('a paragraph ends there', 10, V[0].Gap);
+  for I := 1 to 60 do
+  begin
+    AssertTrue(P.ScrollPixels(1));
+    V := P.VisibleLines;
+    AssertTrue('covered to the foot after ' + IntToStr(I),
+      V[High(V)].Y + 20 + V[High(V)].Gap >= 100);
+  end;
+end;
+
+{ A window of rows over the book, from above the view to below it: every line there once, one
+  under the other, and the same line at the same row whichever window it is asked in. }
+procedure TPagerTest.LinesOfAnyRowsAroundTheView;
+var
+  V, W: TVisibleLines;
+  AtEnd: Boolean;
+  I, J, Found: Integer;
+begin
+  Build(MixedDoc);
+  P.GotoPos(200);
+  P.ScrollPixels(7);
+  V := P.LinesBetween(-150, 250, AtEnd);
+  AssertFalse(AtEnd);
+  AssertTrue('from the first row', (V[0].Y <= -150) and (V[0].Y + 20 + V[0].Gap > -150));
+  AssertTrue('to the last', V[High(V)].Y + 20 + V[High(V)].Gap >= 250);
+  for I := 1 to High(V) do
+    AssertEquals(V[I - 1].Y + 20 + V[I - 1].Gap, V[I].Y);
+  W := P.VisibleLines;
+  for I := 0 to High(W) do
+  begin
+    Found := 0;
+    for J := 0 to High(V) do
+      if (V[J].Span.Start = W[I].Span.Start) and (V[J].Y = W[I].Y) then
+        Inc(Found);
+    AssertEquals('line ' + IntToStr(I), 1, Found);
+  end;
+  // above the book and below it
+  P.GotoStart;
+  V := P.LinesBetween(-500, 10, AtEnd);
+  AssertEquals('nothing above the first line', 0, V[0].Y);
+  V := P.LinesBetween(-500, -400, AtEnd);
+  AssertEquals(0, Length(V));
+  P.GotoEnd;
+  V := P.LinesBetween(0, 5000, AtEnd);
+  AssertTrue('the last line of the book', AtEnd);
+  V := P.LinesBetween(4000, 5000, AtEnd);
+  AssertEquals(0, Length(V));
+  AssertTrue(AtEnd);
+end;
+
+procedure TPagerTest.PixelsFromIsTheDistanceMoved;
+var
+  Pos, Off, Delta, I: Integer;
+begin
+  Build(MixedDoc);
+  P.GotoPos(200);
+  for I := 1 to 40 do
+  begin
+    Pos := P.TopPos;
+    Off := P.TopOffset;
+    AssertTrue(P.ScrollPixels(13));
+    AssertTrue(P.PixelsFrom(Pos, Off, 100, Delta));
+    AssertEquals('down', 13, Delta);
+  end;
+  for I := 1 to 30 do
+  begin
+    Pos := P.TopPos;
+    Off := P.TopOffset;
+    AssertTrue(P.ScrollPixels(-37));
+    AssertTrue(P.PixelsFrom(Pos, Off, 100, Delta));
+    AssertEquals('up', -37, Delta);
+  end;
+  Pos := P.TopPos;
+  Off := P.TopOffset;
+  AssertTrue(P.PixelsFrom(Pos, Off, 100, Delta));
+  AssertEquals('not moved', 0, Delta);
+  P.GotoEnd;
+  AssertFalse('too far', P.PixelsFrom(Pos, Off, 100, Delta));
+  AssertTrue('far enough allowed', P.PixelsFrom(Pos, Off, 100000, Delta));
+  I := Delta;
+  P.GotoPos(Pos);
+  P.ScrollPixels(Off);
+  P.GotoStart;
+  AssertFalse(P.PixelsFrom(Doc.Length, 0, 100, Delta));
+  AssertTrue('it was a real distance', I > 100);
 end;
 
 procedure TPagerTest.PagesForwardAndBack;
@@ -180,7 +272,7 @@ begin
   AssertEquals(Start, P.TopPos);
 end;
 
-procedure TPagerTest.EveryVisibleLineFits;
+procedure TPagerTest.OnlyTheLastVisibleLineIsCut;
 const
   Paras: array[0..4] of Integer = (0, 7, 20, 33, 49);
 var
@@ -198,7 +290,7 @@ begin
     begin
       if J > 0 then
         AssertTrue('Y ascends', V[J].Y > V[J - 1].Y);
-      AssertTrue('line fits', V[J].Y + Metrics.LineHeight <= Metrics.ViewHeight);
+      AssertTrue('in full view', (J = High(V)) or (V[J].Y + Metrics.LineHeight <= Metrics.ViewHeight));
     end;
   end;
 end;
@@ -485,8 +577,9 @@ begin
   AssertEquals(0, P.TopOffset);
   AssertEquals('the page that ends with the half-hidden line', 48, P.TopPos);
   V := P.VisibleLines;
-  AssertEquals('that line is the last one shown', 60, V[High(V)].Span.Start);
-  AssertTrue('in full', V[High(V)].Y + Metrics.LineHeight <= Metrics.ViewHeight);
+  AssertEquals('that line is the last one in full view', 60, V[2].Span.Start);
+  AssertTrue('in full', V[2].Y + Metrics.LineHeight <= Metrics.ViewHeight);
+  AssertTrue('the next is cut', V[3].Y + Metrics.LineHeight > Metrics.ViewHeight);
   AssertTrue(P.NextPage);
   AssertEquals('back to the line from before the scroll', 60, P.TopPos);
   AssertEquals(0, P.TopOffset);

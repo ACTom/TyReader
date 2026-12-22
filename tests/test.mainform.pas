@@ -11,7 +11,7 @@ uses
   tyControls.Controller, tyControls.Base, tyControls.Form, tyControls.ScrollBar, tyControls.ListBox,
   tyControls.Menu, tyControls.Dialogs.About,
   tyreader.paths, tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.search, tyreader.strings, tyreader.mainform,
-  tyreader.commands, tyreader.view, tyreader.copyform, tyreader.encoding, tyreader.formats, tyreader.session,
+  tyreader.commands, tyreader.view, tyreader.encoding, tyreader.formats, tyreader.session,
   tyreader.textdoc, tyreader.speech, tyreader.hanconv, tyreader.settingsform,
   tyreader.platform.speech, tyreader.platform.hotkey, tyreader.version,
   test.view, test.support, test.speech;
@@ -39,6 +39,8 @@ type
     procedure SetShortcuts(ACommand: TCommand; const AKeys: array of Word);
     function PageAfter(AFrom: Integer; ACommand: TCommand): Integer;
     procedure ClickPage(APercent: Integer; AOffset: Integer = 0);
+    procedure TurnByClicks;
+    procedure DragOver(A, B: Integer);
     { F made again with a fake speech engine (FFake) that has AVoices; unavailable without
       AAvailable. }
     procedure UseFakeSpeech(AAvailable: Boolean; const AVoices: array of string);
@@ -174,7 +176,8 @@ type
     procedure DragDoesNotTurn;
     procedure LongHoldDoesNotTurn;
     procedure ActivatingClickDoesNotTurn;
-    procedure CopyPageUsesThePageText;
+    procedure CtrlCCopiesTheTextMarked;
+    procedure PageMenuActsOnTheTextMarked;
     procedure SaveAsWritesUtf8;
     procedure SaveAsOverTheOpenBookKeepsThePlace;
     procedure SaveAsFailureIsANotice;
@@ -293,7 +296,7 @@ type
     function ChooseOpenFile(out AFileName: string): Boolean; override;
     function ChooseSaveFile(var AFileName: string): Boolean; override;
   public
-    { 'TCopyPageForm paused;ask paused;': the dialogs asked for, which none shows (each is
+    { 'ask paused;': the dialogs asked for, which none shows (each is
       cancelled), and whether auto turning waited while each was open. }
     DialogLog: string;
     EnginesMade: Integer;   // CreateSpeechEngine's calls
@@ -3028,35 +3031,35 @@ begin
   T := Now;
   F.EdgeTick(P, T);
   F.EdgeTick(P, After(T, 10));
-  AssertTrue('not in full screen it never hides', F.View.Cursor = crDefault);
+  AssertTrue('not in full screen it never hides', F.View.Cursor = crIBeam);
   F.SetFullScreen(True);
   LayOut(F);
   F.EdgeTick(P, T);
   F.EdgeTick(P, After(T, 2.9));
-  AssertTrue('2.9 s at rest: still there', F.View.Cursor = crDefault);
+  AssertTrue('2.9 s at rest: still there', F.View.Cursor = crIBeam);
   F.EdgeTick(P, After(T, 3.1));
   AssertTrue('3.1 s at rest: hidden', F.View.Cursor = crNone);
   F.EdgeTick(Point(501, 300), After(T, 3.2));
-  AssertTrue('a move brings it back', F.View.Cursor = crDefault);
+  AssertTrue('a move brings it back', F.View.Cursor = crIBeam);
   F.EdgeTick(Point(501, 300), After(T, 6.0));
   F.EdgeTick(Point(501, 300), After(T, 6.3));
   AssertTrue('hidden again', F.View.Cursor = crNone);
   F.View.OnMouseMove(F.View, [], 40, 40);
-  AssertTrue('a move on the page brings it back at once', F.View.Cursor = crDefault);
+  AssertTrue('a move on the page brings it back at once', F.View.Cursor = crIBeam);
   // not over the page: on a bar over it
   F.EdgeTick(Point(500, 2), After(T, 10));
   F.EdgeTick(Point(500, 2), After(T, 14));
   AssertTrue(F.WindowBar.Visible);
-  AssertTrue('on the title bar it stays', F.View.Cursor = crDefault);
+  AssertTrue('on the title bar it stays', F.View.Cursor = crIBeam);
   // leaving full screen with it hidden brings it back
   F.EdgeTick(P, After(T, 20));
   F.EdgeTick(P, After(T, 24));
   AssertTrue(F.View.Cursor = crNone);
   F.SetFullScreen(False);
-  AssertTrue('full screen ends: back', F.View.Cursor = crDefault);
+  AssertTrue('full screen ends: back', F.View.Cursor = crIBeam);
   F.EdgeTick(P, After(T, 30));
   F.EdgeTick(P, After(T, 40));
-  AssertTrue('and it no longer hides', F.View.Cursor = crDefault);
+  AssertTrue('and it no longer hides', F.View.Cursor = crIBeam);
 end;
 
 procedure TMainFormTest.EscClosesFindBarFirst;
@@ -3278,14 +3281,24 @@ begin
   TViewAccess(F.View).MouseUp(mbLeft, [], X + AOffset, Y);
 end;
 
+procedure TMainFormTest.TurnByClicks;
+var
+  S: TReaderSettings;
+begin
+  S := F.Settings;
+  AssertFalse('off by default: a click is for marking text', S.ClickToTurn);
+  S.ClickToTurn := True;
+  F.ApplySettings(S);
+end;
+
 procedure TMainFormTest.ClickRightTwoThirdsTurnsForward;
 var
   Expected, X, Y: Integer;
 begin
   AssertTrue(F.OpenBookFile(FBook));
+  TurnByClicks;
   F.OnInFront := @InFront;
   FInFront := True;
-  AssertTrue('on by default', F.Settings.ClickToTurn);
   Expected := PageAfter(5000, cmNextPage);
   ClickPage(50);
   AssertEquals('the middle turns forward', Expected, F.View.Position);
@@ -3309,6 +3322,7 @@ var
   Expected: Integer;
 begin
   AssertTrue(F.OpenBookFile(FBook));
+  TurnByClicks;
   F.OnInFront := @InFront;
   FInFront := True;
   Expected := PageAfter(5000, cmPrevPage);
@@ -3328,6 +3342,7 @@ var
   Before: Integer;
 begin
   AssertTrue(F.OpenBookFile(FBook));
+  TurnByClicks;
   F.OnInFront := @InFront;
   FInFront := True;
   S := F.Settings;
@@ -3350,6 +3365,7 @@ var
   Before, Expected, X, Y, Slop: Integer;
 begin
   AssertTrue(F.OpenBookFile(FBook));
+  TurnByClicks;
   F.OnInFront := @InFront;
   FInFront := True;
   F.View.GotoPos(5000);
@@ -3382,6 +3398,7 @@ var
   T: TDateTime;
 begin
   AssertTrue(F.OpenBookFile(FBook));
+  TurnByClicks;
   F.OnInFront := @InFront;
   FInFront := True;
   F.View.GotoPos(5000);
@@ -3405,6 +3422,7 @@ var
   Before, Expected, X, Y: Integer;
 begin
   AssertTrue(F.OpenBookFile(FBook));
+  TurnByClicks;
   F.OnInFront := @InFront;
   FInFront := False;
   F.View.GotoPos(5000);
@@ -3423,11 +3441,7 @@ begin
   AssertEquals('the next click turns', Expected, F.View.Position);
 end;
 
-{ --- Phase-3 Task 9: copy the page in view; save the book as UTF-8. The copy window is made as
-  the command makes it, never shown; the clipboard is a stub. --- }
-
-type
-  TMainFormAccess = class(TMainForm);
+{ --- copying the text marked; save the book as UTF-8. The clipboard is a stub. --- }
 
 { The text of a file, as UTF-8. }
 function Utf8FileText(const AFileName: string): RawByteString;
@@ -3436,40 +3450,80 @@ begin
   SetCodePage(Result, CP_UTF8, False);
 end;
 
-procedure TMainFormTest.CopyPageUsesThePageText;
+{ From the character at A to the one at B, dragged with the left button. }
+procedure TMainFormTest.DragOver(A, B: Integer);
 var
-  Dlg: TCopyPageForm;
-  Page: UnicodeString;
+  P, Q: TRect;
+begin
+  P := F.View.CharRect(A);
+  Q := F.View.CharRect(B);
+  TViewAccess(F.View).MouseDown(mbLeft, [ssLeft], P.Left + 1, P.Top + 5);
+  TViewAccess(F.View).MouseMove([ssLeft], Q.Right - 1, Q.Top + 5);
+  TViewAccess(F.View).MouseUp(mbLeft, [], Q.Right - 1, Q.Top + 5);
+end;
+
+procedure TMainFormTest.CtrlCCopiesTheTextMarked;
+var
+  Key: Word;
+  From: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  F.OnCopyText := @Copied;
+  F.View.GotoPos(5000);
+  From := F.View.Position;
+  AssertFalse('nothing marked: nothing to copy', F.actCopy.Enabled);
+  Key := VK_C;
+  F.View.OnKeyDown(F.View, Key, [ssCtrl]);
+  AssertEquals('the key is taken', 0, Key);
+  AssertEquals(0, FCopyCount);
+  AssertEquals('and says what to do', rsNothingSelected, F.StatusLabel.Caption);
+  DragOver(From + 2, From + 7);
+  AssertTrue('marked', F.actCopy.Enabled);
+  Key := VK_C;
+  F.View.OnKeyDown(F.View, Key, [ssCtrl]);
+  AssertEquals('at once, without a window', 1, FCopyCount);
+  AssertEquals(UTF8Encode(Copy(F.Session.Doc.Text, From + 3, 6)), FCopied);
+  AssertEquals(Format(rsCopied, [6]), F.StatusLabel.Caption);
+  // the whole book, with the platform's line breaks
+  Key := VK_A;
+  F.View.OnKeyDown(F.View, Key, [ssCtrl]);
+  F.actCopy.Execute;
+  AssertTrue(UTF8Decode(FCopied) = WithLineEndings(F.Session.Doc.Text));
+  // Esc lets go, before it does anything else
+  F.SetFullScreen(True);
+  Key := VK_ESCAPE;
+  F.View.OnKeyDown(F.View, Key, []);
+  AssertFalse(F.View.HasSelection);
+  AssertFalse(F.actCopy.Enabled);
+  AssertTrue('full screen stays for the next Esc', F.IsFullScreen);
+  Key := VK_ESCAPE;
+  F.View.OnKeyDown(F.View, Key, []);
+  AssertFalse(F.IsFullScreen);
+end;
+
+procedure TMainFormTest.PageMenuActsOnTheTextMarked;
+var
+  From: Integer;
+  Marked: string;
 begin
   AssertTrue(F.OpenBookFile(FBook));
   F.View.GotoPos(5000);
-  Page := F.View.PageText;
-  AssertTrue('a page of several paragraphs', Pos(#10, Page) > 0);
-  Dlg := TMainFormAccess(F).CreateCopyPageDialog;
-  try
-    AssertTrue('the page''s text, with the platform''s line breaks',
-      UTF8Decode(Dlg.PageMemo.Text) = UnicodeStringReplace(Page, #10, LineEnding, [rfReplaceAll]));
-    AssertEquals('nothing selected: all of it is copied', Dlg.PageMemo.Text, Dlg.TextToCopy);
-    // what 复制并关闭 has done once the window is closed
-    F.OnCopyText := @Copied;
-    Dlg.PageMemo.SelStart := 2;
-    Dlg.PageMemo.SelLength := 6;
-    F.CopyText(Dlg.TextToCopy);
-    AssertEquals('once', 1, FCopyCount);
-    AssertEquals('the selection', Dlg.PageMemo.SelText, FCopied);
-  finally
-    Dlg.Free;
-  end;
-  F.View.NextPage;
-  Dlg := TMainFormAccess(F).CreateCopyPageDialog;
-  try
-    AssertTrue('the next page''s',
-      UTF8Decode(Dlg.TextToCopy) = UnicodeStringReplace(F.View.PageText, #10, LineEnding,
-        [rfReplaceAll]));
-    AssertTrue(F.View.PageText <> Page);
-  finally
-    Dlg.Free;
-  end;
+  From := F.View.Position;
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertFalse('nothing marked: nothing to look for', F.MenuFindSelection.Visible);
+  DragOver(From + 3, From + 6);
+  F.ViewMenu.OnPopup(F.ViewMenu);
+  AssertTrue(F.MenuFindSelection.Visible);
+  Marked := UTF8Encode(F.View.SelectedText);
+  AssertEquals(4, Length(UTF8Decode(Marked)));
+  F.RegexButton.Down := True;
+  F.MenuFindSelection.Click;
+  AssertTrue('the bar, with it', F.FindBar.Visible);
+  AssertEquals(Marked, F.FindBox.Text);
+  AssertFalse('as it stands, no pattern', F.RegexButton.Down);
+  AssertTrue('found', F.SearchList.Items.Count > 0);
+  F.CloseBook;
+  AssertFalse('no book, nothing marked', F.actCopy.Enabled);
 end;
 
 procedure TMainFormTest.SaveAsWritesUtf8;
@@ -3553,25 +3607,30 @@ end;
 
 procedure TMainFormTest.CopyAndSaveNeedABook;
 begin
-  AssertTrue('the page menu has them', F.MenuCopyPage.Action = F.actCopyPage);
+  AssertTrue('the page menu has them', F.MenuCopy.Action = F.actCopy);
+  AssertTrue(F.MenuSelectAll.Action = F.actSelectAll);
   AssertTrue(F.MenuSaveAs.Action = F.actSaveAs);
-  AssertEquals('复制当前页…', F.MenuCopyPage.Caption);
+  AssertEquals('复制', F.MenuCopy.Caption);
   AssertEquals('另存为 UTF-8…', F.MenuSaveAs.Caption);
-  AssertTrue('they do something', Assigned(F.actCopyPage.OnExecute)
+  AssertTrue('they do something', Assigned(F.actCopy.OnExecute)
     and Assigned(F.actSaveAs.OnExecute));
-  AssertFalse('the recent page: no copy', F.actCopyPage.Enabled);
+  AssertFalse('the recent page: no copy', F.actCopy.Enabled);
+  AssertFalse(F.actSelectAll.Enabled);
   AssertFalse('nor save as', F.actSaveAs.Enabled);
-  AssertFalse(F.MenuCopyPage.Enabled);
+  AssertFalse(F.MenuCopy.Enabled);
   AssertFalse(F.MenuSaveAs.Enabled);
   AssertFalse('nothing to save', F.SaveBookAs(FDir + 'x.txt'));
   AssertFalse(FileExists(FDir + 'x.txt'));
   AssertTrue(F.OpenBookFile(FBook));
-  AssertTrue(F.actCopyPage.Enabled);
+  AssertFalse('no text marked yet', F.actCopy.Enabled);
+  AssertTrue(F.actSelectAll.Enabled);
+  F.actSelectAll.Execute;
+  AssertTrue(F.actCopy.Enabled);
   AssertTrue(F.actSaveAs.Enabled);
-  AssertTrue(F.MenuCopyPage.Enabled);
+  AssertTrue(F.MenuCopy.Enabled);
   AssertTrue(F.MenuSaveAs.Enabled);
   F.CloseBook;
-  AssertFalse(F.actCopyPage.Enabled);
+  AssertFalse(F.actCopy.Enabled);
   AssertFalse(F.actSaveAs.Enabled);
   // the save dialog
   AssertEquals(rsSaveAsTitle, F.SaveDlg.Title);
@@ -5189,7 +5248,7 @@ var
   M, Other, Marks, Conv: TMenuItem;
 begin
   M := F.ViewMenu.Items;
-  AssertEquals('the rows', 11, M.Count);
+  AssertEquals('the rows', 14, M.Count);
   CheckRow(M[0], F.actOpen, '打开…');
   AssertEquals('打开…', M[0].Caption);
   AssertTrue(M[1] = F.MenuRecentBooks);
@@ -5199,18 +5258,23 @@ begin
   AssertEquals('书签', Marks.Caption);
   CheckRow(M[3], F.actSpeak, '朗读');
   AssertTrue('a toggle', M[3].ShowAlwaysCheckable);
-  Conv := M[4];
+  AssertTrue(M[4] = F.MenuSpeakHere);
+  AssertEquals('从这里朗读', M[4].Caption);
+  Conv := M[5];
   AssertTrue(Conv = F.ConvertMenu);
   AssertEquals('简繁', Conv.Caption);
-  CheckRow(M[5], F.actFind, '查找…');
-  AssertEquals('查找…', M[5].Caption);
-  CheckRow(M[6], F.actCopyPage, '复制当前页…');
-  Other := M[7];
+  CheckRow(M[6], F.actFind, '查找…');
+  AssertEquals('查找…', M[6].Caption);
+  AssertTrue(M[7] = F.MenuFindSelection);
+  AssertEquals('查找所选文字', M[7].Caption);
+  CheckRow(M[8], F.actCopy, '复制');
+  CheckRow(M[9], F.actSelectAll, '全选');
+  Other := M[10];
   AssertTrue(Other = F.OtherMenu);
   AssertEquals('其他功能', Other.Caption);
-  AssertTrue(M[8].IsLine);
-  CheckRow(M[9], F.actSettings, '设置…');
-  CheckRow(M[10], F.actExit, '退出');
+  AssertTrue(M[11].IsLine);
+  CheckRow(M[12], F.actSettings, '设置…');
+  CheckRow(M[13], F.actExit, '退出');
   // 最近阅读: filled when the menu pops up; the placeholder until then
   AssertEquals(1, F.MenuRecentBooks.Count);
   AssertTrue(F.MenuRecentBooks[0] = F.MenuRecentNone);
@@ -5338,14 +5402,14 @@ end;
   it acts on the page only, as before. }
 procedure TMainFormTest.ReadingCommandItemShowsItsKey;
 begin
-  AssertEquals('Ctrl+C on the row', ShortCut(VK_C, [ssCtrl]), F.MenuCopyPage.ShortCut);
-  AssertEquals('not on the action', 0, F.actCopyPage.ShortCut);
+  AssertEquals('Ctrl+C on the row', ShortCut(VK_C, [ssCtrl]), F.MenuCopy.ShortCut);
+  AssertEquals('not on the action', 0, F.actCopy.ShortCut);
   AssertEquals('a global command''s row as before', ShortCut(VK_O, [ssCtrl]), F.MenuOpen.ShortCut);
-  SetShortcuts(cmCopyPage, [scCtrl or scShift or VK_C, scCtrl or VK_C]);
-  AssertEquals('the first key', ShortCut(VK_C, [ssCtrl, ssShift]), F.MenuCopyPage.ShortCut);
-  AssertEquals(0, F.actCopyPage.ShortCut);
-  SetShortcuts(cmCopyPage, []);
-  AssertEquals('none', 0, F.MenuCopyPage.ShortCut);
+  SetShortcuts(cmCopy, [scCtrl or scShift or VK_C, scCtrl or VK_C]);
+  AssertEquals('the first key', ShortCut(VK_C, [ssCtrl, ssShift]), F.MenuCopy.ShortCut);
+  AssertEquals(0, F.actCopy.ShortCut);
+  SetShortcuts(cmCopy, []);
+  AssertEquals('none', 0, F.MenuCopy.ShortCut);
   AssertTrue('the page has no menu of its own', F.View.PopupMenu = nil);
   AssertTrue(F.ReadHost.PopupMenu = nil);
   AssertTrue('it pops the menu up itself', Assigned(F.View.OnContextPopup));
@@ -5561,7 +5625,7 @@ begin
   AssertTrue('written over', ReadFileToString(Target) <> 'old');
 end;
 
-{ Minor 8: auto turning waits while a modal window of the page is open -- the copy window, the
+{ Minor 8: auto turning waits while a modal window of the page is open -- the
   jump and rename questions, the TOC rules, a confirmation, the file dialogs, About -- and goes on
   once it closes; the settings dialog lets it run, for its live preview. }
 procedure TMainFormTest.DialogsPauseAutoTurn;
@@ -5575,7 +5639,6 @@ begin
   AssertTrue(F.AddBookmarkHere);
   F.actAutoTurn.Execute;
   AssertFalse('it turns', G.AutoTurnWaits);
-  F.actCopyPage.Execute;
   F.actJump.Execute;
   F.BookmarkList.ItemIndex := 0;
   F.MenuBookmarkRename.Click;
@@ -5583,7 +5646,7 @@ begin
   F.actOpen.Execute;
   F.actSaveAs.Execute;
   F.actAbout.Execute;
-  AssertEquals('TCopyPageForm paused;ask paused;ask paused;TTocRulesForm paused;open paused;' +
+  AssertEquals('ask paused;ask paused;TTocRulesForm paused;open paused;' +
     'save paused;about paused;', G.DialogLog);
   AssertTrue('still on', F.View.AutoTurning);
   AssertFalse('and turning again', G.AutoTurnWaits);

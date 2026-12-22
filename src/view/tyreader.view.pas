@@ -7,7 +7,8 @@ interface
 uses
   Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, LCLType, LMessages, fgl, BGRABitmap,
   BGRABitmapTypes, tyControls.Types, tyControls.Base, tyControls.Painter,
-  tyreader.textdoc, tyreader.layout, tyreader.pager, tyreader.settings;
+  tyreader.textdoc, tyreader.layout, tyreader.pager, tyreader.settings, tyreader.glide,
+  tyreader.selection, tyreader.platform.frames, tyreader.textring;
 
 type
   { Why auto turning waits: a mouse button held on the page, the window minimized, a modal window
@@ -17,18 +18,23 @@ type
     or the picture at its final quality. }
   TPictureQuality = (pqNone, pqFast, pqFine);
 
-  { The reading surface: paints the visible lines of a book in the theme's colours, or the
-    reading scheme's (and its picture), with the reader's own font, and turns the wheel into
-    pager moves; turns the pages itself when asked (auto turning). It has no keys of its own:
-    the window turns the keys pressed on it into commands (its OnKeyDown). Geometry (size,
-    PPI, settings) is checked lazily at the start of every public method and every paint.
+  { The reading surface: a book as one long roll of text, in the theme's colours or the reading
+    scheme's (and its picture), with the reader's own font. It reads like an editor nobody can
+    type in: it scrolls by pixels, and its text can be marked with the mouse and copied. It has
+    no keys of its own: the window turns the keys pressed on it into commands (its OnKeyDown).
+    Geometry (size, PPI, settings) is checked lazily at the start of every public method and
+    every paint.
 
-    A frame is laid together from kept layers: the background (everything under the text) and,
-    where that is one colour under the text, the lines on the page and the next line or two
-    painted on that colour. A frame whose lines are all on the text layer only copies it to
-    where the page has moved it; the words are drawn again when the lines, the size, the
-    colours, the highlight or the layout change. On a picture the words are drawn on the kept
-    background every frame: laying kept words on a picture costs more than drawing them. }
+    The place and the picture are two things. A move changes the place (Position, the pager) at
+    once; the picture glides after it, and slow auto scrolling shows it between two pixels
+    (ShownTop says where the picture is). Without a window on screen the picture is always at
+    the place.
+
+    The text on a ground of one colour is kept on a ring of rows (TTextRing) that holds a little
+    more than the page: a frame of scrolling is one copy from it to the window, and a line is
+    painted when it comes in or its marks change. Over a picture, or on a theme frame that is
+    not one colour, a frame is laid together: the background kept in a layer, the words kept
+    line by line. While the window is being resized nothing is kept. }
   TTyReaderView = class(TTyCustomControl)
   private type
     TPagerMove = (pmGotoPos, pmGotoStart, pmGotoEnd, pmNextLine, pmPrevLine, pmNextPage,
@@ -41,6 +47,17 @@ type
       Bmp: TBGRABitmap;
       Opaque: Boolean;
     end;
+    { A line's words in one ink, to lay on any ground (TyLayKeptText). }
+    TKeptLine = record
+      Start: Integer;
+      Ink: TTyColor;
+      Words: TBGRACustomBitmap;
+      Age: Integer;
+    end;
+    TTextRange = record
+      First, Last: Integer;        // Last: the position after the last character
+    end;
+    TTextRanges = array of TTextRange;
   private
     FDoc: TTextDoc;
     FPager: TReaderPager;
@@ -63,20 +80,34 @@ type
     FWheelRest: Integer;
     FHighlightPos, FHighlightLength: Integer;   // length 0 = no highlight
     FLayoutGeneration: Integer;
-    // one paragraph laid out by the view itself (NextLineAfter), for FParaSpansGen
-    FParaSpansIndex, FParaSpansGen: Integer;
-    FParaSpans: TLineSpans;
     // auto turning
-    FAutoTimer: TTimer;
+    FAutoTimer: TTimer;            // by lines and by pages; scrolling goes by frames
     FAutoTurning: Boolean;
     FAutoPauses: set of TAutoTurnPause;
     FAutoMode: string;             // the mode FAutoRest counts for
-    FAutoRest: Int64;              // line, page: ms gathered; scroll: device px x 96000 gathered
+    FAutoRest: Int64;              // line, page: ms gathered; scroll: device px x RestPerPx
     FAutoTick: QWord;              // GetTickCount64 at the timer's last tick
     FAutoMoving: Boolean;          // AutoTurnStep's move is under way
     FLastMoveWasAuto: Boolean;
     FMouseButtons: set of TMouseButton;
     FOnAutoTurnStopped: TNotifyEvent;
+    // frames
+    FClock: TFrameClock;           // nil until the first glide
+    FFrameTime: Double;            // FrameSeconds at the last frame
+    FGlide: TGlide;
+    FGlideAlways: Boolean;
+    FInFrame: Boolean;
+    FNotifyDue: Boolean;           // a move made in a frame has not been told yet
+    FSinceNotify: Double;          // seconds since a frame last told
+    FStale: Boolean;               // a paint message is due: the window may show anything
+    // marking text
+    FSelection: TTextSelection;
+    FMarksByClicks: Boolean;
+    FMarking: Boolean;             // the left button went down on the page and is held
+    FMarkFrom, FMarkAt: TPoint;    // where it went down, and where the pointer is now
+    FEdgeSpeed: Integer;           // px a second the page moves while the pointer is off it
+    FEdgeRest: Double;
+    FOnSelectionChanged: TNotifyEvent;
     // the picture of a 'custom' scheme (TrackPicture, LoadPicture, PaintPicture)
     FPicPath: string;              // the file the fields below are about; '' = no picture
     FPicAge: LongInt;              // its file time when the settings named it; -1 = missing
@@ -104,14 +135,27 @@ type
     FGround: TBGRAPixel;           // this one
     FThemeOpaqueKey: string;       // the theme frame FThemeOpaque was found for
     FThemeOpaque: Boolean;         // that frame left no pixel that is not opaque
-    FTextKey: string;              // what the text layer was made for (TextLayerKey)
-    FTextLines: TVisibleLines;     // the lines on it, Y from its top
-    FTextSheet: TBGRABitmap;       // the lines painted on FGround; nil = no text layer
-    FTextLayerBuilds: Integer;
+    // the text kept
+    FRoll: Int64;                  // the row of the roll the pager's top is at, layout px
+    FRing: TTextRing;              // nil = none kept
+    FRingKey: string;              // what it was painted for (RingKey)
+    FRingScale: Integer;
+    FStrips: TRingStrips;          // the strips asked for last
+    FStripLines: TVisibleLines;    // and the lines on them, by strip
+    FDirect: Boolean;              // the last frame was the ring's rows as they are
+    FPaintPPI: Integer;            // what PaintStrip paints with
+    FInk, FMarkedInk: TTyColor;
+    FKeptLines: array of TKeptLine;
+    FKeptKey: string;
+    FKeptAge: Integer;
+    FLinesPainted: Integer;
     function GetHasDoc: Boolean;
     function GetPosition: Integer;
     function GetProgress: Double;
     function GetTextLength: Integer;
+    function GetGliding: Boolean;
+    function GetSelectionStart: Integer;
+    function GetSelectionEnd: Integer;
     function CurrentPPI: Integer;
     procedure PrepareMeasure(APPI: Integer);
     function MeasureUTF8(const AText: string): TSize;
@@ -119,10 +163,29 @@ type
     function EnsureGeometry(AWidth, AHeight, APPI: Integer): Boolean;
     function CheckGeometry: Boolean;
     procedure RequestRepaint;
-    { Runs a pager move; when the page moved, repaints, fires OnPositionChanged and is True. }
-    function Move(AMove: TPagerMove; AArg: Integer = 1): Boolean;
-    function ParaSpans(APara: Integer): TLineSpans;
-    function NextLineAfter(const ALine: TVisibleLine; out ANext: TVisibleLine): Boolean;
+    { Runs a pager move; when the page moved, shows it, fires OnPositionChanged and is True.
+      AGlide: the picture may take its time to follow. }
+    function Move(AMove: TPagerMove; AArg: Integer = 1; AGlide: Boolean = False): Boolean;
+    procedure TellMoved;
+    function TextHeight: Integer;
+    function CanGlide: Boolean;
+    function AutoScrolling: Boolean;
+    function FramesNeeded: Boolean;
+    procedure RunFrames;
+    procedure ClockFrame(Sender: TObject);
+    { The px from the place's top down to the picture's, and the quarters of a pixel beyond. }
+    function ShownTop(out AQuarter: Integer): Integer;
+    procedure AutoScrollBy(AMicroseconds: Int64);
+    procedure EdgeScrollBy(ASeconds: Double);
+    { The position at (X, Y) of the picture: the boundary between two characters nearest to it
+      (ANearest), or the character it is on. }
+    function HitTest(X, Y: Integer; ANearest: Boolean): Integer;
+    procedure PressAt(Shift: TShiftState; X, Y: Integer);
+    procedure MarkTo(const P: TPoint);
+    procedure EndMarking;
+    procedure SelectionMoved(AFirst, ALast: Integer);
+    procedure MarksChanged;
+    function LineMarks(const ALine: TVisibleLine): TTextRanges;
     procedure UpdateAutoTimer;
     procedure AutoTimerTick(Sender: TObject);
     procedure ForgetReleasedButtons;
@@ -156,20 +219,27 @@ type
     function GroundUnderText(APainter: TTyPainter): Boolean;
     procedure DropBackLayer;
     function TextClip: TRect;
-    procedure PaintHighlight(APainter: TTyPainter; const ALines: TVisibleLines;
+    procedure PaintMarks(APainter: TTyPainter; const ALine: TVisibleLine;
       const AText: UnicodeString; ATop: Integer);
     procedure PaintLine(APainter: TTyPainter; const ALine: TVisibleLine;
       const AText: UnicodeString; AColor: TTyColor; ATop: Integer);
     procedure PaintLineSet(APainter: TTyPainter; const ALines: TVisibleLines; ATop: Integer;
       const AClip: TRect; AColor, AMarked: TTyColor);
-    procedure PaintEndMarker(APainter: TTyPainter; const ALines: TVisibleLines; AColor: TTyColor);
+    procedure PaintEndMarker(APainter: TTyPainter; ATop: Integer; AColor: TTyColor);
     procedure PaintLines(APainter: TTyPainter; AColor, AMarked: TTyColor);
-    function TextLayerKey(APainter: TTyPainter; AInk, AMarked: TTyColor): string;
-    function TextLayerIndex(const ALines: TVisibleLines): Integer;
-    procedure BuildTextLayer(APainter: TTyPainter; const ALines: TVisibleLines;
-      AInk, AMarked: TTyColor);
-    procedure PaintTextLayer(APainter: TTyPainter; AInk, AMarked: TTyColor);
-    procedure DropTextLayer;
+    // the text on one colour
+    function RingKey(AScale, APPI: Integer; AInk, AMarked: TTyColor): string;
+    function StripsFor(AAbove, ABelow: Integer): TRingStrips;
+    procedure PaintStrip(ABitmap: TBGRABitmap; AIndex: Integer);
+    procedure KeepText(AAbove, ABelow: Integer);
+    procedure PaintTextFromRing(APainter: TTyPainter; AInk, AMarked: TTyColor);
+    function ShowRing: Boolean;
+    procedure DropRing;
+    // the text on anything else
+    function KeptWords(APainter: TTyPainter; const ALine: TVisibleLine;
+      AInk: TTyColor): TBGRACustomBitmap;
+    procedure PaintKeptLines(APainter: TTyPainter; AInk, AMarked: TTyColor);
+    procedure DropKeptLines;
     procedure SetPaintCache(AValue: Boolean);
     procedure PaintWhole(ACanvas: TCanvas; const ARect, AFrame: TRect; APPI: Integer;
       AHasLines, ALive: Boolean);
@@ -179,6 +249,7 @@ type
     function GetStyleTypeKey: string; override;
     procedure Paint; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure DoExit; override;
     procedure CaptureChanged; override;
@@ -187,6 +258,7 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    procedure Invalidate; override;
     { nil clears; does not own ADoc. Stops auto turning, without OnAutoTurnStopped. }
     procedure SetDoc(ADoc: TTextDoc; AStartPos: Integer);
     procedure ApplySettings(const ASettings: TReaderSettings);
@@ -213,10 +285,17 @@ type
       background behind them, its text colour, if it has one, for them); ALength <= 0 clears
       the mark. SetDoc clears it too. }
     procedure SetHighlight(APos, ALength: Integer);
-    { The cell of the character at APos in client px: left and right from the layout widths,
-      top and bottom its line's box. An empty rect when that character is not on a visible
-      line. }
+    { The cell of the character at APos in client px, where the picture shows it: left and right
+      from the layout widths, top and bottom its line's box. An empty rect when that character
+      is not on a visible line. }
     function CharRect(APos: Integer): TRect;
+    { The character shown at (X, Y) of the client area, or the nearest one. }
+    function PositionAt(X, Y: Integer): Integer;
+    { The text marked, LF between paragraphs; '' for none. }
+    function SelectedText: UnicodeString;
+    procedure SelectAll;
+    procedure ClearSelection;
+    function HasSelection: Boolean;
     { Scrolls by ADelta device px, positive towards the end (at most ten page heights a call);
       down, it stops where the last line's bottom is on the text area's bottom edge. True, with
       OnPositionChanged, when the page moved. }
@@ -224,12 +303,7 @@ type
     { The last line of the book is in full view, counting a pixel offset. True without a book
       or with a book that has no lines: there is nothing further to show. }
     function AtEnd: Boolean;
-    { The text of the lines in full view: the lines of one paragraph joined without a break
-      (with the spaces the layout drops at a break), paragraphs separated by one LF; '' without
-      a book. }
-    function PageText: UnicodeString;
-    { The position after the last line in full view, where PageText's text ends: a position at
-      or past it is not on the page. The end of the text on the last page (AtEnd); Position when
+    { The position after the last line in full view: a position at or past it is not on the page. The end of the text on the last page (AtEnd); Position when
       no line is in full view; 0 without a book. }
     function PageEnd: Integer;
     { Turns the pages by itself, as the settings say: a line every AutoLineSeconds, a page every
@@ -244,6 +318,9 @@ type
     { Moves the page by what auto turning does in AElapsedMs; the timer's work, public for the
       tests. At the end of the book it stops, with OnAutoTurnStopped. }
     procedure AutoTurnStep(AElapsedMs: Integer);
+    { One frame, ASeconds after the last: moves what is moving and shows it. The clock's work,
+      public for the tests. }
+    procedure StepFrame(ASeconds: Double);
     property HasDoc: Boolean read GetHasDoc;
     property HighlightPos: Integer read FHighlightPos;
     property HighlightLength: Integer read FHighlightLength;
@@ -260,11 +337,22 @@ type
     property OnPositionChanged: TNotifyEvent read FOnPositionChanged write FOnPositionChanged;
     { Auto turning stopped because it reached the end of the book. }
     property OnAutoTurnStopped: TNotifyEvent read FOnAutoTurnStopped write FOnAutoTurnStopped;
-    { True (the default): frames are laid together from kept layers. False: every frame is
-      painted whole and nothing is kept, as before there were layers; for the tests. }
+    { The first position marked and the one after the last; the same without a selection. }
+    property SelectionStart: Integer read GetSelectionStart;
+    property SelectionEnd: Integer read GetSelectionEnd;
+    property OnSelectionChanged: TNotifyEvent read FOnSelectionChanged write FOnSelectionChanged;
+    { A double click marks the phrase it is on, a triple click the paragraph. Off where a click
+      turns the page. }
+    property MarksByClicks: Boolean read FMarksByClicks write FMarksByClicks;
+    { True (the default): frames are made from what is kept. False: every frame is painted whole
+      and nothing is kept; what the kept frames have to look like, for the tests. }
     property PaintCache: Boolean read FPaintCache write SetPaintCache;
-    { Counts the times the text layer was made; for the tests. }
-    property TextLayerBuilds: Integer read FTextLayerBuilds;
+    { Counts the lines painted to be kept; for the tests. }
+    property LinesPainted: Integer read FLinesPainted;
+    { The picture glides even without a window on screen, by StepFrame; for the tests. }
+    property GlideAlways: Boolean read FGlideAlways write FGlideAlways;
+    { The picture is not at the place yet. }
+    property Gliding: Boolean read GetGliding;
     { The picture the last frame drew; for the tests. }
     property DrawnPictureQuality: TPictureQuality read FDrawnPictureQuality;
   published
@@ -336,10 +424,17 @@ const
   CjkSample = $4E2D;   // the reference CJK glyph
   MaxPictureSide = 4096;   // a bigger picture is made smaller once, when it is read
   SettleMs = 200;          // a stretched picture is filtered this long after the last resize
-  ScrollTickMs = 30;       // the auto-turn timer in 'scroll' mode
-  StepTickMs = 100;        // in 'line' and 'page' mode
+  StepTickMs = 100;        // the auto-turn timer in 'line' and 'page' mode
+  RestPerPx = Int64(DefaultPPI) * 1000000;   // logical px a second x PPI x us, per device px
+  MaxFrameSeconds = 0.1;   // a longer gap between frames moves the page as far as this
+  NotifySeconds = 0.25;    // while the page moves by frames the window hears of it this often
+  GlidePages = 1.5;        // a move further than so many pages is shown at once
+  FarAway = 1 shl 24;      // px of the roll between two places not seen from one another
+  MarkSlop = 4;            // logical px a press may move before it marks text
+  EdgeGain = 12;           // px a second for every px the pointer is above or below the text
+  BlankStrip = -1;         // TRingStrip.Id: nothing,
+  EndStrip = -2;           // the end marker
   MaxTickGapMs = 1000;     // a longer gap between ticks (a stalled interface) counts as this
-  MaxBlankParas = 64;      // NextLineAfter looks this far past blank paragraphs
   ReaderViewCss =
     'TyReaderView { border-width: 0; border-radius: 0; } ' +
     'TyReaderView:focus { border-color: transparent; outline: 0px transparent; }';
@@ -475,12 +570,15 @@ begin
   TabStop := True;
   FWideWidths := TWideWidths.Create;
   FWideWidths.Sorted := True;
+  Cursor := crIBeam;
   FMeasurePPI := -1;
   FPicAge := -1;
-  FParaSpansIndex := -1;
+  FRoll := Int64(1) shl 40;
+  FMarksByClicks := True;
   FPaintCache := True;
   FAutoTimer := TTimer.Create(nil);
   FAutoTimer.Enabled := False;
+  FAutoTimer.Interval := StepTickMs;
   FAutoTimer.OnTimer := @AutoTimerTick;
   FSettleTimer := TTimer.Create(nil);
   FSettleTimer.Enabled := False;
@@ -491,14 +589,16 @@ end;
 
 destructor TTyReaderView.Destroy;
 begin
-  FreeAndNil(FAutoTimer);   // first: no tick reaches a view half gone
+  FreeAndNil(FClock);       // first: no frame or tick reaches a view half gone
+  FreeAndNil(FAutoTimer);
   FreeAndNil(FSettleTimer);
   FreeAndNil(FPager);
   FreeAndNil(FMeasureBmp);
   FreeAndNil(FWideWidths);
   DropPictures;
   FreeAndNil(FPicture);
-  DropTextLayer;
+  DropRing;
+  DropKeptLines;
   FreeAndNil(FFrame);
   inherited Destroy;
 end;
@@ -535,6 +635,21 @@ begin
     Result := FDoc.Length
   else
     Result := 0;
+end;
+
+function TTyReaderView.GetGliding: Boolean;
+begin
+  Result := FGlide.Moving;
+end;
+
+function TTyReaderView.GetSelectionStart: Integer;
+begin
+  Result := FSelection.First;
+end;
+
+function TTyReaderView.GetSelectionEnd: Integer;
+begin
+  Result := FSelection.Last;
 end;
 
 function TTyReaderView.CurrentPPI: Integer;
@@ -634,15 +749,22 @@ begin
   Result := EnsureGeometry(ClientWidth, ClientHeight, CurrentPPI);   // the size Paint renders
 end;
 
+{ Until the paint message this asks for has come, frames go through it too (ShowRing). }
+procedure TTyReaderView.Invalidate;
+begin
+  FStale := True;
+  inherited Invalidate;
+end;
+
 procedure TTyReaderView.RequestRepaint;
 begin
   if HandleAllocated then
     Invalidate;
 end;
 
-function TTyReaderView.Move(AMove: TPagerMove; AArg: Integer): Boolean;
+function TTyReaderView.Move(AMove: TPagerMove; AArg: Integer; AGlide: Boolean): Boolean;
 var
-  OldPos, OldOffset, OldAnchor: Integer;
+  OldPos, OldOffset, OldAnchor, Limit, Delta: Integer;
 begin
   Result := False;
   if not CheckGeometry then
@@ -666,69 +788,150 @@ begin
     Exit;
   Result := True;
   FLastMoveWasAuto := FAutoMoving;
-  RequestRepaint;
+  Limit := Round(GlidePages * TextHeight);
+  if FPager.PixelsFrom(OldPos, OldOffset, Limit, Delta) then
+    Inc(FRoll, Delta)
+  else
+  begin
+    Inc(FRoll, FarAway);   // none of the rows kept is one of these
+    AGlide := False;
+    FGlide.Stop;
+  end;
+  if FInFrame then
+  begin
+    FNotifyDue := True;    // the frame shows it, and tells of it in its time
+    Exit;
+  end;
+  if AGlide and CanGlide then
+  begin
+    FGlide.Add(Delta, Limit);
+    RunFrames;
+  end
+  else
+  begin
+    FGlide.Stop;
+    RequestRepaint;
+  end;
+  TellMoved;
+end;
+
+procedure TTyReaderView.TellMoved;
+begin
+  FNotifyDue := False;
+  FSinceNotify := 0;
   if Assigned(FOnPositionChanged) then
     FOnPositionChanged(Self);
 end;
 
-{ The lines of paragraph APara as the pager lays them out, kept while the layout stands. }
-function TTyReaderView.ParaSpans(APara: Integer): TLineSpans;
+{ --- frames --- }
+
+function TTyReaderView.TextHeight: Integer;
 begin
-  if (APara <> FParaSpansIndex) or (FParaSpansGen <> FLayoutGeneration) then
-  begin
-    FParaSpans := BreakParagraph(FDoc.Text, FDoc.ParaStart(APara), FDoc.ParaEnd(APara),
-      FLayoutParams, @CharWidth);
-    FParaSpansIndex := APara;
-    FParaSpansGen := FLayoutGeneration;
-  end;
-  Result := FParaSpans;
+  Result := Max(0, FTextArea.Bottom - FTextArea.Top);
 end;
 
-{ The line after ALine, with its Y counted as the pager counts it (the paragraph gap after a
-  paragraph's last line, nothing for a blank paragraph); False after the last line of the book,
-  or past MaxBlankParas blank paragraphs. }
-function TTyReaderView.NextLineAfter(const ALine: TVisibleLine; out ANext: TVisibleLine): Boolean;
-var
-  Spans: TLineSpans;
-  Para, Lo, Hi, Mid, Blank: Integer;
+function TTyReaderView.CanGlide: Boolean;
 begin
-  Result := False;
-  ANext := ALine;
-  Para := FDoc.ParaAt(ALine.Span.Start);
-  Spans := ParaSpans(Para);
-  // the line itself: the spans start in order
-  Lo := 0;
-  Hi := High(Spans);
-  while Lo < Hi do
+  Result := FGlideAlways or (HandleAllocated and IsWindowVisible(Handle));
+end;
+
+function TTyReaderView.AutoScrolling: Boolean;
+begin
+  Result := FAutoTurning and (FAutoPauses = []) and (FAutoMode = 'scroll');
+end;
+
+function TTyReaderView.FramesNeeded: Boolean;
+begin
+  Result := (FPager <> nil) and (FGlide.Moving or AutoScrolling or (FEdgeSpeed <> 0));
+end;
+
+procedure TTyReaderView.RunFrames;
+begin
+  if not HandleAllocated then
+    Exit;   // nothing to show; StepFrame is somebody's to call
+  if FClock = nil then
+    FClock := TFrameClock.Create(@ClockFrame);
+  if not FClock.Running then
   begin
-    Mid := (Lo + Hi + 1) div 2;
-    if Spans[Mid].Start <= ALine.Span.Start then
-      Lo := Mid
-    else
-      Hi := Mid - 1;
+    FFrameTime := FrameSeconds;
+    FClock.Run;
   end;
-  if (Hi < 0) or (Spans[Lo].Start <> ALine.Span.Start) then
-    Exit;
-  if Lo < High(Spans) then
+end;
+
+procedure TTyReaderView.ClockFrame(Sender: TObject);
+var
+  Now, Seconds: Double;
+begin
+  Now := FrameSeconds;
+  Seconds := Now - FFrameTime;
+  FFrameTime := Now;
+  StepFrame(Seconds);
+end;
+
+procedure TTyReaderView.StepFrame(ASeconds: Double);
+var
+  Needed: Boolean;
+  Ahead: Integer;
+begin
+  ASeconds := Max(0, Min(ASeconds, MaxFrameSeconds));
+  if CheckGeometry then
   begin
-    ANext.Span := Spans[Lo + 1];
-    ANext.Y := ALine.Y + FLineHeight;
-    Exit(True);
+    FInFrame := True;
+    try
+      if AutoScrolling then
+        AutoScrollBy(Round(ASeconds * 1000000));
+      if FEdgeSpeed <> 0 then
+        EdgeScrollBy(ASeconds);
+      FGlide.Step(ASeconds);
+    finally
+      FInFrame := False;
+    end;
+  end
+  else
+    FGlide.Stop;
+  FSinceNotify := FSinceNotify + ASeconds;
+  if FRing <> nil then
+    FRing.SetQuarters(AutoScrolling and (FRingScale = 1));
+  Needed := FramesNeeded;
+  if ShowRing then
+  begin
+    if Needed then
+    begin
+      Ahead := FLineHeight + FParaGap;   // the next line to come in, before it is needed
+      if FGlide.Rest < 0 then
+        KeepText(Ahead, 0)
+      else
+        KeepText(0, Ahead);
+    end;
+  end
+  else if HandleAllocated then
+  begin
+    Invalidate;
+    Update;
   end;
-  ANext.Y := ALine.Y + FLineHeight + Max(0, FParaGap);
-  Blank := 0;
-  repeat
-    Inc(Para);
-    if (Para >= FDoc.ParaCount) or (Blank > MaxBlankParas) then
-      Exit;
-    Spans := ParaSpans(Para);
-    Inc(Blank);
-  until Length(Spans) > 0;
-  ANext.Span := Spans[0];
-  Result := True;
+  if FNotifyDue and (not Needed or (FSinceNotify >= NotifySeconds)) then
+    TellMoved;
+  if not FramesNeeded and (FClock <> nil) then
+    FClock.Pause;
+end;
+
+function TTyReaderView.ShownTop(out AQuarter: Integer): Integer;
+var
+  Place: Double;
+begin
+  AQuarter := 0;
+  Place := -FGlide.Rest;
+  if FAutoTurning and (FAutoMode = 'scroll') then
+    Place := Place + FAutoRest / RestPerPx;
+  if not AutoScrolling or (FRing = nil) or not FRing.HasQuarters then
+    Exit(Round(Place));
+  Result := Floor(Place);
+  AQuarter := Min(3, Trunc((Place - Result) * 4));
 end;
 
 procedure TTyReaderView.SetDoc(ADoc: TTextDoc; AStartPos: Integer);
+var
+  HadSelection: Boolean;
 begin
   StopAutoTurn;
   FreeAndNil(FPager);
@@ -737,10 +940,15 @@ begin
   FWheelRest := 0;
   FHighlightPos := 0;
   FHighlightLength := 0;
-  FParaSpansIndex := -1;
-  FParaSpans := nil;
+  HadSelection := HasSelection;
+  EndMarking;
+  FSelection.Clear;
+  FGlide.Stop;
+  FNotifyDue := False;
   FLastMoveWasAuto := False;
-  DropTextLayer;
+  Inc(FRoll, FarAway);
+  DropRing;
+  DropKeptLines;
   if FDoc <> nil then
   begin
     FPager := TReaderPager.Create(FDoc);
@@ -748,8 +956,9 @@ begin
     FPager.GotoPos(AStartPos);
   end;
   RequestRepaint;
-  if Assigned(FOnPositionChanged) then
-    FOnPositionChanged(Self);
+  TellMoved;
+  if HadSelection and Assigned(FOnSelectionChanged) then
+    FOnSelectionChanged(Self);
 end;
 
 { Lays the book out again only when a setting the layout depends on changed; colours and the
@@ -779,6 +988,7 @@ begin
   if Relayout then
   begin
     FConfigured := False;
+    FGlide.Stop;
     CheckGeometry;
   end;
   RequestRepaint;
@@ -786,75 +996,77 @@ end;
 
 procedure TTyReaderView.GotoPos(APos: Integer);
 begin
-  Move(pmGotoPos, APos);
+  Move(pmGotoPos, APos, True);
 end;
 
+{ The picture stays under the hand that drags a thumb: no gliding after it. }
 procedure TTyReaderView.GotoProgress(AFraction: Double);
 begin
   if not CheckGeometry then
     Exit;
   if AFraction >= 1 then
-    GotoEnd
+    Move(pmGotoEnd)
   else
-    GotoPos(Round(Max(0, AFraction) * FDoc.Length));
+    Move(pmGotoPos, Round(Max(0, AFraction) * FDoc.Length));
 end;
 
 procedure TTyReaderView.NextLine;
 begin
-  Move(pmNextLine);
+  Move(pmNextLine, 1, True);
 end;
 
 procedure TTyReaderView.PrevLine;
 begin
-  Move(pmPrevLine);
+  Move(pmPrevLine, 1, True);
 end;
 
 procedure TTyReaderView.NextPage;
 begin
-  Move(pmNextPage);
+  Move(pmNextPage, 1, True);
 end;
 
 procedure TTyReaderView.PrevPage;
 begin
-  Move(pmPrevPage);
+  Move(pmPrevPage, 1, True);
 end;
 
 procedure TTyReaderView.NextParagraph;
 begin
-  Move(pmNextParagraph);
+  Move(pmNextParagraph, 1, True);
 end;
 
 procedure TTyReaderView.GotoStart;
 begin
-  Move(pmGotoStart);
+  Move(pmGotoStart, 1, True);
 end;
 
 procedure TTyReaderView.GotoEnd;
 begin
-  Move(pmGotoEnd);
+  Move(pmGotoEnd, 1, True);
 end;
 
 { --- auto turning --- }
 
-{ The timer runs while auto turning is on and nothing pauses it, at the pace of the mode; the
-  time it was off for is not counted. }
+{ While auto turning is on and nothing pauses it, lines and pages go by the timer (the time it
+  was off for is not counted) and scrolling by the frames. A page left between two pixels goes
+  back to the pixel it is on. }
 procedure TTyReaderView.UpdateAutoTimer;
 var
-  Interval: Integer;
   Run: Boolean;
 begin
   if FAutoTimer = nil then
     Exit;
-  if FSettings.AutoTurnMode = 'scroll' then
-    Interval := ScrollTickMs
-  else
-    Interval := StepTickMs;
-  if FAutoTimer.Interval <> Cardinal(Interval) then
-    FAutoTimer.Interval := Interval;
-  Run := FAutoTurning and (FAutoPauses = []);
+  Run := FAutoTurning and (FAutoPauses = []) and (FAutoMode <> 'scroll');
   if Run and not FAutoTimer.Enabled then
     FAutoTick := GetTickCount64;
   FAutoTimer.Enabled := Run;
+  if AutoScrolling then
+    RunFrames
+  else if (FAutoMode = 'scroll') and (FAutoRest <> 0) then
+  begin
+    FAutoRest := 0;
+    RequestRepaint;
+  end;
 end;
 
 procedure TTyReaderView.AutoTimerTick(Sender: TObject);
@@ -913,20 +1125,18 @@ end;
 
 procedure TTyReaderView.ReachedEnd;
 begin
+  if FNotifyDue then
+    TellMoved;   // where it stopped, before that it did
   StopAutoTurn;
   if Assigned(FOnAutoTurnStopped) then
     FOnAutoTurnStopped(Self);
 end;
 
-{ A line or a page each time its interval has gathered; in 'scroll' mode the device pixels the
-  speed gives, the fraction of a pixel kept for the next step. A move that cannot be made at the
-  end of the book stops it. }
+{ A line or a page each time its interval has gathered; in 'scroll' mode as many device pixels
+  as the speed gives. A move that cannot be made at the end of the book stops it. }
 procedure TTyReaderView.AutoTurnStep(AElapsedMs: Integer);
-const
-  RestPerPx = DefaultPPI * 1000;   // logical px a second x PPI x ms, per device px
 var
   Interval: Int64;
-  Px: Int64;
   Moved: Boolean;
 begin
   if not FAutoTurning or (FAutoPauses <> []) or (AElapsedMs <= 0) then
@@ -936,30 +1146,22 @@ begin
     StopAutoTurn;
     Exit;
   end;
+  if FAutoMode = 'scroll' then
+  begin
+    AutoScrollBy(Int64(AElapsedMs) * 1000);
+    Exit;
+  end;
   FAutoMoving := True;
   try
-    if FSettings.AutoTurnMode = 'scroll' then
-    begin
-      Inc(FAutoRest, Int64(AElapsedMs) * FSettings.AutoScrollSpeed * FCfgPPI);
-      Px := FAutoRest div RestPerPx;
-      if Px <= 0 then
-        Exit;
-      Dec(FAutoRest, Px * RestPerPx);
-      Moved := Move(pmScrollPixels, Integer(Min(Px, MaxInt)));
-      // a handler may have stopped it, or opened another book
-      if FAutoTurning and not Moved and FPager.AtEnd then
-        ReachedEnd;
-      Exit;
-    end;
     Interval := AutoIntervalMs(FSettings);
     Inc(FAutoRest, AElapsedMs);
     while FAutoTurning and (FAutoRest >= Interval) do
     begin
       Dec(FAutoRest, Interval);
-      if FSettings.AutoTurnMode = 'page' then
-        Moved := Move(pmNextPage)
+      if FAutoMode = 'page' then
+        Moved := Move(pmNextPage, 1, True)
       else
-        Moved := Move(pmNextLine);
+        Moved := Move(pmNextLine, 1, True);
       if not FAutoTurning then
         Break;
       if not Moved then
@@ -972,6 +1174,208 @@ begin
   finally
     FAutoMoving := False;
   end;
+end;
+
+{ The whole pixels move the place; the rest is kept for the next step, and shown (ShownTop). }
+procedure TTyReaderView.AutoScrollBy(AMicroseconds: Int64);
+var
+  Px: Int64;
+  Moved: Boolean;
+begin
+  Inc(FAutoRest, AMicroseconds * FSettings.AutoScrollSpeed * FCfgPPI);
+  Px := FAutoRest div RestPerPx;
+  if Px <= 0 then
+    Exit;
+  Dec(FAutoRest, Px * RestPerPx);
+  FAutoMoving := True;
+  try
+    Moved := Move(pmScrollPixels, Integer(Min(Px, MaxInt)));
+    // a handler may have stopped it, or opened another book
+    if FAutoTurning and not Moved and FPager.AtEnd then
+      ReachedEnd;
+  finally
+    FAutoMoving := False;
+  end;
+end;
+
+{ --- marking text --- }
+
+function TTyReaderView.HitTest(X, Y: Integer; ANearest: Boolean): Integer;
+var
+  Lines: TVisibleLines;
+  AtTheEnd: Boolean;
+  I, P, N, W, Edge, Shown, Quarter, LineEnd: Integer;
+begin
+  Result := FPager.TopPos;
+  Shown := ShownTop(Quarter);
+  Lines := FPager.LinesBetween(Shown, Shown + Max(1, TextHeight), AtTheEnd);
+  if Length(Lines) = 0 then
+    Exit;
+  Y := Y - FTextArea.Top + Shown;
+  I := 0;
+  while (I < High(Lines)) and (Y >= Lines[I + 1].Y) do
+    Inc(I);
+  P := Lines[I].Span.Start;
+  LineEnd := P + Lines[I].Span.Len;
+  if ANearest and AtTheEnd and (I = High(Lines)) and (Y >= Lines[I].Y + FLineHeight) then
+    Exit(LineEnd);   // under the last line of the book
+  Edge := FTextArea.Left + Lines[I].Span.Indent;
+  Result := P;
+  while P < LineEnd do
+  begin
+    W := CharWidth(CodePointAt(FDoc.Text, P, LineEnd, N)) + FLetterSpacing;
+    Result := P;
+    if ANearest and (X < Edge + W div 2) or not ANearest and (X < Edge + W) then
+      Exit;
+    Inc(Edge, W);
+    Inc(P, N);
+  end;
+  if ANearest then
+    Result := LineEnd;
+end;
+
+function TTyReaderView.PositionAt(X, Y: Integer): Integer;
+begin
+  Result := 0;
+  if CheckGeometry then
+    Result := HitTest(X, Y, False);
+end;
+
+procedure TTyReaderView.PressAt(Shift: TShiftState; X, Y: Integer);
+var
+  First, Last: Integer;
+begin
+  if not CheckGeometry then
+    Exit;
+  First := FSelection.First;
+  Last := FSelection.Last;
+  FMarking := True;
+  FMarkFrom := Point(X, Y);
+  FMarkAt := FMarkFrom;
+  if ssShift in Shift then
+    FSelection.ExtendTo(FDoc.Text, HitTest(X, Y, True))
+  else if FMarksByClicks and (Shift * [ssTriple, ssQuad] <> []) then
+    FSelection.Start(FDoc.Text, HitTest(X, Y, False), suPara)
+  else if FMarksByClicks and (ssDouble in Shift) then
+    FSelection.Start(FDoc.Text, HitTest(X, Y, False), suPhrase)
+  else
+    FSelection.Start(FDoc.Text, HitTest(X, Y, True));
+  SelectionMoved(First, Last);
+end;
+
+procedure TTyReaderView.MarkTo(const P: TPoint);
+var
+  First, Last: Integer;
+begin
+  First := FSelection.First;
+  Last := FSelection.Last;
+  FSelection.ExtendTo(FDoc.Text, HitTest(P.X, P.Y, FSelection.MarksBy = suChar));
+  SelectionMoved(First, Last);
+end;
+
+{ The pointer held above or below the text pulls it past, the faster the further away. }
+procedure TTyReaderView.EdgeScrollBy(ASeconds: Double);
+var
+  Px: Integer;
+begin
+  FEdgeRest := FEdgeRest + FEdgeSpeed * ASeconds;
+  Px := Trunc(FEdgeRest);
+  if Px = 0 then
+    Exit;
+  FEdgeRest := FEdgeRest - Px;
+  Move(pmScrollPixels, Px);
+  MarkTo(FMarkAt);
+end;
+
+procedure TTyReaderView.EndMarking;
+begin
+  FMarking := False;
+  FEdgeSpeed := 0;
+  FEdgeRest := 0;
+end;
+
+procedure TTyReaderView.SelectionMoved(AFirst, ALast: Integer);
+begin
+  if (FSelection.First = AFirst) and (FSelection.Last = ALast)
+    or FSelection.IsEmpty and (ALast <= AFirst) then
+    Exit;
+  MarksChanged;
+  if Assigned(FOnSelectionChanged) then
+    FOnSelectionChanged(Self);
+end;
+
+procedure TTyReaderView.MarksChanged;
+begin
+  if not FInFrame and not ShowRing then
+    RequestRepaint;
+end;
+
+function TTyReaderView.HasSelection: Boolean;
+begin
+  Result := not FSelection.IsEmpty;
+end;
+
+function TTyReaderView.SelectedText: UnicodeString;
+begin
+  Result := '';
+  if HasSelection then
+    Result := Copy(FDoc.Text, FSelection.First + 1, FSelection.Length);
+end;
+
+procedure TTyReaderView.SelectAll;
+var
+  First, Last: Integer;
+begin
+  if FDoc = nil then
+    Exit;
+  First := FSelection.First;
+  Last := FSelection.Last;
+  FSelection.SelectAll(FDoc.Length);
+  SelectionMoved(First, Last);
+end;
+
+procedure TTyReaderView.ClearSelection;
+var
+  First, Last: Integer;
+begin
+  First := FSelection.First;
+  Last := FSelection.Last;
+  FSelection.Clear;
+  SelectionMoved(First, Last);
+end;
+
+{ The parts of ALine that are marked, selected or the search's, in order and apart. }
+function TTyReaderView.LineMarks(const ALine: TVisibleLine): TTextRanges;
+
+  procedure Add(AFirst, ALast: Integer);
+  var
+    Swap: TTextRange;
+  begin
+    AFirst := Max(AFirst, ALine.Span.Start);
+    ALast := Min(ALast, ALine.Span.Start + ALine.Span.Len);
+    if AFirst >= ALast then
+      Exit;
+    if (Length(Result) = 1) and (AFirst <= Result[0].Last) and (ALast >= Result[0].First) then
+    begin
+      Result[0].First := Min(Result[0].First, AFirst);
+      Result[0].Last := Max(Result[0].Last, ALast);
+      Exit;
+    end;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)].First := AFirst;
+    Result[High(Result)].Last := ALast;
+    if (Length(Result) = 2) and (AFirst < Result[0].First) then
+    begin
+      Swap := Result[0];
+      Result[0] := Result[1];
+      Result[1] := Swap;
+    end;
+  end;
+
+begin
+  Result := nil;
+  Add(FSelection.First, FSelection.Last);
+  Add(FHighlightPos, FHighlightPos + FHighlightLength);
 end;
 
 { --- colours --- }
@@ -988,7 +1392,7 @@ begin
 end;
 
 { The one place the text colours are decided. AText, for the body and the end marker: the
-  scheme's text colour, the theme's under 'theme'. AMarked, for highlighted text: the colour
+  scheme's text colour, the theme's under 'theme'. AMarked, for marked text: the colour
   the theme gives TyTextSelection, AText when it gives none. }
 procedure TTyReaderView.TextColors(const AStyle: TTyStyleSet; out AText, AMarked: TTyColor);
 var
@@ -998,15 +1402,12 @@ begin
   if not ActiveScheme(Back, AText) then
     AText := AStyle.TextColor;
   AMarked := AText;
-  if FHighlightLength > 0 then
-  begin
-    Sel := ActiveController.Model.ResolveStyle('TyTextSelection', '', []);
-    if tpTextColor in Sel.Present then
-      AMarked := Sel.TextColor;
-  end;
+  Sel := ActiveController.Model.ResolveStyle('TyTextSelection', '', []);
+  if tpTextColor in Sel.Present then
+    AMarked := Sel.TextColor;
 end;
 
-{ The fill behind highlighted text: the background of the theme's TyTextSelection, as TTyEdit
+{ The fill behind marked text: the background of the theme's TyTextSelection, as TTyEdit
   fills selected text. }
 function TTyReaderView.SelectionFill: TTyFill;
 begin
@@ -1542,25 +1943,19 @@ begin
   end;
 end;
 
-{ Fills the highlighted part of every line of ALines, their Y counted from ATop, the line's full
-  height, in the background colour of the theme's TyTextSelection (as TTyEdit fills selected
-  text). }
-procedure TTyReaderView.PaintHighlight(APainter: TTyPainter; const ALines: TVisibleLines;
+{ Fills the marked parts of ALine, its Y counted from ATop, the line's full height, in the
+  background colour of the theme's TyTextSelection (as TTyEdit fills selected text). }
+procedure TTyReaderView.PaintMarks(APainter: TTyPainter; const ALine: TVisibleLine;
   const AText: UnicodeString; ATop: Integer);
 var
-  Fill: TTyFill;
-  I, X1, X2, LineTop, HighlightEnd: Integer;
+  Ranges: TTextRanges;
+  I, X1, X2: Integer;
 begin
-  if FHighlightLength <= 0 then
-    Exit;
-  HighlightEnd := FHighlightPos + FHighlightLength;
-  Fill := SelectionFill;
-  for I := 0 to High(ALines) do
-    if CellsExtent(ALines[I], AText, FHighlightPos, HighlightEnd, X1, X2) then
-    begin
-      LineTop := ATop + ALines[I].Y;
-      APainter.FillBackground(Rect(X1, LineTop, X2, LineTop + FLineHeight), Fill, 0);
-    end;
+  Ranges := LineMarks(ALine);
+  for I := 0 to High(Ranges) do
+    if CellsExtent(ALine, AText, Ranges[I].First, Ranges[I].Last, X1, X2) then
+      APainter.FillBackground(Rect(X1, ATop + ALine.Y, X2, ATop + ALine.Y + FLineHeight),
+        SelectionFill, 0);
 end;
 
 { One line in AColor, its Y counted from ATop: in one run, or with letter spacing a glyph at a
@@ -1594,15 +1989,15 @@ begin
   end;
 end;
 
-{ ALines, their Y counted from ATop, clipped to AClip (layout px): AColor, the highlighted
-  characters in AMarked on the highlight's fill. }
+{ ALines, their Y counted from ATop, clipped to AClip (layout px): AColor, the marked
+  characters in AMarked on the marks' fill. }
 procedure TTyReaderView.PaintLineSet(APainter: TTyPainter; const ALines: TVisibleLines;
   ATop: Integer; const AClip: TRect; AColor, AMarked: TTyColor);
 var
-  I, X1, X2: Integer;
+  I, J, X, X1, X2: Integer;
   DocText: UnicodeString;
   OldClip, Clip: TRect;
-  Marked: Boolean;
+  Ranges: TTextRanges;
 
   // ALine drawn whole in AInk, but only its pixels between ALeft and ARight show
   procedure PaintPart(const ALine: TVisibleLine; ALeft, ARight: Integer; AInk: TTyColor);
@@ -1618,196 +2013,356 @@ begin
   OldClip := APainter.Bitmap.ClipRect;
   Clip := APainter.Dev(AClip);
   APainter.Bitmap.ClipRect := Clip;
-  Marked := (FHighlightLength > 0) and (AMarked <> AColor);
   try
     // behind all the text, so no fill covers a glyph that reaches into the next line's box
-    PaintHighlight(APainter, ALines, DocText, ATop);
     for I := 0 to High(ALines) do
-      if Marked and CellsExtent(ALines[I], DocText, FHighlightPos,
-        FHighlightPos + FHighlightLength, X1, X2) then
+      PaintMarks(APainter, ALines[I], DocText, ATop);
+    for I := 0 to High(ALines) do
+    begin
+      Ranges := nil;
+      if AMarked <> AColor then
+        Ranges := LineMarks(ALines[I]);
+      if Length(Ranges) = 0 then
       begin
-        // the same glyphs at the same places, the colour changing at the highlight's edges
-        PaintPart(ALines[I], 0, X1, AColor);
-        PaintPart(ALines[I], X1, X2, AMarked);
-        PaintPart(ALines[I], X2, FCfgWidth, AColor);
-        APainter.Bitmap.ClipRect := Clip;
-      end
-      else
         PaintLine(APainter, ALines[I], DocText, AColor, ATop);
+        Continue;
+      end;
+      // the same glyphs at the same places, the colour changing at the marks' edges
+      X := 0;
+      for J := 0 to High(Ranges) do
+        if CellsExtent(ALines[I], DocText, Ranges[J].First, Ranges[J].Last, X1, X2) then
+        begin
+          PaintPart(ALines[I], X, X1, AColor);
+          PaintPart(ALines[I], X1, X2, AMarked);
+          X := X2;
+        end;
+      PaintPart(ALines[I], X, FCfgWidth, AColor);
+      APainter.Bitmap.ClipRect := Clip;
+    end;
   finally
     APainter.Bitmap.ClipRect := OldClip;
   end;
 end;
 
-{ Under the last line, when the last page is shown line-aligned and there is room: the end of
-  the book, faint. }
-procedure TTyReaderView.PaintEndMarker(APainter: TTyPainter; const ALines: TVisibleLines;
-  AColor: TTyColor);
+{ Under the last line of the book, a line of its own from ATop on, faint. }
+procedure TTyReaderView.PaintEndMarker(APainter: TTyPainter; ATop: Integer; AColor: TTyColor);
 var
-  Y: Integer;
   Faint: TTyColor;
-  OldClip: TRect;
 begin
-  if (Length(ALines) = 0) or (FPager.TopOffset <> 0) or not FPager.AtEnd then
-    Exit;
-  Y := ALines[High(ALines)].Y + FLineHeight + FParaGap;
-  if Y + FLineHeight > FTextArea.Bottom - FTextArea.Top then
-    Exit;
   Faint := (AColor and $00FFFFFF) or (((AColor shr 24) div 2) shl 24);
-  OldClip := APainter.Bitmap.ClipRect;
-  APainter.Bitmap.ClipRect := APainter.Dev(TextClip);
-  try
-    APainter.DrawText(Rect(FTextArea.Left, FTextArea.Top + Y, FTextArea.Right,
-      FTextArea.Top + Y + FLineHeight), rsEndOfBook, FFontName, FSettings.FontSize, 400,
-      Faint, taCenter, tlTop, False);
-  finally
-    APainter.Bitmap.ClipRect := OldClip;
-  end;
+  APainter.DrawText(Rect(FTextArea.Left, ATop, FTextArea.Right, ATop + FLineHeight),
+    rsEndOfBook, FFontName, FSettings.FontSize, 400, Faint, taCenter, tlTop, False);
 end;
 
-{ The visible lines painted straight on the frame: AColor, the highlighted characters in
-  AMarked. }
+{ The lines where the picture is, painted straight on the frame: AColor, the marked characters
+  in AMarked. }
 procedure TTyReaderView.PaintLines(APainter: TTyPainter; AColor, AMarked: TTyColor);
 var
   Lines: TVisibleLines;
+  AtTheEnd: Boolean;
+  Shown, Quarter: Integer;
+  OldClip: TRect;
 begin
-  Lines := FPager.VisibleLines;
-  PaintLineSet(APainter, Lines, FTextArea.Top, TextClip, AColor, AMarked);
-  PaintEndMarker(APainter, Lines, AColor);
-end;
-
-{ Everything the text layer's pixels depend on but its lines: the layout (book, size, PPI,
-  font, spacing), the device scale, the inks, the highlight and its fill, the colour it is
-  painted on, and whether the desktop lays text down in subpixels. }
-function TTyReaderView.TextLayerKey(APainter: TTyPainter; AInk, AMarked: TTyColor): string;
-begin
-  Result := Format('%d %d %d %x %x %d %d %x %s', [FLayoutGeneration, APainter.DeviceScale,
-    APainter.PPI, Cardinal(AInk), Cardinal(AMarked), FHighlightPos, FHighlightLength,
-    PLongWord(@FGround)^, BoolToStr(TyKeptTextBySubpixels, True)]);
-  if FHighlightLength > 0 then
-    Result := Result + Format(' %x', [Cardinal(SelectionFill.Color)]);
-end;
-
-{ Where the first of ALines is on the text layer, -1 when the layer does not hold them all. }
-function TTyReaderView.TextLayerIndex(const ALines: TVisibleLines): Integer;
-var
-  I, Last: Integer;
-begin
-  Result := -1;
-  for I := 0 to High(FTextLines) do
-    if FTextLines[I].Span.Start = ALines[0].Span.Start then
-    begin
-      Last := I + High(ALines);
-      if (Last <= High(FTextLines))
-        and (FTextLines[Last].Span.Start = ALines[High(ALines)].Span.Start) then
-        Result := I;
-      Exit;
-    end;
-end;
-
-{ The text layer: ALines and the lines below them until the next one would only come in after
-  a scroll of a whole line, painted on FGround as the frame would have them, highlight and all.
-  The sheet of the layer before is painted on again when it has the size. }
-procedure TTyReaderView.BuildTextLayer(APainter: TTyPainter; const ALines: TVisibleLines;
-  AInk, AMarked: TTyColor);
-var
-  Lines: TVisibleLines;
-  Next: TVisibleLine;
-  I, N, FirstY, W, H, S: Integer;
-  LP: TTyPainter;
-  Sheet: TBGRABitmap;
-begin
-  Inc(FTextLayerBuilds);
-  Lines := Copy(ALines);
-  N := Length(Lines);
-  while NextLineAfter(Lines[N - 1], Next)
-    and (Next.Y < FTextArea.Bottom - FTextArea.Top + FLineHeight) do
-  begin
-    SetLength(Lines, N + 1);
-    Lines[N] := Next;
-    Inc(N);
-  end;
-  FirstY := Lines[0].Y;
-  for I := 0 to N - 1 do
-    Dec(Lines[I].Y, FirstY);
-  W := FCfgWidth;
-  H := Lines[N - 1].Y + FLineHeight;
-  S := APainter.DeviceScale;
-  Sheet := FTextSheet;
-  FTextSheet := nil;
-  DropTextLayer;
-  if (Sheet <> nil) and (Sheet.Width = W * S) and (Sheet.Height = H * S) then
-  begin
-    Sheet.NoClip;
-    Sheet.Fill(FGround);
-  end
-  else
-  begin
-    FreeAndNil(Sheet);
-    Sheet := TBGRABitmap.Create(W * S, H * S, FGround);
-  end;
-  FTextSheet := Sheet;
-  FTextLines := Lines;
-  LP := TTyPainter.Create;
-  try
-    LP.BeginPaintOnScaled(nil, Rect(0, 0, W, H), APainter.PPI, FTextSheet, CanvasScale(S));
-    PaintLineSet(LP, Lines, 0, Rect(0, 0, W, H), AInk, AMarked);
-    LP.EndPaint;
-  finally
-    LP.Free;
-  end;
-end;
-
-{ The visible lines: on a ground of one colour from the text layer, made again first unless it
-  holds them all for these inks, highlight and layout, copied to where the page has moved them
-  and cut to the text's rows; on any other ground painted straight on it. }
-procedure TTyReaderView.PaintTextLayer(APainter: TTyPainter; AInk, AMarked: TTyColor);
-var
-  Lines: TVisibleLines;
-  Key: string;
-  First, OriginY, SrcTop, SrcBottom, DstY: Integer;
-  Clip: TRect;
-begin
-  if not GroundUnderText(APainter) then
-  begin
-    DropTextLayer;
-    PaintLines(APainter, AInk, AMarked);
-    Exit;
-  end;
-  Lines := FPager.VisibleLines;
+  Shown := ShownTop(Quarter);
+  Lines := FPager.LinesBetween(Shown, Shown + TextHeight, AtTheEnd);
   if Length(Lines) = 0 then
     Exit;
-  Key := TextLayerKey(APainter, AInk, AMarked);
-  First := -1;
-  if Key = FTextKey then
-    First := TextLayerIndex(Lines);
-  if First < 0 then
-  begin
-    BuildTextLayer(APainter, Lines, AInk, AMarked);
-    FTextKey := Key;
-    First := 0;
+  PaintLineSet(APainter, Lines, FTextArea.Top - Shown, TextClip, AColor, AMarked);
+  if not AtTheEnd then
+    Exit;
+  OldClip := APainter.Bitmap.ClipRect;
+  APainter.Bitmap.ClipRect := APainter.Dev(TextClip);
+  try
+    PaintEndMarker(APainter, FTextArea.Top - Shown + Lines[High(Lines)].Y + FLineHeight
+      + Lines[High(Lines)].Gap, AColor);
+  finally
+    APainter.Bitmap.ClipRect := OldClip;
   end;
-  // where the layer's top is on the frame, layout px
-  OriginY := FTextArea.Top + Lines[0].Y - FTextLines[First].Y;
-  Clip := APainter.Dev(TextClip);
-  DstY := APainter.Dev(OriginY);
-  SrcTop := Max(0, Clip.Top - DstY);
-  SrcBottom := Min(FTextSheet.Height, Clip.Bottom - DstY);
-  // not the lines after the visible ones: at a whole line the one that does not fit is not
-  // shown in the room left at the foot (with an offset it starts at the text's bottom anyway)
-  if First + Length(Lines) <= High(FTextLines) then
-    SrcBottom := Min(SrcBottom, APainter.Dev(FTextLines[First + Length(Lines)].Y));
-  if SrcTop < SrcBottom then
-    APainter.Bitmap.PutImagePart(0, DstY + SrcTop, FTextSheet,
-      Rect(0, SrcTop, FTextSheet.Width, SrcBottom), dmSet);
-  PaintEndMarker(APainter, Lines, AInk);
 end;
 
-procedure TTyReaderView.DropTextLayer;
+{ --- the text on one colour --- }
+
+{ Everything a kept line's pixels depend on but the line and its marks: the layout (book, size,
+  PPI, font, spacing), the device scale, the inks, the marks' fill, the colour it is painted
+  on, and whether the desktop lays text down in subpixels. }
+function TTyReaderView.RingKey(AScale, APPI: Integer; AInk, AMarked: TTyColor): string;
 begin
-  FTextKey := '';
-  FTextLines := nil;
-  FreeAndNil(FTextSheet);
+  Result := Format('%d %d %d %x %x %x %x %s', [FLayoutGeneration, AScale, APPI, Cardinal(AInk),
+    Cardinal(AMarked), Cardinal(SelectionFill.Color), PLongWord(@FGround)^,
+    BoolToStr(TyKeptTextBySubpixels, True)]);
+end;
+
+{ The strips of the roll that cover the picture's text area, a row more, and AAbove and ABelow
+  px beyond it (layout px): blank above the book, its lines with the gaps under them, the end
+  marker and blank below. Leaves the lines in FStripLines. }
+function TTyReaderView.StripsFor(AAbove, ABelow: Integer): TRingStrips;
+var
+  Strips: TRingStrips;
+  Lines: TVisibleLines;
+  AtTheEnd: Boolean;
+  I, Y, FirstRow, LastRow, Quarter: Integer;
+
+  procedure Add(AId, AHeight: Integer);
+  var
+    N: Integer;
+  begin
+    N := Length(Strips);
+    SetLength(Strips, N + 1);
+    SetLength(FStripLines, N + 1);
+    Strips[N] := Default(TRingStrip);
+    Strips[N].Top := (FRoll + Y) * FRingScale;
+    Strips[N].Height := AHeight * FRingScale;
+    Strips[N].Id := AId;
+    Inc(Y, AHeight);
+  end;
+
+  procedure AddLine(const ALine: TVisibleLine);
+  var
+    Ranges: TTextRanges;
+    J: Integer;
+  begin
+    Add(ALine.Span.Start, FLineHeight + ALine.Gap);
+    FStripLines[High(FStripLines)] := ALine;
+    Ranges := LineMarks(ALine);
+    for J := 0 to High(Ranges) do
+    begin
+      Strips[High(Strips)].Marks[J].First := Ranges[J].First;
+      Strips[High(Strips)].Marks[J].Last := Ranges[J].Last;
+    end;
+  end;
+
+begin
+  Strips := nil;
+  FStripLines := nil;
+  FirstRow := ShownTop(Quarter);
+  LastRow := FirstRow + TextHeight + 1 + ABelow;
+  Dec(FirstRow, AAbove);
+  Lines := FPager.LinesBetween(FirstRow, LastRow, AtTheEnd);
+  Y := FirstRow;
+  if (Length(Lines) > 0) and (Lines[0].Y > FirstRow) then
+    Add(BlankStrip, Lines[0].Y - FirstRow)
+  else if Length(Lines) > 0 then
+    Y := Lines[0].Y;
+  for I := 0 to High(Lines) do
+    AddLine(Lines[I]);
+  if AtTheEnd and (Length(Lines) > 0) and (Y < LastRow) then
+    Add(EndStrip, FLineHeight);
+  if Y < LastRow then
+    Add(BlankStrip, LastRow - Y);
+  Result := Strips;
+end;
+
+procedure TTyReaderView.PaintStrip(ABitmap: TBGRABitmap; AIndex: Integer);
+var
+  P: TTyPainter;
+  Lines: TVisibleLines = nil;
+  Frame: TRect;
+begin
+  if FStrips[AIndex].Id = BlankStrip then
+    Exit;
+  Frame := Rect(0, 0, FCfgWidth, ABitmap.Height div FRingScale);
+  P := TTyPainter.Create;
+  try
+    P.BeginPaintOnScaled(nil, Frame, FPaintPPI, ABitmap, CanvasScale(FRingScale));
+    if FStrips[AIndex].Id = EndStrip then
+      PaintEndMarker(P, 0, FInk)
+    else
+    begin
+      SetLength(Lines, 1);
+      Lines[0] := FStripLines[AIndex];
+      Lines[0].Y := 0;
+      PaintLineSet(P, Lines, 0, Frame, FInk, FMarkedInk);
+      Inc(FLinesPainted);
+    end;
+    P.EndPaint;
+  finally
+    P.Free;
+  end;
+end;
+
+procedure TTyReaderView.KeepText(AAbove, ABelow: Integer);
+begin
+  FStrips := StripsFor(AAbove, ABelow);
+  FRing.Keep(FStrips, @PaintStrip);
+end;
+
+procedure TTyReaderView.PaintTextFromRing(APainter: TTyPainter; AInk, AMarked: TTyColor);
+var
+  Key: string;
+  S, W, H, Shown, Quarter: Integer;
+begin
+  if TextHeight = 0 then
+    Exit;
+  S := APainter.DeviceScale;
+  W := FCfgWidth * S;
+  // the page, the lines cut at its edges, and some to come in
+  H := (TextHeight + 8 * (FLineHeight + FParaGap + 1)) * S;
+  Key := RingKey(S, APainter.PPI, AInk, AMarked);
+  if (FRing = nil) or (FRingKey <> Key) or (FRing.Width <> W) or (FRing.Height <> H) then
+  begin
+    DropRing;
+    FRing := TTextRing.Create(W, H, FGround);
+    FRing.SetQuarters(AutoScrolling and (S = 1));
+    FRingKey := Key;
+    FRingScale := S;
+  end;
+  FPaintPPI := APainter.PPI;
+  FInk := AInk;
+  FMarkedInk := AMarked;
+  KeepText(0, 0);
+  Shown := ShownTop(Quarter);
+  FRing.CopyTo(APainter.Bitmap, FTextArea.Top * S, TextHeight * S, (FRoll + Shown) * S, Quarter);
+end;
+
+{ The page as it is now, from the ring straight to the window: one copy. False when that would
+  not be all there is to do, or not on this platform: the page has to be painted. }
+function TTyReaderView.ShowRing: Boolean;
+var
+  Shown, Quarter: Integer;
+  Ink, Marked: TTyColor;
+begin
+  Result := False;
+  if FStale or not FDirect or (FRing = nil) or not HandleAllocated or not CheckGeometry then
+    Exit;
+  TextColors(CurrentStyle, Ink, Marked);
+  if RingKey(FRingScale, FCfgPPI, Ink, Marked) <> FRingKey then
+    Exit;
+  KeepText(0, 0);
+  Shown := ShownTop(Quarter);
+  Result := FRing.ShowIn(Self, FTextArea.Top, TextHeight, FRoll + Shown, Quarter);
+end;
+
+procedure TTyReaderView.DropRing;
+begin
+  FreeAndNil(FRing);
+  FRingKey := '';
+  FStripLines := nil;
+  FStrips := nil;
+  FDirect := False;
+end;
+
+{ --- the text on anything else --- }
+
+{ ALine's words in AInk, kept to be laid on whatever ground a frame has. }
+function TTyReaderView.KeptWords(APainter: TTyPainter; const ALine: TVisibleLine;
+  AInk: TTyColor): TBGRACustomBitmap;
+var
+  I, S: Integer;
+  Line: TVisibleLine;
+  DrawWith: TTyColor;
+  Bmp: TBGRABitmap;
+  P: TTyPainter;
+begin
+  for I := 0 to High(FKeptLines) do
+    if (FKeptLines[I].Start = ALine.Span.Start) and (FKeptLines[I].Ink = AInk) then
+    begin
+      FKeptLines[I].Age := FKeptAge;
+      Exit(FKeptLines[I].Words);
+    end;
+  S := APainter.DeviceScale;
+  Bmp := TyKeptTextBitmap(FCfgWidth * S, FLineHeight * S, AInk, TyKeptTextBySubpixels, DrawWith);
+  P := nil;
+  try
+    P := TTyPainter.Create;
+    P.BeginPaintOnScaled(nil, Rect(0, 0, FCfgWidth, FLineHeight), APainter.PPI, Bmp,
+      CanvasScale(S));
+    Line := ALine;
+    Line.Y := 0;
+    PaintLine(P, Line, FDoc.Text, DrawWith, 0);
+    P.EndPaint;
+    Result := TyKeptTextOf(Bmp);
+  finally
+    P.Free;
+    Bmp.Free;
+  end;
+  Inc(FLinesPainted);
+  SetLength(FKeptLines, Length(FKeptLines) + 1);
+  I := High(FKeptLines);
+  FKeptLines[I].Start := ALine.Span.Start;
+  FKeptLines[I].Ink := AInk;
+  FKeptLines[I].Words := Result;
+  FKeptLines[I].Age := FKeptAge;
+end;
+
+{ What PaintLines paints, the words from the ones kept. Those not used for a few frames go. }
+procedure TTyReaderView.PaintKeptLines(APainter: TTyPainter; AInk, AMarked: TTyColor);
+const
+  KeepFrames = 30;
+var
+  Key: string;
+  Lines: TVisibleLines;
+  Ranges: TTextRanges;
+  AtTheEnd: Boolean;
+  Shown, Quarter, TopY, I, J, X, X1, X2: Integer;
+  OldClip: TRect;
+
+  procedure Lay(ALeft, ARight: Integer; AColor: TTyColor);
+  begin
+    if ALeft >= ARight then
+      Exit;
+    APainter.Bitmap.ClipRect := APainter.Dev(Rect(ALeft, TextClip.Top, ARight, TextClip.Bottom));
+    TyLayKeptText(APainter.Bitmap, KeptWords(APainter, Lines[I], AColor), 0,
+      APainter.Dev(TopY + Lines[I].Y), AColor, TyKeptTextBySubpixels);
+  end;
+
+begin
+  Key := Format('%d %d %d %s', [FLayoutGeneration, APainter.DeviceScale, APainter.PPI,
+    BoolToStr(TyKeptTextBySubpixels, True)]);
+  if Key <> FKeptKey then
+    DropKeptLines;
+  FKeptKey := Key;
+  Inc(FKeptAge);
+  Shown := ShownTop(Quarter);
+  Lines := FPager.LinesBetween(Shown, Shown + TextHeight, AtTheEnd);
+  if Length(Lines) = 0 then
+    Exit;
+  TopY := FTextArea.Top - Shown;
+  OldClip := APainter.Bitmap.ClipRect;
+  APainter.Bitmap.ClipRect := APainter.Dev(TextClip);
+  try
+    for I := 0 to High(Lines) do
+      PaintMarks(APainter, Lines[I], FDoc.Text, TopY);
+    if AtTheEnd then
+      PaintEndMarker(APainter, TopY + Lines[High(Lines)].Y + FLineHeight + Lines[High(Lines)].Gap,
+        AInk);
+    for I := 0 to High(Lines) do
+    begin
+      Ranges := nil;
+      if AMarked <> AInk then
+        Ranges := LineMarks(Lines[I]);
+      X := 0;
+      for J := 0 to High(Ranges) do
+        if CellsExtent(Lines[I], FDoc.Text, Ranges[J].First, Ranges[J].Last, X1, X2) then
+        begin
+          Lay(X, X1, AInk);
+          Lay(X1, X2, AMarked);
+          X := X2;
+        end;
+      Lay(X, FCfgWidth, AInk);
+    end;
+  finally
+    APainter.Bitmap.ClipRect := OldClip;
+  end;
+  J := 0;
+  for I := 0 to High(FKeptLines) do
+    if FKeptAge - FKeptLines[I].Age <= KeepFrames then
+    begin
+      FKeptLines[J] := FKeptLines[I];
+      Inc(J);
+    end
+    else
+      FKeptLines[I].Words.Free;
+  SetLength(FKeptLines, J);
+end;
+
+procedure TTyReaderView.DropKeptLines;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FKeptLines) do
+    FKeptLines[I].Words.Free;
+  FKeptLines := nil;
+  FKeptKey := '';
 end;
 
 procedure TTyReaderView.SetPaintCache(AValue: Boolean);
@@ -1816,7 +2371,8 @@ begin
     Exit;
   FPaintCache := AValue;
   DropBackLayer;
-  DropTextLayer;
+  DropRing;
+  DropKeptLines;
   FreeAndNil(FFrame);
   RequestRepaint;
 end;
@@ -1895,6 +2451,7 @@ begin
   else if (FFrame.Width <> W) or (FFrame.Height <> H) then
     FFrame.SetSize(W, H);
   FFrame.NoClip;
+  FDirect := False;
   P := TTyPainter.Create;
   try
     P.BeginPaintOnScaled(nil, FrameRect, APPI, FFrame, Scale);
@@ -1902,11 +2459,19 @@ begin
     if HasLines then
     begin
       TextColors(S, Ink, MarkedInk);
-      // a text layer goes with a kept background: none for a quick stretch, nor while resizing
-      if Keep and FBackCurrent then
-        PaintTextLayer(P, Ink, MarkedInk)
+      // the text is kept with the background: not on a quick stretch, nor while resizing
+      if not Keep or not FBackCurrent then
+        PaintLines(P, Ink, MarkedInk)
+      else if GroundUnderText(P) then
+      begin
+        PaintTextFromRing(P, Ink, MarkedInk);
+        FDirect := ALive and FFrameOpaque and (P.Opacity >= 1.0) and (Scale.Scale = 1);
+      end
       else
-        PaintLines(P, Ink, MarkedInk);
+      begin
+        DropRing;
+        PaintKeptLines(P, Ink, MarkedInk);
+      end;
     end;
     P.EndPaint;   // no canvas: nothing copied yet
     if FFrameOpaque and (P.Opacity >= 1.0) then
@@ -1957,22 +2522,24 @@ begin
     Exit;
   FHighlightPos := APos;
   FHighlightLength := ALength;
-  RequestRepaint;
+  MarksChanged;
 end;
 
 function TTyReaderView.CharRect(APos: Integer): TRect;
 var
   Lines: TVisibleLines;
-  I, X1, X2, LineTop: Integer;
+  AtTheEnd: Boolean;
+  I, X1, X2, LineTop, Shown, Quarter: Integer;
 begin
   Result := Rect(0, 0, 0, 0);
   if not CheckGeometry then
     Exit;
-  Lines := FPager.VisibleLines;
+  Shown := ShownTop(Quarter);
+  Lines := FPager.LinesBetween(Shown, Shown + Max(1, TextHeight), AtTheEnd);
   for I := 0 to High(Lines) do
     if CellsExtent(Lines[I], FDoc.Text, APos, APos + 1, X1, X2) then
     begin
-      LineTop := FTextArea.Top + Lines[I].Y;
+      LineTop := FTextArea.Top - Shown + Lines[I].Y;
       Exit(Rect(X1, LineTop, X2, LineTop + FLineHeight));
     end;
 end;
@@ -1990,51 +2557,6 @@ begin
     Result := True;
 end;
 
-function TTyReaderView.PageText: UnicodeString;
-var
-  Lines: TVisibleLines;
-  DocText: UnicodeString;
-  I, AreaHeight, Para, RunPara, RunStart, RunEnd: Integer;
-  Taken: Boolean;
-
-  // the paragraph's lines in full view, from the first one's start to the last one's end
-  procedure TakeRun;
-  begin
-    if RunPara < 0 then
-      Exit;
-    if Taken then
-      Result := Result + #10;
-    Result := Result + Copy(DocText, RunStart + 1, RunEnd - RunStart);
-    Taken := True;
-  end;
-
-begin
-  Result := '';
-  if not CheckGeometry then
-    Exit;
-  Lines := FPager.VisibleLines;
-  DocText := FDoc.Text;
-  AreaHeight := Max(0, FTextArea.Bottom - FTextArea.Top);
-  RunPara := -1;
-  RunStart := 0;
-  RunEnd := 0;
-  Taken := False;
-  for I := 0 to High(Lines) do
-  begin
-    if (Lines[I].Y < 0) or (Lines[I].Y + FLineHeight > AreaHeight) then
-      Continue;   // cut at the top or the bottom
-    Para := FDoc.ParaAt(Lines[I].Span.Start);
-    if Para <> RunPara then
-    begin
-      TakeRun;
-      RunPara := Para;
-      RunStart := Lines[I].Span.Start;
-    end;
-    RunEnd := Lines[I].Span.Start + Lines[I].Span.Len;
-  end;
-  TakeRun;
-end;
-
 function TTyReaderView.PageEnd: Integer;
 var
   Lines: TVisibleLines;
@@ -2049,13 +2571,14 @@ begin
   Lines := FPager.VisibleLines;
   AreaHeight := Max(0, FTextArea.Bottom - FTextArea.Top);
   for I := 0 to High(Lines) do
-    if (Lines[I].Y >= 0) and (Lines[I].Y + FLineHeight <= AreaHeight) then   // as PageText
+    if (Lines[I].Y >= 0) and (Lines[I].Y + FLineHeight <= AreaHeight) then
       Result := Max(Result, Lines[I].Span.Start + Lines[I].Span.Len);
 end;
 
 procedure TTyReaderView.Paint;
 begin
   PaintFrame(Canvas, ClientRect, CurrentPPI);
+  FStale := False;
 end;
 
 { The paging keys are the page's, whatever the modifiers: they reach OnKeyDown, where the
@@ -2070,19 +2593,55 @@ begin
   end;
 end;
 
-{ A button held on the page pauses auto turning until the last one held is let go. }
+{ A button held on the page pauses auto turning until the last one held is let go. The left one
+  marks text; a press of the right one outside what is marked is not about it any more. }
 procedure TTyReaderView.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   Include(FMouseButtons, Button);
   PauseAutoTurn(apMouse);
-  inherited MouseDown(Button, Shift, X, Y);
+  inherited MouseDown(Button, Shift, X, Y);   // OnMouseDown still sees what was marked
   if HandleAllocated and CanSetFocus and not Focused then
     SetFocus;
+  if Button = mbLeft then
+    PressAt(Shift, X, Y)
+  else if (Button = mbRight) and HasSelection and CheckGeometry
+    and not FSelection.Contains(HitTest(X, Y, False)) then
+    ClearSelection;
+end;
+
+{ Above or below the text the pointer pulls the page along (EdgeScrollBy). }
+procedure TTyReaderView.MouseMove(Shift: TShiftState; X, Y: Integer);
+var
+  Slop, Past: Integer;
+begin
+  inherited MouseMove(Shift, X, Y);
+  if not FMarking then
+    Exit;
+  if not (ssLeft in Shift) or not CheckGeometry then
+  begin
+    EndMarking;   // its release went to another window
+    Exit;
+  end;
+  FMarkAt := Point(X, Y);
+  Slop := ScaledPx(MarkSlop, CurrentPPI);
+  if FSelection.IsEmpty and (Abs(X - FMarkFrom.X) <= Slop) and (Abs(Y - FMarkFrom.Y) <= Slop) then
+    Exit;
+  Past := 0;
+  if Y < FTextArea.Top then
+    Past := Y - FTextArea.Top
+  else if Y >= FTextArea.Bottom then
+    Past := Y - FTextArea.Bottom + 1;
+  FEdgeSpeed := Past * EdgeGain;
+  MarkTo(FMarkAt);
+  if FEdgeSpeed <> 0 then
+    RunFrames;
 end;
 
 procedure TTyReaderView.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   Exclude(FMouseButtons, Button);
+  if Button = mbLeft then
+    EndMarking;
   if FMouseButtons = [] then
     ResumeAutoTurn(apMouse);
   inherited MouseUp(Button, Shift, X, Y);
@@ -2093,6 +2652,7 @@ end;
 procedure TTyReaderView.DoExit;
 begin
   FMouseButtons := [];
+  EndMarking;
   ResumeAutoTurn(apMouse);
   inherited DoExit;
 end;
@@ -2101,13 +2661,17 @@ end;
 procedure TTyReaderView.CaptureChanged;
 begin
   ForgetReleasedButtons;
+  if not (mbLeft in FMouseButtons) then
+    EndMarking;
   inherited CaptureChanged;
 end;
 
+{ A notch, 120, is WheelLines lines; a finer wheel's or a touch pad's small deltas move by the
+  pixel. }
 function TTyReaderView.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer;
   MousePos: TPoint): Boolean;
 var
-  Notches: Integer;
+  Px: Integer;
 begin
   Result := inherited DoMouseWheel(Shift, WheelDelta, MousePos);
   if Result then
@@ -2115,16 +2679,11 @@ begin
   Result := True;
   if not CheckGeometry then
     Exit;
-  // WheelDelta > 0 is up; a high-resolution wheel's small deltas add up to a notch of 120
-  Inc(FWheelRest, WheelDelta);
-  Notches := FWheelRest div 120;
-  Dec(FWheelRest, Notches * 120);
-  if Notches = 0 then
-    Exit;
-  if Notches > 0 then
-    Move(pmPrevLine, Notches * FSettings.WheelLines)
-  else
-    Move(pmNextLine, -Notches * FSettings.WheelLines);
+  Dec(FWheelRest, WheelDelta * FSettings.WheelLines * FLineHeight);   // > 0 is up
+  Px := FWheelRest div 120;
+  Dec(FWheelRest, Px * 120);
+  if Px <> 0 then
+    Move(pmScrollPixels, Px, True);
 end;
 
 initialization

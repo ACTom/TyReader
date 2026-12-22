@@ -32,7 +32,8 @@ resourcestring
   rsCmdConvertSimplified = '转为简体';
   rsCmdConvertTraditional = '转为繁体';
   rsCmdAbout = '关于';
-  rsCmdCopyPage = '复制当前页';
+  rsCmdCopy = '复制';
+  rsCmdSelectAll = '全选';
   rsCmdNextLine = '下一行';
   rsCmdPrevLine = '上一行';
   rsCmdNextPage = '下一页';
@@ -86,6 +87,8 @@ resourcestring
   rsBookmarkExists = '这里已经有书签了';
   rsRenameBookmarkTitle = '重命名书签';
   rsRenameBookmarkPrompt = '书签名（留空则显示摘要）：';
+  rsCopied = '已复制 %d 个字';
+  rsNothingSelected = '还没有选中文字：按住左键拖过要复制的文字';
   rsJumpTitle = '跳转';
   rsJumpPrompt = '输入百分比（如 35%）或第几个字（如 120000）：';
   rsJumpInvalid = '没看懂要跳到哪里：请输入 0–100% 或一个字数';
@@ -157,7 +160,7 @@ resourcestring
   rsShortcutSeparator = '、' + '';   // between a command's keys in the list
   // the second sentence: tyreader.commands.ShortcutAllowedFor
   rsShortcutHelp = '在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。' +
-    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24，' +
+    '除翻页、移动、复制和全选外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24，' +
     '但不能用 Ctrl+C、Ctrl+V 这类编辑键。';
 
 { The command's name: rsCmdOpen ... rsCmdGotoEnd; the simplified/traditional settings combo
@@ -189,7 +192,8 @@ begin
     cmConvertSimplified: Result := rsCmdConvertSimplified;
     cmConvertTraditional: Result := rsCmdConvertTraditional;
     cmAbout: Result := rsCmdAbout;
-    cmCopyPage: Result := rsCmdCopyPage;
+    cmCopy: Result := rsCmdCopy;
+    cmSelectAll: Result := rsCmdSelectAll;
     cmNextLine: Result := rsCmdNextLine;
     cmPrevLine: Result := rsCmdPrevLine;
     cmNextPage: Result := rsCmdNextPage;
