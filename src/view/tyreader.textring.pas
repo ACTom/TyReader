@@ -35,6 +35,7 @@ type
     FKept: TRingStrips;       // no two of them share a row of the ring
     FStrip: TBGRABitmap;
     FPainted: Integer;
+    FNoQuarters: Boolean;     // there was no memory for them once; not tried again
     function RowOf(AY: Int64): Integer; inline;
     procedure MixQuarters(ATop, ABottom: Int64);
     function Source(var AQuarter: Integer): TPixelRing;
@@ -223,15 +224,24 @@ procedure TTextRing.SetQuarters(AOn: Boolean);
 var
   I: Integer;
 begin
-  if AOn = HasQuarters then
+  if (AOn = HasQuarters) or (AOn and FNoQuarters) then
     Exit;
-  for I := Low(FQuarters) to High(FQuarters) do
+  try
     if AOn then
-      FQuarters[I] := TPixelRing.Create(FRing.Width, FRing.Height)
-    else
-      FreeAndNil(FQuarters[I]);
+      for I := Low(FQuarters) to High(FQuarters) do
+        FQuarters[I] := TPixelRing.Create(FRing.Width, FRing.Height);
+  except
+    on EOutOfMemory do   // whole pixels will do
+    begin
+      FNoQuarters := True;
+      AOn := False;
+    end;
+  end;
   if AOn then
-    MixQuarters(0, FRing.Height);
+    MixQuarters(0, FRing.Height)
+  else
+    for I := Low(FQuarters) to High(FQuarters) do
+      FreeAndNil(FQuarters[I]);
 end;
 
 function TTextRing.Source(var AQuarter: Integer): TPixelRing;

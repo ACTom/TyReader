@@ -70,7 +70,9 @@ uses
 
 const
   FrameMessage = LM_USER + 1;
-  MinFrameMs = 4;   // a beat faster than this is no beat: the compositor is not running
+  // so many beats in a row under so many ms are no beat: the compositor is not running
+  InstantBeats = 3;
+  InstantMs = 1;
 
 type
   TBeatThread = class(TThread)
@@ -130,8 +132,10 @@ end;
 procedure TBeatThread.Execute;
 var
   Last, Now: Double;
+  Instant: Integer;
 begin
   Last := 0;
+  Instant := 0;
   while not Terminated do
   begin
     if InterlockedExchangeAdd(FRunning, 0) = 0 then
@@ -142,7 +146,11 @@ begin
     if DwmFlush <> S_OK then
       SysUtils.Sleep(15);
     Now := FrameSeconds;
-    if (Now - Last) * 1000 < MinFrameMs then
+    if (Now - Last) * 1000 < InstantMs then
+      Inc(Instant)
+    else
+      Instant := 0;
+    if Instant >= InstantBeats then
       SysUtils.Sleep(15);
     Last := Now;
     if (InterlockedExchange(FWaiting, 1) = 0)

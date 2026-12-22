@@ -31,6 +31,7 @@ type
     procedure ExtendingWithoutAnAnchorBegins;
     procedure SelectAllThenExtend;
     procedure OutOfRangeIsClamped;
+    procedure OuterBlanksGo;
   end;
 
   TFramesTest = class(TTestCase)
@@ -218,6 +219,13 @@ begin
   AssertEquals(0, B);
   UnitAt('ab', -3, suChar, A, B);
   AssertEquals(0, A);
+end;
+
+procedure TSelectionTest.OuterBlanksGo;
+begin
+  AssertEquals('夜 雨', UTF8Encode(WithoutOuterBlanks(#10'　　夜 雨 '#10)));
+  AssertEquals('', UTF8Encode(WithoutOuterBlanks('　 '#10)));
+  AssertEquals('', UTF8Encode(WithoutOuterBlanks('')));
 end;
 
 { TFramesTest }

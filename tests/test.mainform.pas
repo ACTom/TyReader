@@ -178,6 +178,9 @@ type
     procedure ActivatingClickDoesNotTurn;
     procedure CtrlCCopiesTheTextMarked;
     procedure PageMenuActsOnTheTextMarked;
+    procedure ShiftAndMarkedTextDoNotTurn;
+    procedure ReadingAloudBeginsWherePointed;
+    procedure TheLastPlaceIsKeptWhenAScrollIsCutOff;
     procedure SaveAsWritesUtf8;
     procedure SaveAsOverTheOpenBookKeepsThePlace;
     procedure SaveAsFailureIsANotice;
@@ -3520,10 +3523,109 @@ begin
   F.MenuFindSelection.Click;
   AssertTrue('the bar, with it', F.FindBar.Visible);
   AssertEquals(Marked, F.FindBox.Text);
+  // begun at the end of the paragraph before; this one's text comes after two blanks
+  From := F.Session.Doc.ParaStart(F.Session.Doc.ParaAt(F.View.Position) + 1);
+  F.View.GotoPos(From - 1);
+  Marked := UTF8Encode(Copy(F.Session.Doc.Text, From + 3, 4));
+  TViewAccess(F.View).MouseDown(mbLeft, [ssLeft], F.View.CharRect(From - 2).Right,
+    F.View.CharRect(From - 2).Top + 5);
+  TViewAccess(F.View).MouseMove([ssLeft], F.View.CharRect(From + 5).Right - 1,
+    F.View.CharRect(From + 5).Top + 5);
+  TViewAccess(F.View).MouseUp(mbLeft, [], 0, 0);
+  AssertTrue('the break first', F.View.SelectedText[1] = #10);
+  F.MenuFindSelection.Click;
+  AssertEquals(Marked, F.FindBox.Text);
   AssertFalse('as it stands, no pattern', F.RegexButton.Down);
   AssertTrue('found', F.SearchList.Items.Count > 0);
   F.CloseBook;
   AssertFalse('no book, nothing marked', F.actCopy.Enabled);
+end;
+
+{ Where clicks turn pages, one that extends the mark or lets go of it does not. }
+procedure TMainFormTest.ShiftAndMarkedTextDoNotTurn;
+var
+  Place, X, Y: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  TurnByClicks;
+  F.OnInFront := @InFront;
+  FInFront := True;
+  F.View.GotoPos(5000);
+  Place := F.View.Position;
+  X := F.View.Width div 2;
+  Y := F.View.Height div 2;
+  F.View.SelectAll;
+  ClickPage(50);
+  AssertEquals('it only let go', Place, F.View.Position);
+  AssertFalse(F.View.HasSelection);
+  TViewAccess(F.View).MouseDown(mbLeft, [ssLeft, ssShift], X, Y);
+  TViewAccess(F.View).MouseUp(mbLeft, [ssShift], X, Y);
+  AssertEquals('Shift extends', Place, F.View.Position);
+  F.View.ClearSelection;
+  ClickPage(50);
+  AssertTrue('a plain click turns', F.View.Position > Place);
+end;
+
+procedure TMainFormTest.ReadingAloudBeginsWherePointed;
+var
+  From, Next: Integer;
+  Cell: TRect;
+begin
+  UseFakeSpeech(True, []);
+  AssertTrue(F.OpenBookFile(FBook));
+  F.View.GotoPos(5000);
+  From := F.View.Position;
+  // the menu is not popped up here, only asked where it is about
+  Cell := F.View.CharRect(From + 40);
+  F.MenuPlaceAt(F.View, Point(Cell.Left + 1, Cell.Top + 5));
+  F.MenuSpeakHere.Click;
+  AssertEquals('the character pointed at', From + 40, F.Speech.ChunkStart);
+  AssertEquals('the page stays', From, F.View.Position);
+  DragOver(From + 7, From + 12);
+  F.MenuPlaceAt(F.View, Point(Cell.Left + 1, Cell.Top + 5));
+  F.MenuSpeakHere.Click;
+  AssertEquals('what is marked comes first', From + 7, F.Speech.ChunkStart);
+  F.View.ClearSelection;
+  F.MenuPlaceAt(F.View, Point(-1, -1));
+  F.MenuSpeakHere.Click;
+  AssertEquals('the menu key: the page', From, F.Speech.ChunkStart);
+  F.actSpeak.Execute;   // stops it
+  // a line cut by the top of the page is not read from, nor is a bookmark put in it
+  AssertTrue(F.View.ScrollPixels(1));
+  Next := F.View.PageStart;
+  AssertTrue(Next > F.View.Position);
+  F.actSpeak.Execute;
+  AssertEquals('the first line in full view', Next, F.Speech.ChunkStart);
+  AssertTrue(F.AddBookmarkHere);
+  AssertEquals(Next, F.Session.Bookmarks[0].Position);
+end;
+
+{ Frames tell the window of a move now and then only; a book closed in between keeps the place
+  the reader was at. }
+procedure TMainFormTest.TheLastPlaceIsKeptWhenAScrollIsCutOff;
+var
+  S: TReaderSettings;
+  Place, I: Integer;
+begin
+  AssertTrue(F.OpenBookFile(FBook));
+  S := F.Settings;
+  S.AutoTurnMode := 'scroll';
+  S.AutoScrollSpeed := 60;
+  F.ApplySettings(S);
+  F.View.GotoPos(5000);
+  Place := F.View.Position;
+  F.actAutoTurn.Execute;
+  I := 0;
+  while F.View.Position = Place do
+  begin
+    F.View.StepFrame(0.02);
+    Inc(I);
+    AssertTrue(I < 1000);
+  end;
+  Place := F.View.Position;
+  F.CloseBook;
+  AssertTrue(F.OpenBookFile(FBook));
+  AssertEquals(Place, F.View.Position);
 end;
 
 procedure TMainFormTest.SaveAsWritesUtf8;

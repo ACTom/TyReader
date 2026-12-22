@@ -26,6 +26,7 @@ type
     procedure SpeechAndConversionCommands;
     procedure OldSettingsFileGetsTheNewDefaults;
     procedure AboutCommand;
+    procedure ANewDefaultTakesNoKeyInUse;
     procedure EditingChordsAreNoGlobalKeys;
     procedure PunctuationAndKeypadHaveNames;
   end;
@@ -374,7 +375,7 @@ begin
   AssertTrue('and stays so in effect', SameShortcuts([VK_F1 + 7],
     EffectiveShortcuts(Map)[cmSpeak]));
   AssertTrue('the reading commands are where they were',
-    ReadingCommands = [cmCopy .. cmGotoEnd]);
+    ReadingCommands = [cmCopy .. cmSelectAll]);
 end;
 
 { A settings file written before these commands lists keys for others only: the new commands
@@ -409,6 +410,26 @@ end;
 
 { Task 9: 关于 is a global command with no key of its own; a settings file without it gives it
   none. }
+{ Ctrl+A is the default of a command newer than the settings file; whoever has it there keeps
+  it, a command before it in the table or after. }
+procedure TCommandsTest.ANewDefaultTakesNoKeyInUse;
+var
+  Map: TShortcutMap;
+  C: TCommand;
+  CtrlA: Word;
+begin
+  AssertTrue(TextToShortcut('Ctrl+A', CtrlA));
+  for C in ReadingCommands do
+    if C <> cmSelectAll then
+    begin
+      Map := Default(TShortcutMap);
+      Map[cmSelectAll] := DefaultShortcuts(cmSelectAll);
+      Map[C] := [CtrlA];
+      AssertEquals(CommandKey(C), 'Ctrl+A', KeysText(EffectiveShortcuts(Map)[C]));
+      AssertEquals('', KeysText(EffectiveShortcuts(Map)[cmSelectAll]));
+    end;
+end;
+
 procedure TCommandsTest.AboutCommand;
 var
   C: TCommand;
@@ -420,7 +441,7 @@ begin
   AssertTrue('before the reading commands', cmAbout < cmCopy);
   AssertEquals('no key by default', 0, Length(DefaultShortcuts(cmAbout)));
   AssertTrue('the reading commands are where they were',
-    ReadingCommands = [cmCopy .. cmGotoEnd]);
+    ReadingCommands = [cmCopy .. cmSelectAll]);
 end;
 
 { Phase 3 Minor 10: a global command acts wherever the focus is, the find box included, so it

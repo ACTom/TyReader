@@ -55,13 +55,14 @@ type
   TCommand = (cmOpen, cmCloseBook, cmToggleSidebar, cmToggleMode, cmSettings, cmAddBookmark,
     cmJump, cmFind, cmFindNext, cmFindPrev, cmTocRules, cmFullScreen, cmAutoTurn, cmSaveAs,
     cmExit, cmSpeak, cmConvertNone, cmConvertSimplified, cmConvertTraditional, cmAbout,
-    cmCopy, cmSelectAll, cmNextLine, cmPrevLine, cmNextPage, cmPrevPage, cmNextParagraph,
-    cmGotoStart, cmGotoEnd);
+    cmCopy, cmNextLine, cmPrevLine, cmNextPage, cmPrevPage, cmNextParagraph,
+    cmGotoStart, cmGotoEnd,
+    cmSelectAll);   // last: a command given Ctrl+A before there was this one keeps it
   TShortcuts = array of Word;           // TShortCut values
   TShortcutMap = array[TCommand] of TShortcuts;
 
 const
-  ReadingCommands = [cmCopy .. cmGotoEnd];   // act only while the page has the focus
+  ReadingCommands = [cmCopy .. cmSelectAll];   // act only while the page has the focus
 
 { JSON key: 'open', 'closeBook', 'nextPage', ... }
 function CommandKey(ACommand: TCommand): string;
@@ -109,8 +110,8 @@ const
     'jump', 'find', 'findNext', 'findPrev', 'tocRules', 'fullScreen', 'autoTurn', 'saveAs',
     'exit', 'speak', 'convertNone', 'convertSimplified', 'convertTraditional', 'about',
     'copyPage',   // it copied the page once; a settings file may still name it so
-    'selectAll', 'nextLine', 'prevLine', 'nextPage', 'prevPage', 'nextParagraph',
-    'gotoStart', 'gotoEnd');
+    'nextLine', 'prevLine', 'nextPage', 'prevPage', 'nextParagraph',
+    'gotoStart', 'gotoEnd', 'selectAll');
 
 type
   TKeyName = record

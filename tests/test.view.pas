@@ -25,6 +25,7 @@ type
       MousePos: TPoint): Boolean; override;
     procedure DoExit; override;
     procedure CaptureChanged; override;
+    procedure Paint; override;
     function ThemeTextColor: Cardinal;   // $RRGGBB
   end;
 
@@ -34,9 +35,11 @@ type
     V: TViewProbe;
     FChanges: Integer;
     FStops: Integer;
+    FPlace, FFirstPlace, FPlaces: Integer;   // what NotePlace was told
     FCtrl: TTyStyleController;
     FTempDir: string;
     procedure Changed(Sender: TObject);
+    procedure NotePlace(Sender: TObject);
     procedure AutoStopped(Sender: TObject);
     function PixelSettings: TReaderSettings;
     function AutoSettings(const AMode: string): TReaderSettings;
@@ -112,6 +115,11 @@ type
     procedure DraggingPastTheEdgeScrolls;
     procedure MarksArePaintedAndCopied;
     procedure ABookChangeLetsGoOfTheMark;
+    procedure LosingTheMouseStopsTheEdgeScroll;
+    procedure LettingGoOfTheMarkEndsTheDrag;
+    procedure HeldBackMovesAreToldInTime;
+    procedure PageStartIsWhatTheReaderSees;
+    procedure FramesGoStraightToTheWindow;
   end;
 
 { Where the look-sample tests write their pictures: out/ next to the test program,
@@ -271,6 +279,11 @@ function TViewProbe.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer;
   MousePos: TPoint): Boolean;
 begin
   Result := inherited DoMouseWheel(Shift, WheelDelta, MousePos);
+end;
+
+procedure TViewProbe.Paint;
+begin
+  inherited Paint;
 end;
 
 procedure TViewProbe.DoExit;
@@ -2342,6 +2355,8 @@ begin
     V.MouseDown(mbLeft, [ssLeft, ssTriple], A.Left + 1, A.Top + 4);
     V.MouseUp(mbLeft, [], A.Left + 1, A.Top + 4);
     AssertEquals('雨下了一夜，没有停。', UTF8Encode(V.SelectedText));
+    AssertTrue('the LCL sends them', V.ControlStyle * [csDoubleClicks, csTripleClicks]
+      = [csDoubleClicks, csTripleClicks]);
     V.MarksByClicks := False;
     V.MouseDown(mbLeft, [ssLeft, ssDouble], A.Left + 1, A.Top + 4);
     V.MouseUp(mbLeft, [], A.Left + 1, A.Top + 4);
@@ -2461,6 +2476,168 @@ begin
   V.MouseMove([ssLeft], 50, 50);
   V.MouseUp(mbLeft, [], 50, 50);
   AssertFalse('no book, nothing to mark', V.HasSelection);
+end;
+
+{ Alt+Tab with the button held past the edge: the release never comes, and the book must not
+  scroll on by itself. }
+procedure TViewTest.LosingTheMouseStopsTheEdgeScroll;
+var
+  A: TRect;
+  Way, I, Place: Integer;
+begin
+  V.Font.PixelsPerInch := 96;
+  for Way := 0 to 2 do
+  begin
+    V.GotoStart;
+    A := V.CharRect(4);
+    V.MouseDown(mbLeft, [ssLeft], A.Left + 1, A.Top + 4);
+    V.MouseMove([ssLeft], A.Left + 40, V.Height + 20);
+    for I := 1 to 10 do
+      V.StepFrame(0.05);
+    AssertTrue('it scrolled', V.Position > 0);
+    case Way of
+      0: V.CaptureChanged;
+      1: V.DoExit;
+      2: begin
+           Application.IntfAppActivate;
+           Application.IntfAppDeactivate;
+         end;
+    end;
+    Place := V.Position;
+    for I := 1 to 40 do
+      V.StepFrame(0.05);
+    AssertEquals(Format('way %d: it stays', [Way]), Place, V.Position);
+    AssertTrue('what was marked stays marked', V.HasSelection);
+  end;
+end;
+
+{ Esc, or a right press beside the mark, with the left button still down. }
+procedure TViewTest.LettingGoOfTheMarkEndsTheDrag;
+var
+  A: TRect;
+  I, Place: Integer;
+begin
+  V.Font.PixelsPerInch := 96;
+  A := V.CharRect(4);
+  V.MouseDown(mbLeft, [ssLeft], A.Left + 1, A.Top + 4);
+  V.MouseMove([ssLeft], A.Left + 40, V.Height + 20);
+  V.StepFrame(0.05);
+  AssertTrue(V.HasSelection);
+  V.ClearSelection;
+  Place := V.Position;
+  for I := 1 to 10 do
+    V.StepFrame(0.05);
+  V.MouseMove([ssLeft], A.Left + 80, A.Top + 4);
+  AssertFalse('it does not come back', V.HasSelection);
+  AssertEquals('nor does the page go on', Place, V.Position);
+end;
+
+{ A frame tells of its move only four times a second; whatever ends the moving tells the rest. }
+procedure TViewTest.HeldBackMovesAreToldInTime;
+var
+  S: TReaderSettings;
+  Way, I, Place: Integer;
+begin
+  V.Font.PixelsPerInch := 96;
+  S := AutoSettings('scroll');
+  S.AutoScrollSpeed := 60;
+  V.ApplySettings(S);
+  V.OnPositionChanged := @NotePlace;
+  for Way := 0 to 2 do
+  begin
+    V.SetDoc(Doc, 0);
+    V.StartAutoTurn;
+    // stops with a new top line that has not been told
+    I := 0;
+    repeat
+      V.StepFrame(0.02);
+      Inc(I);
+      AssertTrue('a line passes', I < 1000);
+    until V.Position <> FPlace;
+    Place := V.Position;
+    case Way of
+      0: V.StopAutoTurn;
+      1: V.PauseAutoTurn(apDialog);
+      2: begin
+           FPlaces := 0;
+           V.SetDoc(nil, 0);
+           AssertEquals('the old book''s place, then none', 2, FPlaces);
+           AssertEquals(Place, FFirstPlace);
+           Continue;
+         end;
+    end;
+    AssertEquals(Format('way %d', [Way]), Place, FPlace);
+    V.ResumeAutoTurn(apDialog);
+  end;
+end;
+
+procedure TViewTest.NotePlace(Sender: TObject);
+begin
+  FPlace := V.Position;
+  if FPlaces = 0 then
+    FFirstPlace := FPlace;
+  Inc(FPlaces);
+end;
+
+{ With the top line cut the page starts with the next one; a place inside a whole line stays. }
+procedure TViewTest.PageStartIsWhatTheReaderSees;
+var
+  N: Integer;
+begin
+  V.Font.PixelsPerInch := 96;
+  N := FirstLineLength;
+  AssertEquals(0, V.PageStart);
+  AssertTrue(V.ScrollPixels(1));
+  AssertEquals('the place is the cut line''s', 0, V.Position);
+  AssertEquals('the reader sees the next', N, V.PageStart);
+  V.GotoPos(N + 3);
+  AssertEquals('a place within a line', N + 3, V.PageStart);
+  V.SetDoc(nil, 0);
+  AssertEquals(0, V.PageStart);
+end;
+
+{ On a window's handle, though none is shown: once the page has been painted, frames are copied
+  to it, and a change of the look paints the page again first. }
+procedure TViewTest.FramesGoStraightToTheWindow;
+var
+  Host: TForm;
+  S: TReaderSettings;
+  Shown, Painted, N: Integer;
+begin
+  Host := TForm.CreateNew(nil);
+  try
+    Host.SetBounds(0, 0, 400, 300);
+    V.Parent := Host;
+    V.HandleNeeded;
+    V.GlideAlways := True;
+    V.Paint;
+    V.Paint;   // the first at a size keeps nothing
+    V.NextPage;
+    Shown := V.DirectFrames;
+    Painted := V.LinesPainted;
+    N := 0;
+    while V.Gliding do
+    begin
+      V.StepFrame(0.03);
+      Inc(N);
+    end;
+    if V.DirectFrames = Shown then
+      Ignore('this platform draws in a paint message only');
+    AssertEquals('every frame', N, V.DirectFrames - Shown);
+    AssertTrue('the new page''s lines, once', V.LinesPainted - Painted < 20);
+    S := DefaultSettings;
+    S.ReadingScheme := 'night';
+    V.ApplySettings(S);
+    Shown := V.DirectFrames;
+    V.StepFrame(0.03);
+    AssertEquals('the look changed: not from what was kept', Shown, V.DirectFrames);
+    V.Paint;
+    V.StepFrame(0.03);
+    AssertEquals('painted: straight again', Shown + 1, V.DirectFrames);
+  finally
+    V.Parent := nil;
+    Host.Free;
+  end;
 end;
 
 initialization

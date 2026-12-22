@@ -13,7 +13,7 @@ uses
   tyControls.TabSet, tyControls.Splitter, tyControls.Dialogs, tyControls.SearchBox,
   tyControls.Dialogs.About,
   tyreader.jsonfile, tyreader.settings, tyreader.bookshelf, tyreader.session, tyreader.view,
-  tyreader.search, tyreader.settingsform, tyreader.tocrulesform,
+  tyreader.selection, tyreader.search, tyreader.settingsform, tyreader.tocrulesform,
   tyreader.speech, tyreader.hanconv, tyreader.platform.hotkey,
   tyreader.commands;   // after Menus: ShortcutToText is the fixed English form
 
@@ -450,7 +450,7 @@ type
     { Asks for the book actOpen opens (the open dialog); False when the user cancels. Virtual so
       that a test can answer without a dialog. }
     function ChooseOpenFile(out AFileName: string): Boolean; virtual;
-    { ADialog shown modal (the copy window, the TOC rules, the settings); its modal result.
+    { ADialog shown modal (the TOC rules, the settings); its modal result.
       Virtual so that a test can answer without showing it. }
     function RunModal(ADialog: TCustomForm): Integer; virtual;
     { A line of text asked for (jump, rename a bookmark) in TyInputQuery; False when cancelled.
@@ -586,6 +586,9 @@ type
       view's OnMouseDown and OnMouseUp run them with the time now; public for the tests. }
     procedure PagePress(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
     procedure PageRelease(AButton: TMouseButton; const P: TPoint; ANow: TDateTime);
+    { What the page menu about to pop up at P of Sender's client area is about; (-1, -1) for the
+      menu key. PageContextPopup's work; public for the tests. }
+    procedure MenuPlaceAt(Sender: TObject; const P: TPoint);
     { Asked at a left press on the page: was the window in front before it? nil asks
       Application.Active, which the win32 widgetset brings up to date only once the press that
       activated the window has been handled (WM_ACTIVATEAPP queues it), so at that press it
@@ -1628,7 +1631,7 @@ var
   Index: Integer;
 begin
   if FView.HasDoc then
-    Index := TocIndexAt(FSession.Toc, FView.Position)
+    Index := TocIndexAt(FSession.Toc, FView.PageStart)
   else
     Index := -1;
   if Index = FChapter then
@@ -1728,7 +1731,7 @@ begin
   if not FView.HasDoc then
     Exit;
   try
-    Id := FSession.AddBookmark(FView.Position, Now);
+    Id := FSession.AddBookmark(FView.PageStart, Now);
   except
     on E: Exception do
     begin
@@ -2417,6 +2420,17 @@ begin
   MenuSpeakHere.Visible := actSpeak.Visible and FView.HasDoc;
 end;
 
+{ Where 从这里朗读 begins: the text marked, else the character pointed at, else (the menu key) the
+  page. }
+procedure TMainForm.MenuPlaceAt(Sender: TObject; const P: TPoint);
+begin
+  FMenuPlace := -1;
+  if (Sender = FView) and FView.HasSelection then
+    FMenuPlace := FView.SelectionStart
+  else if (Sender = FView) and (P.X <> -1) then
+    FMenuPlace := FView.PositionAt(P.X, P.Y);
+end;
+
 { The page and the recent page pop the page menu up themselves (it is no control's PopupMenu),
   where the pointer is, or at the control's corner for the keyboard's menu key, as LCL does. }
 procedure TMainForm.PageContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
@@ -2425,12 +2439,7 @@ var
 begin
   Handled := True;
   P := MousePos;
-  // where 从这里朗读 begins: the text marked, else the character pointed at, else the page
-  FMenuPlace := -1;
-  if (Sender = FView) and FView.HasSelection then
-    FMenuPlace := FView.SelectionStart
-  else if (Sender = FView) and (P.X <> -1) then
-    FMenuPlace := FView.PositionAt(P.X, P.Y);
+  MenuPlaceAt(Sender, P);
   if P.X = -1 then
     P := Point(0, 0);
   P := (Sender as TControl).ClientToScreen(P);
@@ -3096,7 +3105,7 @@ begin
   SpeechTimer.Enabled := True;   // before Start: with nothing left to read it finishes inside
   FSpeechRestart := False;
   if APos < 0 then
-    APos := FView.Position;
+    APos := FView.PageStart;
   FSpeech.Start(FSession.Doc, APos);
   UpdateSpeechButton;
 end;
@@ -3140,7 +3149,7 @@ begin
       FSpeechRestart := False;
       if FSpeech.Active and FView.HasDoc then
       begin
-        FSpeech.Start(FSession.Doc, FView.Position);
+        FSpeech.Start(FSession.Doc, FView.PageStart);
         Exit;
       end;
     end;
@@ -3171,7 +3180,7 @@ end;
   first character and the end of its last whole line. }
 procedure TMainForm.SpeechProgress(Sender: TObject; APos: Integer);
 begin
-  if (APos >= FView.Position) and (APos < FView.PageEnd) then
+  if (APos >= FView.PageStart) and (APos < FView.PageEnd) then
     Exit;
   FSpeechMoving := True;
   try
@@ -3401,7 +3410,7 @@ begin
   end;
 end;
 
-{ Minor 8: auto turning waits while a modal window of the page is open -- the copy window, the
+{ Minor 8: auto turning waits while a modal window of the page is open -- the
   jump and rename questions, the TOC rules, a confirmation, the file dialogs, About -- not the
   settings dialog, whose changes show on the page as they are made. They may nest (a question
   from a dialog). }
@@ -3884,6 +3893,8 @@ procedure TMainForm.ViewMouseDown(Sender: TObject; Button: TMouseButton; Shift: 
   X, Y: Integer);
 begin
   PagePress(Button, Point(X, Y), Now);
+  if ssShift in Shift then
+    FClickArmed := False;   // it marks text up to here (the view's MouseDown)
 end;
 
 procedure TMainForm.ViewMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
@@ -3951,7 +3962,7 @@ begin
   if Marked = '' then
     Exit;
   CopyText(UTF8Encode(WithLineEndings(Marked)));
-  ShowStatus(Format(rsCopied, [Length(Marked)]));
+  ShowStatus(Format(rsCopied, [Length(UnicodeStringReplace(Marked, #10, '', [rfReplaceAll]))]));
 end;
 
 procedure TMainForm.actSelectAllExecute(Sender: TObject);
@@ -3965,11 +3976,12 @@ var
   Marked: UnicodeString;
   Stop: Integer;
 begin
-  Marked := FView.SelectedText;
+  // a drag may begin at the end of the paragraph before
+  Marked := WithoutOuterBlanks(FView.SelectedText);
   Stop := Pos(#10, Marked);
   if Stop > 0 then
     SetLength(Marked, Stop - 1);
-  Marked := Copy(Trim(Marked), 1, MaxFindSelection);
+  Marked := Copy(WithoutOuterBlanks(Marked), 1, MaxFindSelection);
   if Marked = '' then
     Exit;
   ShowFindBar;

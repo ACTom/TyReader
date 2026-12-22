@@ -149,6 +149,7 @@ type
     FKeptKey: string;
     FKeptAge: Integer;
     FLinesPainted: Integer;
+    FDirectFrames: Integer;
     function GetHasDoc: Boolean;
     function GetPosition: Integer;
     function GetProgress: Double;
@@ -167,6 +168,7 @@ type
       AGlide: the picture may take its time to follow. }
     function Move(AMove: TPagerMove; AArg: Integer = 1; AGlide: Boolean = False): Boolean;
     procedure TellMoved;
+    procedure TellIfDue;
     function TextHeight: Integer;
     function CanGlide: Boolean;
     function AutoScrolling: Boolean;
@@ -183,6 +185,7 @@ type
     procedure PressAt(Shift: TShiftState; X, Y: Integer);
     procedure MarkTo(const P: TPoint);
     procedure EndMarking;
+    procedure LetGo(Sender: TObject);
     procedure SelectionMoved(AFirst, ALast: Integer);
     procedure MarksChanged;
     function LineMarks(const ALine: TVisibleLine): TTextRanges;
@@ -303,6 +306,9 @@ type
     { The last line of the book is in full view, counting a pixel offset. True without a book
       or with a book that has no lines: there is nothing further to show. }
     function AtEnd: Boolean;
+    { The first position on the page the reader can see: Position, unless its line is cut by the
+      top of the page and the next one is not. }
+    function PageStart: Integer;
     { The position after the last line in full view: a position at or past it is not on the page. The end of the text on the last page (AtEnd); Position when
       no line is in full view; 0 without a book. }
     function PageEnd: Integer;
@@ -349,6 +355,8 @@ type
     property PaintCache: Boolean read FPaintCache write SetPaintCache;
     { Counts the lines painted to be kept; for the tests. }
     property LinesPainted: Integer read FLinesPainted;
+    { Counts the frames copied to the window without a paint message; for the tests. }
+    property DirectFrames: Integer read FDirectFrames;
     { The picture glides even without a window on screen, by StepFrame; for the tests. }
     property GlideAlways: Boolean read FGlideAlways write FGlideAlways;
     { The picture is not at the place yet. }
@@ -413,7 +421,7 @@ type
 implementation
 
 uses
-  Math, LazUTF8, LazFileUtils, LCLIntf, BGRAResample,
+  Math, Forms, LazUTF8, LazFileUtils, LCLIntf, BGRAResample,
   tyControls.Controller, tyControls.StyleModel, tyControls.Css.AddOns, tyControls.PlatformWS,
   tyreader.platform, tyreader.strings;
 
@@ -571,10 +579,12 @@ begin
   FWideWidths := TWideWidths.Create;
   FWideWidths.Sorted := True;
   Cursor := crIBeam;
+  ControlStyle := ControlStyle + [csTripleClicks];   // else the third click comes as a single one
   FMeasurePPI := -1;
   FPicAge := -1;
   FRoll := Int64(1) shl 40;
   FMarksByClicks := True;
+  Application.AddOnDeactivateHandler(@LetGo);
   FPaintCache := True;
   FAutoTimer := TTimer.Create(nil);
   FAutoTimer.Enabled := False;
@@ -589,6 +599,7 @@ end;
 
 destructor TTyReaderView.Destroy;
 begin
+  Application.RemoveOnDeactivateHandler(@LetGo);
   FreeAndNil(FClock);       // first: no frame or tick reaches a view half gone
   FreeAndNil(FAutoTimer);
   FreeAndNil(FSettleTimer);
@@ -823,6 +834,13 @@ begin
     FOnPositionChanged(Self);
 end;
 
+{ What frames held back, once they stop: whoever saves the place next must have the last one. }
+procedure TTyReaderView.TellIfDue;
+begin
+  if FNotifyDue and not FInFrame then
+    TellMoved;
+end;
+
 { --- frames --- }
 
 function TTyReaderView.TextHeight: Integer;
@@ -874,6 +892,8 @@ var
   Ahead: Integer;
 begin
   ASeconds := Max(0, Min(ASeconds, MaxFrameSeconds));
+  if (FEdgeSpeed <> 0) and HandleAllocated and (GetCapture <> Handle) then
+    EndMarking;   // the pointer pulls no longer, whatever took it
   if CheckGeometry then
   begin
     FInFrame := True;
@@ -933,7 +953,8 @@ procedure TTyReaderView.SetDoc(ADoc: TTextDoc; AStartPos: Integer);
 var
   HadSelection: Boolean;
 begin
-  StopAutoTurn;
+  StopAutoTurn;   // tells the old book's last place, if that is still due
+  TellIfDue;
   FreeAndNil(FPager);
   FDoc := ADoc;
   FConfigured := False;
@@ -1109,12 +1130,14 @@ begin
   FAutoTurning := False;
   FAutoRest := 0;
   UpdateAutoTimer;
+  TellIfDue;
 end;
 
 procedure TTyReaderView.PauseAutoTurn(AReason: TAutoTurnPause);
 begin
   Include(FAutoPauses, AReason);
   UpdateAutoTimer;
+  TellIfDue;
 end;
 
 procedure TTyReaderView.ResumeAutoTurn(AReason: TAutoTurnPause);
@@ -1292,6 +1315,7 @@ begin
   FMarking := False;
   FEdgeSpeed := 0;
   FEdgeRest := 0;
+  TellIfDue;
 end;
 
 procedure TTyReaderView.SelectionMoved(AFirst, ALast: Integer);
@@ -1328,6 +1352,7 @@ var
 begin
   if FDoc = nil then
     Exit;
+  EndMarking;
   First := FSelection.First;
   Last := FSelection.Last;
   FSelection.SelectAll(FDoc.Length);
@@ -1338,6 +1363,7 @@ procedure TTyReaderView.ClearSelection;
 var
   First, Last: Integer;
 begin
+  EndMarking;   // else the next move of a pointer still held marks it again
   First := FSelection.First;
   Last := FSelection.Last;
   FSelection.Clear;
@@ -2201,7 +2227,15 @@ begin
   if (FRing = nil) or (FRingKey <> Key) or (FRing.Width <> W) or (FRing.Height <> H) then
   begin
     DropRing;
-    FRing := TTextRing.Create(W, H, FGround);
+    try
+      FRing := TTextRing.Create(W, H, FGround);
+    except
+      on EOutOfMemory do   // no room to keep it: painted anew every frame
+      begin
+        PaintLines(APainter, AInk, AMarked);
+        Exit;
+      end;
+    end;
     FRing.SetQuarters(AutoScrolling and (S = 1));
     FRingKey := Key;
     FRingScale := S;
@@ -2230,6 +2264,8 @@ begin
   KeepText(0, 0);
   Shown := ShownTop(Quarter);
   Result := FRing.ShowIn(Self, FTextArea.Top, TextHeight, FRoll + Shown, Quarter);
+  if Result then
+    Inc(FDirectFrames);
 end;
 
 procedure TTyReaderView.DropRing;
@@ -2465,7 +2501,8 @@ begin
       else if GroundUnderText(P) then
       begin
         PaintTextFromRing(P, Ink, MarkedInk);
-        FDirect := ALive and FFrameOpaque and (P.Opacity >= 1.0) and (Scale.Scale = 1);
+        FDirect := ALive and FFrameOpaque and (P.Opacity >= 1.0) and (Scale.Scale = 1)
+          and (FRing <> nil);
       end
       else
       begin
@@ -2555,6 +2592,23 @@ begin
     Result := FPager.AtEnd
   else
     Result := True;
+end;
+
+function TTyReaderView.PageStart: Integer;
+var
+  Lines: TVisibleLines;
+  I: Integer;
+begin
+  Result := 0;
+  if not CheckGeometry then
+    Exit;
+  Result := FPager.AnchorPos;
+  if FPager.TopOffset = 0 then
+    Exit;
+  Lines := FPager.VisibleLines;
+  for I := 0 to High(Lines) do
+    if (Lines[I].Y >= 0) and (Lines[I].Y + FLineHeight <= TextHeight) then
+      Exit(Lines[I].Span.Start);
 end;
 
 function TTyReaderView.PageEnd: Integer;
@@ -2651,18 +2705,24 @@ end;
   the window that took the focus. }
 procedure TTyReaderView.DoExit;
 begin
+  LetGo(nil);
+  inherited DoExit;
+end;
+
+{ No button counts as held any more. Also when another program comes to the front (Alt+Tab with
+  the button down): the release goes there, and neither DoExit nor MouseUp comes. }
+procedure TTyReaderView.LetGo(Sender: TObject);
+begin
   FMouseButtons := [];
   EndMarking;
   ResumeAutoTurn(apMouse);
-  inherited DoExit;
 end;
 
 { The mouse went to another window: the buttons no longer down are let go. }
 procedure TTyReaderView.CaptureChanged;
 begin
   ForgetReleasedButtons;
-  if not (mbLeft in FMouseButtons) then
-    EndMarking;
+  EndMarking;   // what the pointer does now is not told to the page any more
   inherited CaptureChanged;
 end;
 

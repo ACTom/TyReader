@@ -38,6 +38,8 @@ type
   paragraph the unit before it. }
 procedure UnitAt(const AText: UnicodeString; APos: Integer; AUnit: TSelectUnit;
   out AStart, AStop: Integer);
+{ AText without the blanks and line breaks at its ends, the ideographic space among them. }
+function WithoutOuterBlanks(const AText: UnicodeString): UnicodeString;
 
 implementation
 
@@ -102,6 +104,19 @@ begin
   AStop := At + 1;
   while (AStop < N) and Belongs(AStop) do
     Inc(AStop);
+end;
+
+function WithoutOuterBlanks(const AText: UnicodeString): UnicodeString;
+var
+  A, B: Integer;
+begin
+  A := 1;
+  B := System.Length(AText);
+  while (A <= B) and (KindOf(AText[A]) in [ckBreak, ckBlank]) do
+    Inc(A);
+  while (B >= A) and (KindOf(AText[B]) in [ckBreak, ckBlank]) do
+    Dec(B);
+  Result := Copy(AText, A, B - A + 1);
 end;
 
 procedure TTextSelection.Clear;
