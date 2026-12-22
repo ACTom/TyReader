@@ -892,7 +892,7 @@ var
   Ahead: Integer;
 begin
   ASeconds := Max(0, Min(ASeconds, MaxFrameSeconds));
-  if (FEdgeSpeed <> 0) and HandleAllocated and (GetCapture <> Handle) then
+  if (FEdgeSpeed <> 0) and HandleAllocated and (GetCaptureControl <> Self) then
     EndMarking;   // the pointer pulls no longer, whatever took it
   if CheckGeometry then
   begin
