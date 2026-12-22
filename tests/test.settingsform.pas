@@ -271,7 +271,7 @@ begin
   F.TextColorButton.SelectedColor := TyRGB($44, $55, $66);
   F.UsePicture(APicture);
   F.ImageModeCombo.ItemIndex := 2;
-  F.ClickToTurnCheck.Checked := False;
+  F.ClickToTurnCheck.Checked := True;
   F.AutoModeCombo.ItemIndex := 0;
   F.AutoLineEdit.Value := 9;
   F.AutoPageEdit.Value := 77;
@@ -327,7 +327,7 @@ var
 begin
   S := DefaultSettings;  S.FontSize := 20;  S.ThemeMode := 'dark';  S.ScrollBarMode := 'hidden';
   S.ReadingScheme := 'night';  S.AutoTurnMode := 'page';  S.AutoPageSeconds := 90;
-  S.SchemeBackColor := '#102030';  S.ClickToTurn := False;  S.BackgroundMode := 'tile';
+  S.SchemeBackColor := '#102030';  S.ClickToTurn := True;  S.BackgroundMode := 'tile';
   F.LoadFrom(S);
   AssertEquals(20, F.FontSizeEdit.Value);
   AssertEquals(1, F.ModeCombo.ItemIndex);
@@ -338,7 +338,7 @@ begin
   AssertEquals('按页', F.AutoModeCombo.Text);
   AssertEquals(90, F.AutoPageEdit.Value);
   AssertEquals('#102030', TyColorHex(F.BackColorButton.SelectedColor));
-  AssertFalse(F.ClickToTurnCheck.Checked);
+  AssertTrue(F.ClickToTurnCheck.Checked);
   AssertEquals('平铺', F.ImageModeCombo.Text);
   AssertEquals(10, F.AutoSpeedTrack.Position);
   AssertEquals(150, F.LineSpacingEdit.Value);
@@ -400,7 +400,7 @@ begin
   F.ImageClearButton.Click;         Expect('no picture', 18);
   AssertEquals('', FLast.BackgroundImage);
   F.ImageModeCombo.ItemIndex := 0;  Expect('picture placing', 19);
-  F.ClickToTurnCheck.Checked := False;  Expect('click to turn', 20);
+  F.ClickToTurnCheck.Checked := True;  Expect('click to turn', 20);
   F.AutoModeCombo.ItemIndex := 1;   Expect('auto turn mode', 21);
   F.AutoLineEdit.Value := 9;        Expect('seconds a line', 22);
   F.AutoPageEdit.Value := 77;       Expect('seconds a page', 23);
@@ -435,7 +435,7 @@ begin
   AssertEquals('#445566', FLast.SchemeTextColor);
   AssertEquals('', FLast.BackgroundImage);
   AssertEquals('center', FLast.BackgroundMode);
-  AssertFalse(FLast.ClickToTurn);
+  AssertTrue(FLast.ClickToTurn);
   AssertEquals('page', FLast.AutoTurnMode);
   AssertEquals(9, FLast.AutoLineSeconds);
   AssertEquals(77, FLast.AutoPageSeconds);
@@ -866,7 +866,7 @@ begin
   AssertTrue('whole rows', F.ShortcutList.RowSelect);
   AssertTrue('bare keys too', F.HotKeyEdit.InvalidKeys = []);
   AssertEquals('在框里按下组合键，再点“添加”。Esc、Enter、Tab、Backspace 不能用作快捷键。' +
-    '除翻页、移动和复制当前页外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24，' +
+    '除翻页、移动、复制和全选外，其他命令的快捷键要带 Ctrl 或 Alt，或用 F1–F24，' +
     '但不能用 Ctrl+C、Ctrl+V 这类编辑键。', rsShortcutHelp);
   AssertEquals(rsShortcutHelp, F.ShortcutHelp.Caption);
   // the selected command's keys, one a row
@@ -892,14 +892,14 @@ var
 begin
   S := DefaultSettings;
   S.Shortcuts[cmFind] := [KeyCtrlF, KeyCtrlB, 0, KeyCtrlF];   // the bookmark command, earlier, has Ctrl+B
-  S.Shortcuts[cmCopyPage] := [scCtrl or (VK_A + 14)];         // Ctrl+O: open's
+  S.Shortcuts[cmCopy] := [scCtrl or (VK_A + 14)];         // Ctrl+O: open's
   F.LoadFrom(S);
   AssertEquals('the first command in order keeps a key', Shown(KeyCtrlF),
     F.ShortcutList.Items[Ord(cmFind)].SubItems[0]);
   AssertEquals(Shown(KeyCtrlB), F.ShortcutList.Items[Ord(cmAddBookmark)].SubItems[0]);
-  AssertEquals('—', F.ShortcutList.Items[Ord(cmCopyPage)].SubItems[0]);
+  AssertEquals('—', F.ShortcutList.Items[Ord(cmCopy)].SubItems[0]);
   AssertEquals('Ctrl+F', KeysOf(F.Current.Shortcuts[cmFind]));
-  AssertEquals('', KeysOf(F.Current.Shortcuts[cmCopyPage]));
+  AssertEquals('', KeysOf(F.Current.Shortcuts[cmCopy]));
   AssertEquals('Ctrl+O', KeysOf(F.Current.Shortcuts[cmOpen]));
   F.ShortcutList.ItemIndex := Ord(cmFind);
   AssertEquals(1, F.ShortcutKeys.Count);

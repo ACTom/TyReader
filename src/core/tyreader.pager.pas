@@ -17,6 +17,7 @@ type
   TVisibleLine = record
     Span: TLineSpan;
     Y: Integer;            // px from the top of the text area
+    Gap: Integer;          // px between this line and the next one's box: a paragraph's end
   end;
   TVisibleLines = array of TVisibleLine;
   PVisibleLines = ^TVisibleLines;
@@ -84,7 +85,15 @@ type
     function PrevPage: Boolean;
     function NextParagraph: Boolean;
     function ScrollPixels(ADelta: Integer): Boolean;
+    { The lines whose boxes, the gap after them counted in, meet the rows ATop .. ABottom - 1,
+      which may lie above or below the view (rows are px from the view's top). AEnd: the last of
+      them is the last line of the book. }
+    function LinesBetween(ATop, ABottom: Integer; out AEnd: Boolean): TVisibleLines;
+    { The lines of the view, the one cut by its bottom edge too. }
     function VisibleLines: TVisibleLines;
+    { How far down the book the view's top is from where it was with AOffset px of the line
+      starting at APos above it. False when that is more than ALimit px either way. }
+    function PixelsFrom(APos, AOffset, ALimit: Integer; out ADelta: Integer): Boolean;
     function AtEnd: Boolean;
     function Progress: Double;
     property TopPos: Integer read FTopPos;
@@ -249,6 +258,7 @@ begin
         SetLength(ALines^, Count * 2 + 16);
       ALines^[Count].Span := Spans(R.Para)[R.Index];
       ALines^[Count].Y := AY;
+      ALines^[Count].Gap := HeightOf(R) - FMetrics.LineHeight;
       Inc(Count);
     end;
     Inc(AY, HeightOf(R));
@@ -564,22 +574,72 @@ begin
   Result := MoveTo(R, Integer(Off));
 end;
 
-{ With a pixel offset the lines cut at the bottom are included too. }
-function TReaderPager.VisibleLines: TVisibleLines;
+function TReaderPager.LinesBetween(ATop, ABottom: Integer; out AEnd: Boolean): TVisibleLines;
 var
   R: TLineRef;
-  Y, LastTop: Integer;
+  Y: Integer;
 begin
   Result := nil;
+  AEnd := False;
   if not FHasTop then
     Exit;
-  if FTopOffset > 0 then
-    LastTop := FMetrics.ViewHeight - 1
-  else
-    LastTop := LastFullTop;
   R := FTop;
   Y := -FTopOffset;
-  WalkDown(R, Y, LastTop, @Result);
+  while (Y > ATop) and PrevRef(R) do
+    Dec(Y, HeightOf(R));
+  while Y + HeightOf(R) <= ATop do
+  begin
+    Inc(Y, HeightOf(R));
+    if not NextRef(R) then
+    begin
+      AEnd := True;   // all of it is below the book
+      Exit;
+    end;
+  end;
+  if Y < ABottom then
+    AEnd := not WalkDown(R, Y, ABottom - 1, @Result);
+end;
+
+function TReaderPager.VisibleLines: TVisibleLines;
+var
+  Height: Integer;
+  AtTheEnd: Boolean;
+begin
+  Height := FMetrics.ViewHeight;
+  if Height < 1 then
+    Height := 1;   // the top line itself always counts
+  Result := LinesBetween(0, Height, AtTheEnd);
+end;
+
+function TReaderPager.PixelsFrom(APos, AOffset, ALimit: Integer; out ADelta: Integer): Boolean;
+var
+  R: TLineRef;
+  Y: Int64;
+begin
+  Result := False;
+  ADelta := 0;
+  if not FHasTop or not LineAt(APos, R) then
+    Exit;
+  Y := Int64(FTopOffset) - AOffset;
+  if (R.Para < FTop.Para) or ((R.Para = FTop.Para) and (R.Index < FTop.Index)) then
+    while (R.Para <> FTop.Para) or (R.Index <> FTop.Index) do
+    begin
+      Inc(Y, HeightOf(R));
+      if (Y > ALimit) or not NextRef(R) then
+        Exit;
+    end
+  else
+    while (R.Para <> FTop.Para) or (R.Index <> FTop.Index) do
+    begin
+      if not PrevRef(R) then
+        Exit;
+      Dec(Y, HeightOf(R));
+      if Y < -ALimit then
+        Exit;
+    end;
+  Result := Abs(Y) <= ALimit;
+  if Result then
+    ADelta := Integer(Y);
 end;
 
 { The last line is in full view, counting the pixel offset; the top line itself always counts

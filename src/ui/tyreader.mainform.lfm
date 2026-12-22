@@ -656,9 +656,13 @@ object MainForm: TMainForm
       Caption = '关于…'
       OnExecute = actAboutExecute
     end
-    object actCopyPage: TAction
-      Caption = '复制当前页…'
-      OnExecute = actCopyPageExecute
+    object actCopy: TAction
+      Caption = '复制'
+      OnExecute = actCopyExecute
+    end
+    object actSelectAll: TAction
+      Caption = '全选'
+      OnExecute = actSelectAllExecute
     end
     object actNextLine: TAction
       Caption = '下一行'
@@ -716,6 +720,10 @@ object MainForm: TMainForm
       Action = actSpeak
       ShowAlwaysCheckable = True
     end
+    object MenuSpeakHere: TMenuItem
+      Caption = '从这里朗读'
+      OnClick = MenuSpeakHereClick
+    end
     object ConvertMenu: TMenuItem
       Caption = '简繁'
       object MenuConvertNone: TMenuItem
@@ -737,8 +745,15 @@ object MainForm: TMainForm
     object MenuFind: TMenuItem
       Action = actFind
     end
-    object MenuCopyPage: TMenuItem
-      Action = actCopyPage
+    object MenuFindSelection: TMenuItem
+      Caption = '查找所选文字'
+      OnClick = MenuFindSelectionClick
+    end
+    object MenuCopy: TMenuItem
+      Action = actCopy
+    end
+    object MenuSelectAll: TMenuItem
+      Action = actSelectAll
     end
     object OtherMenu: TMenuItem
       Caption = '其他功能'
